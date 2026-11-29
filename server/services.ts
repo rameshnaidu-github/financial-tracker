@@ -5609,6 +5609,9 @@ async function requireLoanSubcategory(id: string) {
   if (type?.behavior !== "loan") {
     throw badRequest("Loan must use a SubType under Type = Loan.");
   }
+  if (LENDING_SUBCATEGORY_IDS.has(subcategory.id)) {
+    throw badRequest("Lent and Loan repaid are money moving, not a kind of loan. Add money you lent under Lent on the Loans page.");
+  }
   return subcategory;
 }
 

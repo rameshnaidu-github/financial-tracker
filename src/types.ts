@@ -118,6 +118,9 @@ export type Transaction = {
   investmentName: string | null;
   vacationId: string | null;
   vacationName: string | null;
+  /** The lent loan this lending or repayment belongs to. */
+  lentLoanId: string | null;
+  lentLoanName: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -204,8 +207,24 @@ export type Bootstrap = {
   cardEmis: Loan[];
   subscriptions: AutopaySubscription[];
   insurancePolicies: InsurancePolicy[];
+  lentLoans: LentLoan[];
   investments: Investment[];
   vacations: Vacation[];
+};
+
+/** Money lent to someone: what was lent, what has come back, and what is still owed. */
+export type LentLoan = {
+  id: string;
+  name: string;
+  amountPaise: number;
+  lentOn: string;
+  repaidPaise: number;
+  owedPaise: number;
+  repaymentCount: number;
+  lastRepaidOn: string | null;
+  /** The ledger entry the app wrote for the lending; null when it was already recorded. */
+  lendingTransactionId: string | null;
+  createdAt: string;
 };
 
 /**
@@ -544,6 +563,7 @@ export type CreateTransactionPayload = {
   subscriptionId?: string;
   investmentId?: string;
   vacationId?: string;
+  lentLoanId?: string;
   /** For a card payment: the EMIs on that card this payment settled, and for how much each. */
   cardEmiPayments?: Array<{
     loanId: string;
