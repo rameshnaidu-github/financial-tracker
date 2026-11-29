@@ -6421,10 +6421,7 @@ export function AccountCard({
             <span>{limit > 0 ? cardRoomLabel(account.outstandingPaise, limit, available) : "Set one to see utilisation"}</span>
           </>
         ) : (
-          <>
-            <span>Opened at {formatINRWhole(account.startingBalancePaise)}</span>
-            <span>{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</span>
-          </>
+          <span>{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</span>
         )}
       </div>
 
