@@ -63,6 +63,9 @@ import {
   mondayWeekRange,
   monthValue,
   outstandingSpendLabel,
+  balanceHeadline,
+  cardRoomLabel,
+  limitShareLabel,
   outstandingSplit,
   parseAmountToPaise,
   strictAmountToPaise,
@@ -6354,13 +6357,21 @@ export function AccountCard({
   const minimum = account.minimumBalancePaise ?? 0;
   const split = outstandingSplit(account.spendOutstandingPaise, account.emiOutstandingPaise);
 
-  const headline = isCard ? Math.max(account.outstandingPaise, 0) : account.balancePaise;
-  const headlineWord = isCard ? "owed" : "available";
+  const balance = balanceHeadline(account.balancePaise);
+  const headline = isCard ? Math.max(account.outstandingPaise, 0) : balance.paise;
+  const headlineWord = isCard ? "owed" : balance.word;
   const under = isCard
     ? limit > 0
       ? `${formatINR(limit)} limit${account.paymentDueDay ? ` · due on the ${account.paymentDueDay}th` : ""}`
       : accountTypeLabel(account.type)
     : accountTypeLabel(account.type);
+  const standingPill = (where: "in-head" | "in-figure") =>
+    standing && (
+      <span className={`status-pill ${standing.tone} ${where}`} title={standing.detail}>
+        <i aria-hidden="true" />
+        {standing.word}
+      </span>
+    );
 
   return (
     <article className={`budget-card account-card-v2 ${standing?.tone ?? "plain"}`}>
@@ -6372,17 +6383,15 @@ export function AccountCard({
           <strong title={account.name}>{account.name}</strong>
           <span>{under}</span>
         </div>
-        {standing && (
-          <span className={`status-pill ${standing.tone === "over" ? "over" : standing.tone}`} title={standing.detail}>
-            <i aria-hidden="true" />
-            {standing.word}
-          </span>
-        )}
+        {standingPill("in-head")}
       </div>
 
+      {/* On a phone the status moves down beside the amount, so the name and its limit keep a
+          line each instead of sharing one with the status and the pencil. */}
       <p className="budget-card-figure">
         <strong>{formatINRWhole(headline)}</strong>
         <span>{headlineWord}</span>
+        {standingPill("in-figure")}
       </p>
 
       {isCard && limit > 0 && (
@@ -6409,7 +6418,7 @@ export function AccountCard({
         {isCard ? (
           <>
             <span>{limit > 0 ? `${usage}% of ${formatINRWhole(limit)}` : "No limit set"}</span>
-            <span>{limit > 0 ? `${formatINRWhole(available)} left` : "Set one to see utilisation"}</span>
+            <span>{limit > 0 ? cardRoomLabel(account.outstandingPaise, limit, available) : "Set one to see utilisation"}</span>
           </>
         ) : (
           <>
@@ -9910,7 +9919,7 @@ function MixChart({
                 </div>
                 <small className="mix-bar-note">
                   {segment.maxPaise
-                    ? `${formatShare(share)} of ${formatINR(segment.maxPaise)}`
+                    ? `${limitShareLabel(segment.amountPaise, segment.maxPaise)} of ${formatINR(segment.maxPaise)}`
                     : formatShare((segment.amountPaise / totalPaise) * 100)}
                 </small>
               </li>

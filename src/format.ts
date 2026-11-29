@@ -251,6 +251,25 @@ export function outstandingSpendLabel(split: { spendPercent: number; spendPaise:
   return `Monthly spends ${split.spendPercent}% · ${formatINRWhole(split.spendPaise)}`;
 }
 
+/** A bank balance as its card prints it: below zero is not "available", it is overdrawn. */
+export function balanceHeadline(balancePaise: number): { paise: number; word: "available" | "overdrawn" } {
+  return balancePaise < 0
+    ? { paise: Math.abs(balancePaise), word: "overdrawn" }
+    : { paise: balancePaise, word: "available" };
+}
+
+/** What a card has room for: what is left under the limit, or how far past it the card is. */
+export function cardRoomLabel(outstandingPaise: number, limitPaise: number, availablePaise: number) {
+  return outstandingPaise > limitPaise
+    ? `${formatINRWhole(outstandingPaise - limitPaise)} over`
+    : `${formatINRWhole(availablePaise)} left`;
+}
+
+/** A balance against its limit, rounded and unclamped the way the card itself prints it. */
+export function limitShareLabel(amountPaise: number, limitPaise: number) {
+  return `${limitPaise > 0 ? Math.round((Math.max(amountPaise, 0) / limitPaise) * 100) : 0}%`;
+}
+
 /** What grouping needs of a holding: when it was invested, and when it was entered. */
 export type HoldingLike = { purchaseDate: string | null; createdAt: string };
 

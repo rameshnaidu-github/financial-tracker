@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import ExcelJS from "exceljs";
 import { cashflowPartsFromTypes } from "../src/report-cashflow.ts";
-import { formatINR, formatINRWhole, loanIsClosed, outstandingSpendLabel, outstandingSplit, splitLoansByStanding, todayISO } from "../src/format.ts";
+import { balanceHeadline, cardRoomLabel, formatINR, formatINRWhole, limitShareLabel, loanIsClosed, outstandingSpendLabel, outstandingSplit, splitLoansByStanding, todayISO } from "../src/format.ts";
 import {
   INFLOW_BEHAVIORS,
   SELF_TRANSFER_SUBCATEGORY_ID,
@@ -3974,6 +3974,32 @@ test("a card paid ahead of its cycle says so instead of printing a negative at 0
   /* Zero is not negative: a cycle with nothing on it is still "monthly spends", not "paid ahead". */
   const none = outstandingSpendLabel(outstandingSplit(0, 10_000_00)).replace(/\u00a0/g, " ");
   assert(none === "Monthly spends 0% · ₹0", `A cycle with no spending should read plainly, got "${none}".`);
+});
+
+test("an account card says overdrawn, over and the real share in plain words", () => {
+  const plain = (text: string) => text.replace(/\u00a0/g, " ");
+
+  /* A negative balance is not money available: it is money the bank is owed. */
+  const overdrawn = balanceHeadline(-26_900_00);
+  assert(overdrawn.paise === 26_900_00 && overdrawn.word === "overdrawn", `A negative balance should read as overdrawn, got ${JSON.stringify(overdrawn)}.`);
+  const healthy = balanceHeadline(3_67_400_00);
+  assert(healthy.paise === 3_67_400_00 && healthy.word === "available", `A positive balance is available, got ${JSON.stringify(healthy)}.`);
+  const empty = balanceHeadline(0);
+  assert(empty.paise === 0 && empty.word === "available", `Zero is available, not overdrawn, got ${JSON.stringify(empty)}.`);
+
+  /* A card past its limit has nothing left, and how far past is the fact worth printing. */
+  const past = plain(cardRoomLabel(3_03_448_00, 2_00_000_00, 0));
+  assert(past === "₹1,03,448 over", `A card past its limit should say how far over, got "${past}".`);
+  const room = plain(cardRoomLabel(5_252_00, 1_50_000_00, 1_44_748_00));
+  assert(room === "₹1,44,748 left", `A card under its limit still says what is left, got "${room}".`);
+  const exact = plain(cardRoomLabel(1_00_000_00, 1_00_000_00, 0));
+  assert(exact === "₹0 left", `A card exactly at its limit has nothing left and is not over, got "${exact}".`);
+
+  /* The utilisation panel and the card must print the same percentage for the same card. */
+  const over = limitShareLabel(3_03_448_00, 2_00_000_00);
+  assert(over === "152%", `The panel should not stop counting at 100, got "${over}".`);
+  const small = limitShareLabel(5_252_00, 1_50_000_00);
+  assert(small === "4%", `The panel should round like the card does, got "${small}".`);
 });
 
 // ---------------------------------------------------------------------------
