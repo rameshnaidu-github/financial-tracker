@@ -110,6 +110,8 @@ export type AccountSummary = {
   emiOutstandingPaise: number;
   availableLimitPaise: number | null;
   paymentDueDay: number | null;
+  /** For a credit card: the date of the latest bill payment into it. Null for anything else. */
+  lastPaymentOn: string | null;
   isArchived: boolean;
 };
 
@@ -303,6 +305,8 @@ export type LoanSummary = {
   monthsElapsed: number;
   monthsLeft: number | null;
   closureMonth: string | null;
+  /** The date of the latest EMI recorded against it, which the bell uses to know it is paid. */
+  lastEmiPaidOn: string | null;
   isArchived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -707,6 +711,8 @@ export type AutopaySubscriptionSummary = {
   /** The bank it is taken from. Without one it only reminds; with one it pays itself. */
   accountId: string | null;
   accountName: string | null;
+  /** The date of the latest payment linked to it, taken automatically or recorded by hand. */
+  lastPaidOn: string | null;
   isArchived: boolean;
 };
 
@@ -5705,6 +5711,15 @@ async function mapLoan(row: LoanRow): Promise<LoanSummary> {
   ).count > 0;
   const closureMonth =
     monthsLeft > 0 ? addMonths(currentMonth(), (paidThisMonth ? 1 : 0) + monthsLeft - 1) : null;
+  const lastEmi = asRecord<{ last: string | null }>(
+    (await db
+      .prepare(
+        `SELECT MAX(t.date) AS last
+         FROM loan_payments lp JOIN transactions t ON t.id = lp.transaction_id AND t.user_id = lp.user_id
+         WHERE lp.loan_id = ? AND lp.user_id = ? AND lp.payment_type = 'emi'`
+      )
+      .get(row.id, currentUserId()))
+  );
 
   return {
     id: row.id,
@@ -5733,6 +5748,7 @@ async function mapLoan(row: LoanRow): Promise<LoanSummary> {
     monthsElapsed,
     monthsLeft,
     closureMonth,
+    lastEmiPaidOn: lastEmi.last ?? null,
     isArchived: Boolean(row.is_archived),
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -5927,11 +5943,16 @@ async function getLoanPaymentForTransaction(transactionId: string) {
 }
 
 async function mapAutopaySubscription(row: AutopaySubscriptionRow): Promise<AutopaySubscriptionSummary> {
-  const paymentCount = asRecord<{ count: number }>(
+  const payments = asRecord<{ count: number; last: string | null }>(
     (await db
-      .prepare("SELECT COUNT(*) AS count FROM autopay_payments WHERE subscription_id = ? AND user_id = ?")
+      .prepare(
+        `SELECT COUNT(*) AS count, MAX(t.date) AS last
+         FROM autopay_payments ap JOIN transactions t ON t.id = ap.transaction_id AND t.user_id = ap.user_id
+         WHERE ap.subscription_id = ? AND ap.user_id = ?`
+      )
       .get(row.id, currentUserId()))
-  ).count;
+  );
+  const paymentCount = Number(payments.count);
   const status: "active" | "expired" = currentIsoDate() >= row.end_date ? "expired" : "active";
   const account = row.account_id ? await getAccountRow(row.account_id) : undefined;
 
@@ -5946,6 +5967,7 @@ async function mapAutopaySubscription(row: AutopaySubscriptionRow): Promise<Auto
     status,
     accountId: row.account_id,
     accountName: account?.name ?? null,
+    lastPaidOn: payments.last ?? null,
     isArchived: Boolean(row.is_archived)
   };
 }
@@ -7168,6 +7190,14 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
     const emiOutstanding = (emiByCard ?? (await cardEmiOutstandingByAccount())).get(account.id) ?? 0;
     const outstanding = spendOutstanding + emiOutstanding;
     const creditLimit = account.credit_limit_paise ?? 0;
+    const lastPayment = asRecord<{ last: string | null }>(
+      (await db
+        .prepare(
+          `SELECT MAX(date) AS last FROM transactions
+           WHERE user_id = ? AND kind = 'card_payment' AND transfer_account_id = ?`
+        )
+        .get(currentUserId(), account.id))
+    );
 
     return {
       id: account.id,
@@ -7185,6 +7215,7 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
       // landing on it, used to read as spending power the bank has not given.
       availableLimitPaise: Math.min(Math.max(creditLimit - outstanding, 0), creditLimit),
       paymentDueDay: account.payment_due_day ?? null,
+      lastPaymentOn: lastPayment.last ?? null,
       isArchived: Boolean(account.is_archived)
     };
   }
@@ -7222,6 +7253,7 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
     minimumBalancePaise: account.minimum_balance_paise ?? 0,
     availableLimitPaise: null,
     paymentDueDay: account.payment_due_day ?? null,
+    lastPaymentOn: null,
     isArchived: Boolean(account.is_archived)
   };
 }

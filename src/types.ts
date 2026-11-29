@@ -38,6 +38,8 @@ export type Account = {
   emiOutstandingPaise: number;
   availableLimitPaise: number | null;
   paymentDueDay: number | null;
+  /** For a credit card: the date of the latest bill payment into it. */
+  lastPaymentOn: string | null;
   isArchived: boolean;
 };
 
@@ -163,6 +165,8 @@ export type AutopaySubscription = {
   /** The bank it is taken from. Without one it only reminds; with one it pays itself. */
   accountId: string | null;
   accountName: string | null;
+  /** The date of the latest payment linked to it. */
+  lastPaidOn: string | null;
   isArchived: boolean;
 };
 
@@ -193,6 +197,8 @@ export type Loan = {
   monthsElapsed: number;
   monthsLeft: number | null;
   closureMonth: string | null;
+  /** The date of the latest EMI recorded against it. */
+  lastEmiPaidOn: string | null;
   isArchived: boolean;
   createdAt: string;
   updatedAt: string;

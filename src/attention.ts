@@ -27,6 +27,20 @@ export function cardUsagePercent(account: Account): number {
   return Math.round((Math.max(account.outstandingPaise, 0) / limit) * 100);
 }
 
+function addDays(isoDate: string, days: number) {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** The same day a month earlier, held to that month's last day: 31 March gives 28 February. */
+function previousDueDate(isoDate: string) {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, month - 1, 0)).getUTCDate();
+  const previous = new Date(Date.UTC(year, month - 2, Math.min(day, lastDay)));
+  return previous.toISOString().slice(0, 10);
+}
+
 /** One thing asking to be looked at, and where looking at it happens. */
 export type AttentionItem = {
   id: string;
@@ -78,6 +92,12 @@ export function attentionItems({
      twenty-six days behind. A day already past this month is not due again until next month. */
   const daysAway = (dueDay: number) => (dueDay >= day ? dueDay - day : dueDay + daysInMonth - day);
   const soon = (dueDay: number | null) => dueDay !== null && dueDay >= 1 && daysAway(dueDay) <= 7;
+  /*
+   * Already paid for this cycle: a payment recorded after the previous due date. A bill paid
+   * early, or a debit already taken today, has nothing left to remind about.
+   */
+  const paidThisCycle = (dueDay: number, lastPaidOn: string | null | undefined) =>
+    Boolean(lastPaidOn) && (lastPaidOn as string) > previousDueDate(addDays(today, daysAway(dueDay)));
   const live = accounts.filter((account) => !account.isArchived);
 
   if (uncategorizedCount > 0) {
@@ -95,6 +115,7 @@ export function attentionItems({
   for (const account of live) {
     if (account.type !== "credit_card" || account.outstandingPaise <= 0) continue;
     if (!soon(account.paymentDueDay)) continue;
+    if (paidThisCycle(account.paymentDueDay as number, account.lastPaymentOn)) continue;
     const away = daysAway(account.paymentDueDay as number);
     items.push({
       id: `card-due-${account.id}`,
@@ -107,6 +128,7 @@ export function attentionItems({
 
   for (const loan of loans) {
     if (loan.isArchived || loan.outstandingPaise <= 0 || !soon(loan.emiDueDay)) continue;
+    if (paidThisCycle(loan.emiDueDay as number, loan.lastEmiPaidOn)) continue;
     const away = daysAway(loan.emiDueDay as number);
     items.push({
       id: `emi-due-${loan.id}`,
@@ -155,6 +177,7 @@ export function attentionItems({
     const dueMonth = new Date(year, monthIndex - 1 + (debitDay >= day ? 0 : 1), 1);
     const dueMonthKey = `${dueMonth.getFullYear()}-${String(dueMonth.getMonth() + 1).padStart(2, "0")}`;
     if (!debitsInMonth(subscription.startDate, dueMonthKey, subscription.cadence)) continue;
+    if (paidThisCycle(debitDay, subscription.lastPaidOn)) continue;
     items.push({
       id: `autopay-${subscription.id}`,
       label: `${subscription.name} debits ${away === 0 ? "today" : away === 1 ? "tomorrow" : `in ${away} days`}`,
