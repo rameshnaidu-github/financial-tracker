@@ -6433,6 +6433,84 @@ test("the bell announces a yearly or quarterly AutoPay only in the months it deb
   assert(bell("monthly", "2026-05-07") === 1, "a monthly AutoPay stopped being announced");
 });
 
+test("a bill already paid this cycle leaves the bell", () => {
+  // Each is due on the 10th; today is the 7th, so all three are three days off.
+  const today = "2026-06-07";
+  const loan = (lastEmiPaidOn: string | null) => ({
+    id: "loan", name: "QA Bike loan", isArchived: false, outstandingPaise: 50_000_00,
+    emiDueDay: 10, monthlyEmiPaise: 5_000_00, lastEmiPaidOn
+  });
+  const card = (lastPaymentOn: string | null) => ({
+    id: "card", name: "QA Card", type: "credit_card", isArchived: false, outstandingPaise: 12_000_00,
+    creditLimitPaise: 10_00_000_00, paymentDueDay: 10, lastPaymentOn
+  });
+  const sub = (lastPaidOn: string | null) => ({
+    id: "sub", name: "QA Netflix", amountPaise: 649_00, startDate: "2026-01-10", endDate: "2030-01-10",
+    cadence: "monthly", paymentCount: 1, status: "active", accountId: null, accountName: "HDFC",
+    isArchived: false, lastPaidOn
+  });
+  const bell = (paidOn: string | null) =>
+    attentionItems({
+      accounts: [card(paidOn)] as never, loans: [loan(paidOn)] as never, subscriptions: [sub(paidOn)] as never,
+      uncategorizedCount: 0, cardAlertPercent: 100, today
+    }).map((item) => item.id.split("-")[0]).sort();
+
+  assert(JSON.stringify(bell(null)) === JSON.stringify(["autopay", "card", "emi"]), `Nothing paid: all three are due, got ${bell(null)}.`);
+  // Paid last cycle, on the day it was due: this cycle's is still owed.
+  assert(JSON.stringify(bell("2026-05-10")) === JSON.stringify(["autopay", "card", "emi"]), `Last cycle's payment must not clear this one, got ${bell("2026-05-10")}.`);
+  // Paid early in this cycle: nothing left to remind about.
+  assert(bell("2026-06-02").length === 0, `A payment this cycle clears the reminder, got ${bell("2026-06-02")}.`);
+
+  // Across a month end: due on the 2nd of July, paid on 29 June.
+  const wrap = attentionItems({
+    accounts: [], loans: [{ ...loan("2026-06-29"), emiDueDay: 2 }] as never, subscriptions: [],
+    uncategorizedCount: 0, cardAlertPercent: 100, today: "2026-06-30"
+  });
+  assert(wrap.length === 0, "An instalment paid two days before a due date next month is paid.");
+});
+
+test("loans, cards and AutoPays carry the date they were last paid", async () => {
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const today = currentIsoDateForTests();
+  const bank = await services.createAccount({ name: `QA Paid Bank ${suffix}`, type: "bank", startingBalancePaise: 5_00_000_00 });
+  const card = await services.createAccount({
+    name: `QA Paid Card ${suffix}`, type: "credit_card", startingBalancePaise: 0, creditLimitPaise: 1_00_000_00
+  });
+  const loan = await services.createLoan({
+    name: `QA Paid Loan ${suffix}`, subcategoryId: await subcategoryId("Loan", "Personal"),
+    principalAmountPaise: 1_00_000_00, startingOutstandingPaise: 80_000_00, startMonth: "2026-01",
+    annualInterestRateBps: 1200, tenureMonths: 24, monthlyEmiPaise: 4_707_00
+  });
+  const subscription = await services.createAutopaySubscription({
+    name: `QA Paid AutoPay ${suffix}`, amountPaise: 499_00, startDate: today, endDate: "2030-01-01", cadence: "monthly"
+  });
+
+  const lastFor = async () => ({
+    loan: (await services.listLoans(true)).find((item) => item.id === loan.id)?.lastEmiPaidOn,
+    card: (await services.listAccounts(true)).find((item) => item.id === card.id)?.lastPaymentOn,
+    sub: (await services.listAutopaySubscriptions(true)).find((item) => item.id === subscription.id)?.lastPaidOn
+  });
+  const before = await lastFor();
+  assert(before.loan === null && before.card === null && before.sub === null, `Nothing paid yet, got ${JSON.stringify(before)}.`);
+
+  await services.createTransaction({
+    date: today, accountId: bank.id, method: "bank_transfer", typeId: "type_loan",
+    subcategoryId: await subcategoryId("Loan", "Personal"), amountPaise: 4_707_00, direction: "outflow",
+    kind: "emi", loanId: loan.id, loanPaymentType: "emi"
+  });
+  await services.createTransaction({
+    date: today, accountId: bank.id, method: "bank_transfer", typeId: "type_card_payment",
+    amountPaise: 1_000_00, direction: "outflow", kind: "card_payment", transferAccountId: card.id
+  });
+  await services.createTransaction({
+    date: today, accountId: bank.id, method: "upi", typeId: "type_expense",
+    subcategoryId: await subcategoryId("Expense", "AutoPay"), amountPaise: 499_00, direction: "outflow",
+    kind: "expense", subscriptionId: subscription.id
+  });
+  const after = await lastFor();
+  assert(after.loan === today && after.card === today && after.sub === today, `Each should be paid today, got ${JSON.stringify(after)}.`);
+});
+
 test("upcoming payments list a yearly AutoPay only in the month it debits", async () => {
   const suffix = Math.random().toString(36).slice(2, 7);
   // Created directly so its start date can sit in the past without anything being debited.
