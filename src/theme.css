@@ -5294,12 +5294,14 @@ button.budget-hint-chip:focus-visible {
   transition: width var(--dur-slow) var(--ease-out);
 }
 
+/* Two steps of grey, not mint and amber: the split is neither good nor a warning, and the
+   utilisation bar above it is the one place on a card where colour means something. */
 .outstanding-bar-spend {
-  background-color: var(--accent);
+  background-color: var(--muted);
 }
 
 .outstanding-bar-emi {
-  background-color: var(--warning);
+  background-color: color-mix(in srgb, var(--muted) 45%, var(--panel));
 }
 
 .outstanding-split-legend {
@@ -5328,11 +5330,48 @@ button.budget-hint-chip:focus-visible {
 }
 
 .outstanding-split-legend .spend i {
-  background-color: var(--accent);
+  background-color: var(--muted);
 }
 
 .outstanding-split-legend .emi i {
-  background-color: var(--warning);
+  background-color: color-mix(in srgb, var(--muted) 45%, var(--panel));
+}
+
+/* The four figures here sit on the plain panel. The tone still shows in each label's colour;
+   the diagonal wash behind three of the four was decoration, and the fourth had none. */
+.accounts-page .summary-grid.budget-tiles .summary-card {
+  background-image: none;
+}
+
+/* The status reads in the heading on a wide card and beside the amount on a phone. */
+.budget-card-figure .status-pill.in-figure {
+  display: none;
+}
+
+/* A column whose last item is the Edit button, pushed to the bottom so the buttons in a row
+   line up whatever each card carries above them. */
+@media (min-width: 721px) {
+  .budget-card.account-card-v2 {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .budget-card.account-card-v2 .budget-card-edit {
+    align-self: flex-start;
+    margin-top: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .account-card-v2 .budget-card-head .status-pill.in-head {
+    display: none;
+  }
+
+  .account-card-v2 .budget-card-figure .status-pill.in-figure {
+    display: inline-flex;
+    align-self: center;
+    margin-left: auto;
+  }
 }
 
 @media (max-width: 1240px) {

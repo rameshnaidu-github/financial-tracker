@@ -75,6 +75,10 @@ import {
   catchUpInsuranceDebits,
   createInsurancePolicy,
   deleteInsurancePolicy,
+  createLentLoan,
+  updateLentLoan,
+  deleteLentLoan,
+  listLentLoans,
   listInsurancePolicies,
   updateInsurancePolicy,
   catchUpPayoutCredits,
@@ -375,6 +379,7 @@ app.get("/api/bootstrap", async () => (
   cardEmis: await listLoans(true, "card-emi"),
   subscriptions: await listAutopaySubscriptions(true),
   insurancePolicies: await listInsurancePolicies(),
+  lentLoans: await listLentLoans(),
   investments: await listInvestments(),
   vacations: await listVacations(true)
 }));
@@ -499,6 +504,23 @@ app.patch("/api/insurance/:id", async (request) => {
 app.delete("/api/insurance/:id", async (request) => {
   const params = request.params as { id: string };
   return deleteInsurancePolicy(params.id);
+});
+
+app.get("/api/lent-loans", async () => listLentLoans());
+
+app.post("/api/lent-loans", async (request, reply) => {
+  const loan = await createLentLoan(request.body as never);
+  return reply.status(201).send(loan);
+});
+
+app.patch("/api/lent-loans/:id", async (request) => {
+  const params = request.params as { id: string };
+  return updateLentLoan(params.id, request.body as never);
+});
+
+app.delete("/api/lent-loans/:id", async (request) => {
+  const params = request.params as { id: string };
+  return deleteLentLoan(params.id);
 });
 
 app.get("/api/batches/current", async (request) => {

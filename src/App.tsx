@@ -63,6 +63,9 @@ import {
   mondayWeekRange,
   monthValue,
   outstandingSpendLabel,
+  balanceHeadline,
+  cardRoomLabel,
+  limitShareLabel,
   outstandingSplit,
   parseAmountToPaise,
   strictAmountToPaise,
@@ -96,6 +99,7 @@ import type {
   CreateTransactionPayload,
   Investment,
   InsurancePolicy,
+  LentLoan,
   InvestmentType,
   PayoutFrequency,
   Vacation,
@@ -137,6 +141,10 @@ import {
   EMI_SUBCATEGORY_ID,
   EXPENSE_EMI_SUBCATEGORY_ID,
   SELF_TRANSFER_SUBCATEGORY_ID,
+  LENT_SUBCATEGORY_ID,
+  LOAN_REPAID_SUBCATEGORY_ID,
+  LENDING_SUBCATEGORY_IDS,
+  lendingMovement,
   DEFAULT_HOLDING_GROUPING,
   HOLDING_GROUPINGS,
   HOLDING_GROUPING_IDS,
@@ -1131,6 +1139,7 @@ export default function App() {
   const cardEmis = bootstrap?.cardEmis ?? [];
   const subscriptions = bootstrap?.subscriptions ?? [];
   const insurancePolicies = bootstrap?.insurancePolicies ?? [];
+  const lentLoans = bootstrap?.lentLoans ?? [];
   const investments = bootstrap?.investments ?? [];
   const vacations = bootstrap?.vacations ?? [];
   const categoryTypes = bootstrap?.categoryTypes ?? [];
@@ -1426,6 +1435,7 @@ export default function App() {
                       subscriptions={subscriptions}
                       mutualFunds={investments.filter((investment) => investment.type === "mutual_funds")}
                       vacations={vacations.filter((vacation) => !vacation.isArchived)}
+                      lentLoans={lentLoans}
                       categoryTypes={categoryTypes}
                       refresh={refresh}
                       refreshKey={refreshKey}
@@ -1466,6 +1476,8 @@ export default function App() {
         return (
         <LoansPage
                       loans={loans}
+                      lentLoans={lentLoans}
+                      bankAccounts={activeAccounts.filter((account) => account.type === "bank")}
                       categoryTypes={categoryTypes}
                       refresh={refresh}
                       showNotice={showNotice}
@@ -2448,6 +2460,35 @@ function BudgetGuardrails({
  * `batchId` comes from the page rather than being fetched here: the import dialog needs the same
  * one, and two fetches of the same week's batch would be two round trips for one answer.
  */
+/**
+ * Which lent loan a repayment comes off. Only loans with something still owed are offered, plus
+ * the one already chosen, so editing an old repayment still shows the loan it belongs to.
+ */
+function LentLoanPicker({
+  lentLoans,
+  value,
+  onChange
+}: {
+  lentLoans: LentLoan[];
+  value: string;
+  onChange: (lentLoanId: string) => void;
+}) {
+  const offered = lentLoans.filter((loan) => loan.owedPaise > 0 || loan.id === value);
+  return (
+    <label>
+      Repaid by
+      <select value={value} onChange={(event) => onChange(event.target.value)} required>
+        <option value="">{offered.length ? "Choose who repaid" : "No lent loans yet. Add one on Loans"}</option>
+        {offered.map((loan) => (
+          <option key={loan.id} value={loan.id}>
+            {loan.name} · {formatINRWhole(loan.owedPaise)} owed
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function TransactionEntryForm({
   selectedAccountId,
   accounts,
@@ -2456,6 +2497,7 @@ function TransactionEntryForm({
   subscriptions,
   mutualFunds,
   vacations,
+  lentLoans,
   categoryTypes,
   batchId,
   refresh,
@@ -2470,6 +2512,7 @@ function TransactionEntryForm({
   subscriptions: AutopaySubscription[];
   mutualFunds: Investment[];
   vacations: Vacation[];
+  lentLoans: LentLoan[];
   categoryTypes: CategoryType[];
   batchId: string;
   refresh: () => Promise<void>;
@@ -2509,7 +2552,8 @@ function TransactionEntryForm({
     loanPaymentType: "emi" as LoanPaymentType,
     subscriptionId: "",
     investmentId: "",
-    vacationId: ""
+    vacationId: "",
+    lentLoanId: ""
   });
 
   useEffect(() => {
@@ -2575,6 +2619,7 @@ function TransactionEntryForm({
   const isAutopaySelected = form.subcategoryId === AUTOPAY_SUBCATEGORY_ID;
   const isMutualFundsSelected = form.subcategoryId === MUTUAL_FUNDS_SUBCATEGORY_ID;
   const isSelfTransferSelected = form.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
+  const lending = lendingMovement(form.subcategoryId);
   const isExpenseSelected = selectedBehavior === "expense";
   const selfTransferTargets = selfTransferTargetAccounts(accounts, form.accountId);
   // The EMIs running on the card this payment is for. A card EMI is never paid on its own: the
@@ -2599,7 +2644,7 @@ function TransactionEntryForm({
       const behavior = selectedType?.behavior ?? "expense";
       /* An instalment filed under Expense is still an instalment: it carries the EMI kind, which
          is what lets the server link it to the EMI and take it off the outstanding. */
-      const kind = isExpenseEmiSelected ? "emi" : kindForBehavior(behavior);
+      const kind = lending?.kind ?? (isExpenseEmiSelected ? "emi" : kindForBehavior(behavior));
       const payload: CreateTransactionPayload = {
         batchId: batchId || undefined,
         date: form.date,
@@ -2610,13 +2655,14 @@ function TransactionEntryForm({
         typeId: form.typeId || undefined,
         subcategoryId: behavior === "card_payment" ? undefined : form.subcategoryId || undefined,
         amountPaise: parseAmountToPaise(form.amount),
-        direction: directionForBehavior(behavior),
+        direction: lending?.direction ?? directionForBehavior(behavior),
         kind,
         transferAccountId:
           behavior === "card_payment" || isSelfTransferSelected ? form.transferAccountId : undefined,
-        loanId: behavior === "loan" || isExpenseEmiSelected ? form.loanId || undefined : undefined,
+        loanId: (behavior === "loan" && !lending) || isExpenseEmiSelected ? form.loanId || undefined : undefined,
         loanPaymentType:
-          (behavior === "loan" || isExpenseEmiSelected) && form.loanId ? form.loanPaymentType : undefined,
+          ((behavior === "loan" && !lending) || isExpenseEmiSelected) && form.loanId ? form.loanPaymentType : undefined,
+        lentLoanId: form.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID ? form.lentLoanId || undefined : undefined,
         subscriptionId:
           form.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? form.subscriptionId || undefined : undefined,
         investmentId:
@@ -2846,7 +2892,14 @@ function TransactionEntryForm({
           </select>
         </label>
       )}
-      {(selectedBehavior === "loan" || isExpenseEmiSelected) && (
+      {form.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID && (
+        <LentLoanPicker
+          lentLoans={lentLoans}
+          value={form.lentLoanId}
+          onChange={(lentLoanId) => setForm({ ...form, lentLoanId })}
+        />
+      )}
+      {((selectedBehavior === "loan" && !lending) || isExpenseEmiSelected) && (
         <>
           <label>
             {isEmiSelected || isExpenseEmiSelected ? "Linked EMI" : "Linked loan"}
@@ -2992,6 +3045,7 @@ type TransactionEditDraft = {
   subscriptionId: string;
   investmentId: string;
   vacationId: string;
+  lentLoanId: string;
   /** For a card payment: how much of it settled EMI installments running on that card. */
   cardEmiPaise: number;
 };
@@ -3004,6 +3058,7 @@ function TransactionsPage({
   subscriptions,
   mutualFunds,
   vacations,
+  lentLoans,
   categoryTypes,
   refresh,
   refreshKey,
@@ -3019,6 +3074,7 @@ function TransactionsPage({
   subscriptions: AutopaySubscription[];
   mutualFunds: Investment[];
   vacations: Vacation[];
+  lentLoans: LentLoan[];
   categoryTypes: CategoryType[];
   refresh: () => Promise<void>;
   refreshKey: number;
@@ -3383,7 +3439,17 @@ function TransactionsPage({
     try {
       const selectedType = categoryTypes.find((type) => type.id === editDraft.typeId);
       const behavior = selectedType?.behavior ?? behaviorForKind(editDraft.kind);
-      const kind = kindForBehavior(behavior);
+      const lending = lendingMovement(editDraft.subcategoryId);
+      const kind = lending?.kind ?? kindForBehavior(behavior);
+      /* A lending keeps the loan it was written for, and only that one: a repayment changed into
+         Lent must not start claiming to be the loan's own lending. */
+      const original = transactions.find((item) => item.id === editDraft.id);
+      const lentLoanId =
+        editDraft.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID
+          ? editDraft.lentLoanId
+          : editDraft.subcategoryId === LENT_SUBCATEGORY_ID && original?.subcategoryId === LENT_SUBCATEGORY_ID
+            ? editDraft.lentLoanId
+            : "";
       await Api.updateTransaction(editDraft.id, {
         date: editDraft.date,
         accountId: editDraft.accountId,
@@ -3393,14 +3459,15 @@ function TransactionsPage({
         typeId: editDraft.typeId,
         subcategoryId: behavior === "card_payment" ? "" : editDraft.subcategoryId,
         amountPaise,
-        direction: directionForBehavior(behavior),
+        direction: lending?.direction ?? directionForBehavior(behavior),
         kind,
         transferAccountId:
           behavior === "card_payment" || editDraft.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID
             ? editDraft.transferAccountId
             : "",
-        loanId: behavior === "loan" ? editDraft.loanId : "",
-        loanPaymentType: behavior === "loan" && editDraft.loanId ? editDraft.loanPaymentType : undefined,
+        loanId: behavior === "loan" && !lending ? editDraft.loanId : "",
+        loanPaymentType: behavior === "loan" && !lending && editDraft.loanId ? editDraft.loanPaymentType : undefined,
+        lentLoanId,
         subscriptionId:
           editDraft.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? editDraft.subscriptionId : "",
         investmentId:
@@ -3465,6 +3532,7 @@ function TransactionsPage({
             subscriptions={subscriptions}
             mutualFunds={mutualFunds}
             vacations={vacations}
+            lentLoans={lentLoans}
             categoryTypes={categoryTypes}
             batchId={batchId}
             refresh={refresh}
@@ -3837,6 +3905,7 @@ function TransactionsPage({
                   <TransactionEditRow
                     draft={editDraft}
                     vacations={vacations}
+                    lentLoans={lentLoans}
                     accounts={accounts}
                     loans={loans}
                     subscriptions={subscriptions}
@@ -4245,6 +4314,7 @@ function LedgerRow({
 
 function TransactionEditRow({
   draft,
+  lentLoans,
   accounts,
   loans,
   subscriptions,
@@ -4261,6 +4331,7 @@ function TransactionEditRow({
   onAddAgain
 }: {
   draft: TransactionEditDraft;
+  lentLoans: LentLoan[];
   accounts: Account[];
   loans: Loan[];
   subscriptions: AutopaySubscription[];
@@ -4288,6 +4359,7 @@ function TransactionEditRow({
   const isMutualFundsSelected = draft.subcategoryId === MUTUAL_FUNDS_SUBCATEGORY_ID;
   const isExpenseSelected = behavior === "expense";
   const isSelfTransferSelected = draft.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
+  const isLending = Boolean(lendingMovement(draft.subcategoryId));
   const selfTransferTargets = selfTransferTargetAccounts(accounts, draft.accountId);
   const availableSubscriptions = subscriptions.filter(
     (subscription) => subscription.status === "active" || subscription.id === draft.subscriptionId
@@ -4506,7 +4578,14 @@ function TransactionEditRow({
             </select>
           </label>
         )}
-        {behavior === "loan" && (
+        {draft.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID && (
+          <LentLoanPicker
+            lentLoans={lentLoans}
+            value={draft.lentLoanId}
+            onChange={(lentLoanId) => onChange({ ...draft, lentLoanId })}
+          />
+        )}
+        {behavior === "loan" && !isLending && (
           <>
             <label>
               Linked loan
@@ -6354,13 +6433,21 @@ export function AccountCard({
   const minimum = account.minimumBalancePaise ?? 0;
   const split = outstandingSplit(account.spendOutstandingPaise, account.emiOutstandingPaise);
 
-  const headline = isCard ? Math.max(account.outstandingPaise, 0) : account.balancePaise;
-  const headlineWord = isCard ? "owed" : "available";
+  const balance = balanceHeadline(account.balancePaise);
+  const headline = isCard ? Math.max(account.outstandingPaise, 0) : balance.paise;
+  const headlineWord = isCard ? "owed" : balance.word;
   const under = isCard
     ? limit > 0
       ? `${formatINR(limit)} limit${account.paymentDueDay ? ` · due on the ${account.paymentDueDay}th` : ""}`
       : accountTypeLabel(account.type)
     : accountTypeLabel(account.type);
+  const standingPill = (where: "in-head" | "in-figure") =>
+    standing && (
+      <span className={`status-pill ${standing.tone} ${where}`} title={standing.detail}>
+        <i aria-hidden="true" />
+        {standing.word}
+      </span>
+    );
 
   return (
     <article className={`budget-card account-card-v2 ${standing?.tone ?? "plain"}`}>
@@ -6372,17 +6459,15 @@ export function AccountCard({
           <strong title={account.name}>{account.name}</strong>
           <span>{under}</span>
         </div>
-        {standing && (
-          <span className={`status-pill ${standing.tone === "over" ? "over" : standing.tone}`} title={standing.detail}>
-            <i aria-hidden="true" />
-            {standing.word}
-          </span>
-        )}
+        {standingPill("in-head")}
       </div>
 
+      {/* On a phone the status moves down beside the amount, so the name and its limit keep a
+          line each instead of sharing one with the status and the pencil. */}
       <p className="budget-card-figure">
         <strong>{formatINRWhole(headline)}</strong>
         <span>{headlineWord}</span>
+        {standingPill("in-figure")}
       </p>
 
       {isCard && limit > 0 && (
@@ -6409,13 +6494,10 @@ export function AccountCard({
         {isCard ? (
           <>
             <span>{limit > 0 ? `${usage}% of ${formatINRWhole(limit)}` : "No limit set"}</span>
-            <span>{limit > 0 ? `${formatINRWhole(available)} left` : "Set one to see utilisation"}</span>
+            <span>{limit > 0 ? cardRoomLabel(account.outstandingPaise, limit, available) : "Set one to see utilisation"}</span>
           </>
         ) : (
-          <>
-            <span>Opened at {formatINRWhole(account.startingBalancePaise)}</span>
-            <span>{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</span>
-          </>
+          <span>{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</span>
         )}
       </div>
 
@@ -6787,6 +6869,8 @@ function AccountsPage({
 
 function LoansPage({
   loans,
+  lentLoans = [],
+  bankAccounts = [],
   categoryTypes,
   cards,
   refresh,
@@ -6794,6 +6878,9 @@ function LoansPage({
   requestConfirm
 }: {
   loans: Loan[];
+  /** Money lent out. The Loans page has it; the EMI page does not. */
+  lentLoans?: LentLoan[];
+  bankAccounts?: Account[];
   categoryTypes: CategoryType[];
   /** Present on the EMI page only. Its presence is what makes this the EMI page. */
   cards?: Account[];
@@ -6805,6 +6892,8 @@ function LoansPage({
   const noun = isCardEmi ? "EMI" : "loan";
   const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
   const [adding, setAdding] = useState(false);
+  const [lending, setLending] = useState(false);
+  const [editingLent, setEditingLent] = useState<LentLoan | null>(null);
   /*
    * Still owing, and finished with. The owner asked for the two to stand apart.
    *
@@ -6813,7 +6902,33 @@ function LoansPage({
    * until somebody remembered to archive it.
    */
   const { active: activeLoans, closed: closedLoans } = splitLoansByStanding(loans);
-  const loanType = categoryTypes.find((type) => type.behavior === "loan");
+  /* Lent and Loan repaid hang under Loan, but they are money moving rather than a kind of loan a
+     person borrows, so the borrowed-loan form does not offer them. */
+  const loanTypeRow = categoryTypes.find((type) => type.behavior === "loan");
+  const loanType = loanTypeRow && {
+    ...loanTypeRow,
+    subcategories: loanTypeRow.subcategories.filter((sub) => !LENDING_SUBCATEGORY_IDS.has(sub.id))
+  };
+  const owedToYou = lentLoans.reduce((sum, loan) => sum + loan.owedPaise, 0);
+
+  function removeLent(loan: LentLoan) {
+    requestConfirm({
+      message: `Delete ${loan.name}?`,
+      detail: `The lending and every repayment stay in your ledger as they are. Only this record of what ${loan.name} owes goes. This cannot be undone.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+      onConfirm: async () => {
+        try {
+          await Api.deleteLentLoan(loan.id);
+          if (editingLent?.id === loan.id) setEditingLent(null);
+          await refresh();
+          showNotice(`${loan.name} deleted. Its transactions are still in your ledger.`);
+        } catch (err) {
+          showNotice(err instanceof Error ? err.message : "Could not delete the lent loan.");
+        }
+      }
+    });
+  }
   const activeOutstanding = activeLoans.reduce((sum, loan) => sum + loan.outstandingPaise, 0);
   const monthlyEmiTotal = activeLoans.reduce((sum, loan) => sum + loan.monthlyEmiPaise, 0);
   /* Interest paid is history, so it counts what every loan cost, closed ones included. The two
@@ -6873,10 +6988,18 @@ function LoansPage({
       <PageHeader
         title={isCardEmi ? "EMI" : "Loans"}
         actions={
-          <button type="button" className="primary-action" onClick={() => setAdding(true)}>
-            <Plus size={17} />
-            Add {noun}
-          </button>
+          <>
+            {!isCardEmi && (
+              <button type="button" className="secondary-action" onClick={() => setLending(true)}>
+                <Plus size={17} />
+                Money lent
+              </button>
+            )}
+            <button type="button" className="primary-action" onClick={() => setAdding(true)}>
+              <Plus size={17} />
+              Add {noun}
+            </button>
+          </>
         }
       />
       <section className="summary-grid mini loan-summary-grid">
@@ -6916,6 +7039,19 @@ function LoansPage({
             </section>
           ))}
           {loanGroups.length === 0 && <EmptyState text={`No ${noun}s yet. Add one to start tracking.`} />}
+
+          {!isCardEmi && lentLoans.length > 0 && (
+            <section className="account-group">
+              <h2 className="account-group-title">
+                Lent out{owedToYou > 0 ? ` · ${formatINRWhole(owedToYou)} owed to you` : ""}
+              </h2>
+              <div className="budget-grid accounts-grid">
+                {lentLoans.map((loan) => (
+                  <LentLoanCard key={loan.id} loan={loan} onEdit={setEditingLent} onDelete={removeLent} />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
 
         <aside className="accounts-split-side">
@@ -6952,6 +7088,37 @@ function LoansPage({
           <EmptyState text={`${isCardEmi ? "EMI" : "Loan"} needs a Type with Loan behavior. Add one in Categories first.`} />
         )}
       </FormDialog>
+      )}
+
+      {lending && (
+        <FormDialog title="Money lent" onClose={() => setLending(false)}>
+          <LentLoanForm
+            loan={null}
+            bankAccounts={bankAccounts}
+            onCancel={() => setLending(false)}
+            onSaved={async (message) => {
+              setLending(false);
+              await refresh();
+              showNotice(message);
+            }}
+          />
+        </FormDialog>
+      )}
+
+      {editingLent && (
+        <FormDialog title="Edit money lent" onClose={() => setEditingLent(null)}>
+          <LentLoanForm
+            key={editingLent.id}
+            loan={editingLent}
+            bankAccounts={bankAccounts}
+            onCancel={() => setEditingLent(null)}
+            onSaved={async (message) => {
+              setEditingLent(null);
+              await refresh();
+              showNotice(message);
+            }}
+          />
+        </FormDialog>
       )}
 
       {editingLoan && (
@@ -7223,6 +7390,161 @@ function LoanForm({
           <Plus size={18} />
           {saving ? "Saving..." : loan ? "Save loan" : "Add loan"}
         </button>
+      </div>
+    </form>
+  );
+}
+
+/** Money lent to someone: what is still owed, and how much of it has come back. */
+function LentLoanCard({
+  loan,
+  onEdit,
+  onDelete
+}: {
+  loan: LentLoan;
+  onEdit: (loan: LentLoan) => void;
+  onDelete: (loan: LentLoan) => void;
+}) {
+  const repaid = loan.owedPaise <= 0;
+  const percent = loan.amountPaise > 0 ? Math.min((loan.repaidPaise / loan.amountPaise) * 100, 100) : 0;
+  return (
+    <article className="loan-card">
+      <div className="loan-card-header">
+        <div className="loan-title">
+          <span className="loan-icon">
+            <IconGlyph name="arrow-left-right" size={18} />
+          </span>
+          <div>
+            <strong>{loan.name}</strong>
+            <span>Lent {formatDateWithYear(loan.lentOn)}</span>
+          </div>
+        </div>
+        <div className="loan-header-actions">
+          <span className={`loan-status ${repaid ? "closed" : ""}`}>{repaid ? "Repaid" : "Owed"}</span>
+        </div>
+      </div>
+
+      <div className="loan-card-quick">
+        <span>Still owed</span>
+        <strong>{formatINRWhole(loan.owedPaise)}</strong>
+        <small>
+          {formatINRWhole(loan.repaidPaise)} of {formatINRWhole(loan.amountPaise)} repaid
+        </small>
+      </div>
+
+      <div className="loan-progress">
+        <div className="loan-progress-bar" role="img" aria-label={`${Math.round(percent)}% repaid`}>
+          <span style={{ width: `${percent}%` }} />
+        </div>
+      </div>
+
+      <div className="loan-actions">
+        <button className="secondary-action" onClick={() => onEdit(loan)}>
+          <Pencil size={16} />
+          Edit
+        </button>
+        <button className="secondary-action danger-action" onClick={() => onDelete(loan)}>
+          <Trash2 size={16} />
+          Delete
+        </button>
+      </div>
+    </article>
+  );
+}
+
+/**
+ * Money lent. Adding one takes the money out of the account chosen, unless it was lent before
+ * the app knew about it and is already in the ledger. Repayments are recorded in Record, under
+ * Loan, Loan repaid.
+ */
+function LentLoanForm({
+  loan,
+  bankAccounts,
+  onSaved,
+  onCancel
+}: {
+  loan: LentLoan | null;
+  bankAccounts: Account[];
+  onSaved: (message: string) => Promise<void>;
+  onCancel?: () => void;
+}) {
+  const [name, setName] = useState(loan?.name ?? "");
+  const [amount, setAmount] = useState(loan ? amountInputFromPaise(loan.amountPaise) : "");
+  const [lentOn, setLentOn] = useState(loan?.lentOn ?? todayISO());
+  const [accountId, setAccountId] = useState(bankAccounts[0]?.id ?? "");
+  const [alreadyRecorded, setAlreadyRecorded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const payload = { name, amountPaise: parseAmountToPaise(amount), lentOn };
+      if (loan) {
+        await Api.updateLentLoan(loan.id, payload);
+        await onSaved("Lent loan updated.");
+      } else {
+        await Api.createLentLoan({ ...payload, accountId, alreadyRecorded });
+        await onSaved(alreadyRecorded ? "Lent loan added." : `Lent loan added, and ${formatINRWhole(payload.amountPaise)} taken out of the account.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the lent loan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="stack-form loan-form" onSubmit={submit}>
+      <label>
+        Lent to
+        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Ravi" required />
+      </label>
+      <label>
+        Amount
+        <input value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="₹0" inputMode="decimal" required />
+      </label>
+      <label>
+        Lent on
+        <input type="date" min={EARLIEST_DATE} max={todayISO()} value={lentOn} onChange={(event) => setLentOn(event.target.value)} required />
+      </label>
+      {!loan && (
+        <>
+          <label>
+            From account
+            <select value={accountId} onChange={(event) => setAccountId(event.target.value)} required disabled={alreadyRecorded}>
+              {bankAccounts.length === 0 && <option value="">Add a bank account first</option>}
+              {bankAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="vacation-check wide">
+            <input type="checkbox" checked={alreadyRecorded} onChange={(event) => setAlreadyRecorded(event.target.checked)} />
+            <span>Already recorded</span>
+          </label>
+          <small className="field-hint">
+            {alreadyRecorded
+              ? "Nothing is taken out again. Repayments you filed as Other income can be edited to Loan, Loan repaid."
+              : "The amount leaves this account as Loan, Lent. It does not count as spending."}
+          </small>
+        </>
+      )}
+      {loan && <small className="field-hint">Record repayments in Record, under Loan, Loan repaid.</small>}
+      {error && <p className="form-error">{error}</p>}
+      <div className="entry-form-actions">
+        <button type="submit" className="primary-action" disabled={saving}>
+          {saving ? "Saving..." : loan ? "Save" : "Add"}
+        </button>
+        {onCancel && (
+          <button type="button" className="secondary-action" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
       </div>
     </form>
   );
@@ -9910,7 +10232,7 @@ function MixChart({
                 </div>
                 <small className="mix-bar-note">
                   {segment.maxPaise
-                    ? `${formatShare(share)} of ${formatINR(segment.maxPaise)}`
+                    ? `${limitShareLabel(segment.amountPaise, segment.maxPaise)} of ${formatINR(segment.maxPaise)}`
                     : formatShare((segment.amountPaise / totalPaise) * 100)}
                 </small>
               </li>
@@ -11833,6 +12155,7 @@ function draftFromTransaction(
     subscriptionId: transaction.subscriptionId ?? "",
     investmentId: transaction.investmentId ?? "",
     vacationId: transaction.vacationId ?? "",
+    lentLoanId: transaction.lentLoanId ?? "",
     cardEmiPaise: transaction.cardEmiPaise
   };
 }

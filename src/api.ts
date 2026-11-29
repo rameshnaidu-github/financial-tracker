@@ -11,6 +11,7 @@ import type {
   CategoryType,
   CreateTransactionPayload,
   InsurancePolicy,
+  LentLoan,
   Investment,
   InvestmentType,
   PayoutFrequency,
@@ -255,6 +256,12 @@ export const Api = {
   ) => api<InsurancePolicy>(`/api/insurance/${id}`, { method: "PATCH", body }),
   deleteInsurancePolicy: (id: string) =>
     api<{ ok: true; mode: "deleted"; paymentsUnlinked: number }>(`/api/insurance/${id}`, { method: "DELETE" }),
+  lentLoans: () => api<LentLoan[]>("/api/lent-loans"),
+  createLentLoan: (body: { name: string; amountPaise: number; lentOn: string; accountId: string; alreadyRecorded?: boolean }) =>
+    api<LentLoan>("/api/lent-loans", { method: "POST", body }),
+  updateLentLoan: (id: string, body: Partial<{ name: string; amountPaise: number; lentOn: string }>) =>
+    api<LentLoan>(`/api/lent-loans/${id}`, { method: "PATCH", body }),
+  deleteLentLoan: (id: string) => api<{ ok: true }>(`/api/lent-loans/${id}`, { method: "DELETE" }),
   investments: () => api<Investment[]>("/api/investments"),
   createInvestment: (body: InvestmentPayload) =>
     api<Investment>("/api/investments", { method: "POST", body }),
