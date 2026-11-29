@@ -82,6 +82,32 @@ CREATE TABLE IF NOT EXISTS insurance_payments (
   UNIQUE (user_id, transaction_id)
 );
 
+-- Money lent to someone. The amount is what was lent; what is still owed is that less the
+-- repayments linked to it, so nothing here has to be kept in step with the ledger by hand.
+CREATE TABLE IF NOT EXISTS lent_loans (
+  id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name CITEXT NOT NULL,
+  amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
+  lent_on TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  PRIMARY KEY (id, user_id)
+);
+
+-- Which ledger entries belong to a lent loan: the lending itself, when the app wrote it, and
+-- every repayment. A table of its own, as for insurance, so that deleting the loan drops the
+-- link and keeps the money that moved.
+CREATE TABLE IF NOT EXISTS lent_loan_transactions (
+  id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  lent_loan_id TEXT NOT NULL,
+  transaction_id TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  PRIMARY KEY (id, user_id),
+  UNIQUE (user_id, transaction_id)
+);
+
 -- A policy, and the premium it takes. Shaped on autopay_subscriptions deliberately: the money
 -- comes out the same way, so the engine that takes it can be one engine. What a policy has that
 -- a subscription does not is a kind, a number and an insurer's idea of when cover stops.
@@ -669,6 +695,25 @@ CREATE INDEX IF NOT EXISTS idx_insurance_payments_owner ON insurance_payments(us
 CREATE INDEX IF NOT EXISTS idx_insurance_payments_policy ON insurance_payments(policy_id);
 CREATE INDEX IF NOT EXISTS idx_insurance_payments_transaction ON insurance_payments(transaction_id);
 
+-- The lent loan tables, on a database that predates them.
+ALTER TABLE lent_loans DROP CONSTRAINT IF EXISTS fk_lent_loans_user;
+ALTER TABLE lent_loans ADD CONSTRAINT fk_lent_loans_user
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_lent_loans_owner ON lent_loans(user_id);
+
+ALTER TABLE lent_loan_transactions DROP CONSTRAINT IF EXISTS fk_lent_loan_transactions_user;
+ALTER TABLE lent_loan_transactions ADD CONSTRAINT fk_lent_loan_transactions_user
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE lent_loan_transactions DROP CONSTRAINT IF EXISTS fk_lent_loan_transactions_loan;
+ALTER TABLE lent_loan_transactions ADD CONSTRAINT fk_lent_loan_transactions_loan
+  FOREIGN KEY (lent_loan_id, user_id) REFERENCES lent_loans(id, user_id) ON DELETE CASCADE;
+ALTER TABLE lent_loan_transactions DROP CONSTRAINT IF EXISTS fk_lent_loan_transactions_transaction;
+ALTER TABLE lent_loan_transactions ADD CONSTRAINT fk_lent_loan_transactions_transaction
+  FOREIGN KEY (transaction_id, user_id) REFERENCES transactions(id, user_id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_lent_loan_transactions_owner ON lent_loan_transactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_lent_loan_transactions_loan ON lent_loan_transactions(lent_loan_id);
+CREATE INDEX IF NOT EXISTS idx_lent_loan_transactions_transaction ON lent_loan_transactions(transaction_id);
+
 -- A holding that pays money back at an interval, on a database that predates post office schemes.
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_frequency TEXT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_amount_paise BIGINT;
@@ -707,6 +752,8 @@ ALTER TABLE autopay_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE autopay_subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE insurance_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE insurance_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lent_loans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lent_loan_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sign_in_failures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE budget_lines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE category_types ENABLE ROW LEVEL SECURITY;

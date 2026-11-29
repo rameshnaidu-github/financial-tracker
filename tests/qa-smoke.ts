@@ -4003,6 +4003,100 @@ test("an account card says overdrawn, over and the real share in plain words", (
 });
 
 // ---------------------------------------------------------------------------
+// Money lent out: it leaves an account and comes back, and is never spending or income.
+
+async function lendingFixture(startingPaise = 1_00_000_00) {
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const bank = await services.createAccount({ name: `QA Lend Bank ${suffix}`, type: "bank", startingBalancePaise: startingPaise });
+  const today = currentIsoDateForTests();
+  const month = today.slice(0, 7);
+  const balance = async () => (await services.listAccounts(true)).find((item) => item.id === bank.id)?.balancePaise;
+  const report = async () => await services.getMonthlyReport(bank.id, month);
+  const lent = async (id: string) => (await services.listLentLoans()).find((item) => item.id === id);
+  const repay = (lentLoanId: string | undefined, amountPaise: number, accountId = bank.id) =>
+    services.createTransaction({
+      date: today, accountId, method: "upi", typeId: "type_loan", subcategoryId: "sub_loan_repaid",
+      amountPaise, direction: "inflow", kind: "transfer", ...(lentLoanId ? { lentLoanId } : {})
+    });
+  return { suffix, bank, today, balance, report, lent, repay };
+}
+
+test("lending money moves the balance, and the repayment is neither spending nor income", async () => {
+  const { suffix, bank, today, balance, report, lent, repay } = await lendingFixture();
+  const liabilitiesBefore = (await services.getWealthSummary()).liabilitiesPaise;
+
+  const loan = await services.createLentLoan({ name: `QA Ravi ${suffix}`, amountPaise: 40_000_00, lentOn: today, accountId: bank.id });
+  assert(await balance() === 60_000_00, `Lending 40,000 from 1,00,000 should leave 60,000, left ${await balance()}.`);
+  const written = (await services.listTransactions({ accountId: bank.id })).find((item) => item.subcategoryId === "sub_loan_lent");
+  assert(written?.direction === "outflow" && written.amountPaise === 40_000_00, "The lending should be written to the ledger as Loan > Lent.");
+
+  let figures = await report();
+  assert(figures.totalOutflowPaise === 0 && figures.totalSpendingPaise === 0, `Lending is not spending, report said out ${figures.totalOutflowPaise}, spent ${figures.totalSpendingPaise}.`);
+  assert((await lent(loan.id))?.owedPaise === 40_000_00, "All of it is owed before anything comes back.");
+
+  await repay(loan.id, 15_000_00);
+  assert(await balance() === 75_000_00, `A 15,000 repayment should bring the balance to 75,000, it is ${await balance()}.`);
+  figures = await report();
+  assert(figures.totalInflowPaise === 0, `A repayment is not income, report said in ${figures.totalInflowPaise}.`);
+  const after = await lent(loan.id);
+  assert(after?.repaidPaise === 15_000_00 && after.owedPaise === 25_000_00, `25,000 should still be owed, got ${JSON.stringify(after)}.`);
+
+  await assertRejectsWithMessage("repay more than owed", () => repay(loan.id, 30_000_00), "more than");
+  assert((await services.getWealthSummary()).liabilitiesPaise === liabilitiesBefore, "Money lent out is not a loan the owner owes.");
+});
+
+test("a loan already recorded takes nothing out, and an old Other income repayment can be re-filed", async () => {
+  const { suffix, bank, today, balance, report, lent } = await lendingFixture();
+  const old = await services.createTransaction({
+    date: today, accountId: bank.id, method: "upi", typeId: "type_income", subcategoryId: "sub_other_income",
+    amountPaise: 5_000_00, direction: "inflow", kind: "income"
+  });
+  assert((await report()).totalInflowPaise === 5_000_00, "Filed as Other income, the repayment counted as income.");
+
+  const loan = await services.createLentLoan({ name: `QA Old ${suffix}`, amountPaise: 40_000_00, lentOn: today, accountId: bank.id, alreadyRecorded: true });
+  assert(await balance() === 1_05_000_00, `An already recorded loan must not take the money out again, balance ${await balance()}.`);
+
+  await services.updateTransaction(old.transaction.id, {
+    typeId: "type_loan", subcategoryId: "sub_loan_repaid", kind: "transfer", direction: "inflow", lentLoanId: loan.id
+  });
+  assert((await report()).totalInflowPaise === 0, "Re-filed as Loan repaid, it stops counting as income.");
+  assert((await lent(loan.id))?.owedPaise === 35_000_00, "The re-filed repayment comes off what is owed.");
+});
+
+test("a repayment names its lent loan, comes into a bank, and Loan keeps its own kinds", async () => {
+  const { suffix, bank, today, repay } = await lendingFixture();
+  const loan = await services.createLentLoan({ name: `QA Rules ${suffix}`, amountPaise: 10_000_00, lentOn: today, accountId: bank.id });
+  await assertRejectsWithMessage("repayment with no loan", () => repay(undefined, 1_000_00), "lent loan");
+
+  const card = await services.createAccount({ name: `QA Lend Card ${suffix}`, type: "credit_card", startingBalancePaise: 0, creditLimitPaise: 50_000_00 });
+  await assertRejectsWithMessage(
+    "repayment onto a card",
+    () => services.createTransaction({
+      date: today, accountId: card.id, method: "credit_card", typeId: "type_loan", subcategoryId: "sub_loan_repaid",
+      amountPaise: 1_000_00, direction: "inflow", kind: "transfer", lentLoanId: loan.id
+    }),
+    "bank account"
+  );
+  await assertRejects("a Personal loan filed as a transfer", () => services.createTransaction({
+    date: today, accountId: bank.id, method: "upi", typeId: "type_loan", subcategoryId: "sub_personal_loan",
+    amountPaise: 1_000_00, direction: "outflow", kind: "transfer"
+  }));
+});
+
+test("editing a lent loan moves its ledger entry, and deleting it keeps the ledger", async () => {
+  const { suffix, bank, today, balance, lent, repay } = await lendingFixture();
+  const loan = await services.createLentLoan({ name: `QA Edit ${suffix}`, amountPaise: 40_000_00, lentOn: today, accountId: bank.id });
+  await services.updateLentLoan(loan.id, { name: `QA Edited ${suffix}`, amountPaise: 45_000_00, lentOn: today });
+  assert(await balance() === 55_000_00, `Raising the loan to 45,000 should take 45,000 in all, balance ${await balance()}.`);
+  assert((await lent(loan.id))?.name === `QA Edited ${suffix}`, "The new name should be kept.");
+
+  await repay(loan.id, 5_000_00);
+  await services.deleteLentLoan(loan.id);
+  assert(!(await lent(loan.id)), "A deleted lent loan leaves the list.");
+  assert(await balance() === 60_000_00, `Deleting the loan must leave the money that moved where it is, balance ${await balance()}.`);
+});
+
+// ---------------------------------------------------------------------------
 // One person's money stays one person's. The application cannot create a second
 // user yet, so these plant one directly and then ask the app for their rows.
 // ---------------------------------------------------------------------------

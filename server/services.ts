@@ -20,6 +20,13 @@ import {
   payoutMonths,
   monthlyInterestPaise,
   SELF_TRANSFER_SUBCATEGORY_ID,
+  LENDING_SUBCATEGORY_IDS,
+  LENT_SUBCATEGORY_ID,
+  LOAN_REPAID_SUBCATEGORY_ID,
+  createLentLoanSchema,
+  updateLentLoanSchema,
+  type CreateLentLoanInput,
+  type UpdateLentLoanInput,
   createAccountSchema,
   createAutopaySubscriptionSchema,
   createInsurancePolicySchema,
@@ -226,6 +233,8 @@ export type TransactionSummary = {
   investmentName: string | null;
   vacationId: string | null;
   vacationName: string | null;
+  lentLoanId: string | null;
+  lentLoanName: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -2251,6 +2260,194 @@ async function getVacationExpenseForTransaction(transactionId: string) {
   );
 }
 
+// ---------- Money lent out ----------
+
+export type LentLoanSummary = {
+  id: string;
+  name: string;
+  amountPaise: number;
+  lentOn: string;
+  repaidPaise: number;
+  owedPaise: number;
+  repaymentCount: number;
+  lastRepaidOn: string | null;
+  /** The ledger entry the app wrote when the loan was added; null when it was already recorded. */
+  lendingTransactionId: string | null;
+  createdAt: string;
+};
+
+type LentLoanRow = {
+  id: string;
+  name: string;
+  amount_paise: number;
+  lent_on: string;
+  created_at: string;
+  repaid_paise: number;
+  repayment_count: number;
+  last_repaid_on: string | null;
+  lending_transaction_id: string | null;
+};
+
+const lentLoanSelect = `
+  SELECT ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at,
+         COALESCE(SUM(CASE WHEN t.subcategory_id = '${LOAN_REPAID_SUBCATEGORY_ID}' THEN t.amount_paise ELSE 0 END), 0) AS repaid_paise,
+         COUNT(CASE WHEN t.subcategory_id = '${LOAN_REPAID_SUBCATEGORY_ID}' THEN 1 END) AS repayment_count,
+         MAX(CASE WHEN t.subcategory_id = '${LOAN_REPAID_SUBCATEGORY_ID}' THEN t.date END) AS last_repaid_on,
+         MAX(CASE WHEN t.subcategory_id = '${LENT_SUBCATEGORY_ID}' THEN t.id END) AS lending_transaction_id
+    FROM lent_loans ll
+    LEFT JOIN lent_loan_transactions llt ON llt.lent_loan_id = ll.id AND llt.user_id = ll.user_id
+    LEFT JOIN transactions t ON t.id = llt.transaction_id AND t.user_id = ll.user_id
+   WHERE ll.user_id = ?`;
+
+function mapLentLoan(row: LentLoanRow): LentLoanSummary {
+  const repaid = Number(row.repaid_paise);
+  return {
+    id: row.id,
+    name: row.name,
+    amountPaise: Number(row.amount_paise),
+    lentOn: row.lent_on,
+    repaidPaise: repaid,
+    owedPaise: Math.max(Number(row.amount_paise) - repaid, 0),
+    repaymentCount: Number(row.repayment_count),
+    lastRepaidOn: row.last_repaid_on,
+    lendingTransactionId: row.lending_transaction_id,
+    createdAt: row.created_at
+  };
+}
+
+export async function listLentLoans(): Promise<LentLoanSummary[]> {
+  return asRecords<LentLoanRow>(
+    (await db
+      .prepare(`${lentLoanSelect} GROUP BY ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at ORDER BY ll.lent_on DESC, ll.created_at DESC`)
+      .all(currentUserId()))
+  ).map(mapLentLoan);
+}
+
+async function findLentLoan(id: string): Promise<LentLoanSummary | undefined> {
+  const row = asRecord<LentLoanRow | undefined>(
+    (await db
+      .prepare(`${lentLoanSelect} AND ll.id = ? GROUP BY ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at`)
+      .get(currentUserId(), id))
+  );
+  return row ? mapLentLoan(row) : undefined;
+}
+
+async function requireLentLoan(id: string): Promise<LentLoanSummary> {
+  const loan = await findLentLoan(id);
+  if (!loan) throw notFound("That lent loan no longer exists.");
+  return loan;
+}
+
+function refuseFutureLending(date: string) {
+  if (date > currentIsoDate()) throw badRequest("Money lent has a date it was lent on, and that cannot be in the future.");
+}
+
+export async function createLentLoan(input: CreateLentLoanInput): Promise<LentLoanSummary> {
+  const parsed = createLentLoanSchema.parse(input);
+  refuseFutureLending(parsed.lentOn);
+  const id = randomUUID();
+  await transaction(async () => {
+    (await db.prepare(
+      `INSERT INTO lent_loans (id, name, amount_paise, lent_on, user_id) VALUES (?, ?, ?, ?, ?)`
+    ).run(id, parsed.name, parsed.amountPaise, parsed.lentOn, currentUserId()));
+    if (!parsed.alreadyRecorded) {
+      await insertValidatedTransaction(
+        createTransactionSchema.parse({
+          date: parsed.lentOn,
+          accountId: parsed.accountId,
+          method: "bank_transfer",
+          merchant: parsed.name,
+          typeId: "type_loan",
+          subcategoryId: LENT_SUBCATEGORY_ID,
+          amountPaise: parsed.amountPaise,
+          direction: "outflow",
+          kind: "transfer",
+          lentLoanId: id
+        })
+      );
+    }
+  });
+  return requireLentLoan(id);
+}
+
+export async function updateLentLoan(id: string, input: UpdateLentLoanInput): Promise<LentLoanSummary> {
+  const existing = await requireLentLoan(id);
+  const patch = updateLentLoanSchema.parse(input);
+  const amountPaise = patch.amountPaise ?? existing.amountPaise;
+  const lentOn = patch.lentOn ?? existing.lentOn;
+  refuseFutureLending(lentOn);
+  if (amountPaise < existing.repaidPaise) {
+    throw badRequest(`More than that has already been repaid: ${rupees(existing.repaidPaise)}.`);
+  }
+  await transaction(async () => {
+    (await db.prepare(
+      `UPDATE lent_loans SET name = ?, amount_paise = ?, lent_on = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND user_id = ?`
+    ).run(patch.name ?? existing.name, amountPaise, lentOn, id, currentUserId()));
+    // The ledger entry the app wrote says the same thing as the loan, so it changes with it.
+    if (existing.lendingTransactionId) {
+      (await db.prepare(
+        `UPDATE transactions SET amount_paise = ?, date = ?, merchant = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND user_id = ?`
+      ).run(amountPaise, lentOn, patch.name ?? existing.name, existing.lendingTransactionId, currentUserId()));
+    }
+  });
+  return requireLentLoan(id);
+}
+
+/** The loan goes; every ledger entry that moved money for it stays where it is. */
+export async function deleteLentLoan(id: string) {
+  await requireLentLoan(id);
+  (await db.prepare("DELETE FROM lent_loans WHERE id = ? AND user_id = ?").run(id, currentUserId()));
+  return { ok: true as const };
+}
+
+async function lentLoanIdForTransaction(transactionId: string): Promise<string | null> {
+  const row = asRecord<{ lent_loan_id: string } | undefined>(
+    (await db
+      .prepare("SELECT lent_loan_id FROM lent_loan_transactions WHERE transaction_id = ? AND user_id = ? LIMIT 1")
+      .get(transactionId, currentUserId()))
+  );
+  return row?.lent_loan_id ?? null;
+}
+
+async function syncLentLoanForTransaction(
+  transactionId: string,
+  input: CreateTransactionInput,
+  options: { allowUnlinked?: boolean } = {}
+) {
+  if (!LENDING_SUBCATEGORY_IDS.has(input.subcategoryId ?? "")) return;
+  const isRepayment = input.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID;
+  if (!input.lentLoanId) {
+    if (isRepayment && !options.allowUnlinked) {
+      throw badRequest("Choose the lent loan this repayment comes off.");
+    }
+    return;
+  }
+  const loan = await requireLentLoan(input.lentLoanId);
+  if (isRepayment) {
+    // This entry's own amount is not in the total yet: its link was just removed or never made.
+    if (input.amountPaise > loan.owedPaise) {
+      throw badRequest(
+        loan.owedPaise === 0
+          ? `${loan.name} has already paid back everything lent.`
+          : `That is more than ${loan.name} still owes: ${rupees(loan.owedPaise)}.`
+      );
+    }
+  } else {
+    // The lending itself, edited in the ledger: the loan says what the ledger says.
+    if (input.amountPaise < loan.repaidPaise) {
+      throw badRequest(`More than that has already been repaid: ${rupees(loan.repaidPaise)}.`);
+    }
+    (await db.prepare(
+      `UPDATE lent_loans SET amount_paise = ?, lent_on = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`
+    ).run(input.amountPaise, input.date, loan.id, currentUserId()));
+  }
+  (await db.prepare(
+    `INSERT INTO lent_loan_transactions (id, lent_loan_id, transaction_id, user_id) VALUES (?, ?, ?, ?)`
+  ).run(randomUUID(), loan.id, transactionId, currentUserId()));
+}
+
 async function syncVacationExpenseForTransaction(transactionId: string, input: CreateTransactionInput) {
   if (!input.vacationId) {
     return;
@@ -2858,6 +3055,7 @@ async function insertValidatedTransaction(parsed: CreateTransactionInput) {
   await syncAutopayPaymentForTransaction(id, parsed);
   await syncInvestmentPaymentForTransaction(id, parsed);
   await syncVacationExpenseForTransaction(id, parsed);
+  await syncLentLoanForTransaction(id, parsed);
 
   return id;
 }
@@ -2937,6 +3135,7 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
   const existingAutopayPayment = await getAutopayPaymentForTransaction(id);
   const existingInvestmentPayment = await getInvestmentPaymentForTransaction(id);
   const existingVacationExpense = await getVacationExpenseForTransaction(id);
+  const existingLentLoanId = await lentLoanIdForTransaction(id);
   const existingSplits = await getTransactionSplits(id);
   // Carried through the merge so that editing a payment's date or note leaves the installments it
   // settled exactly as they were, rather than silently dropping them.
@@ -2966,6 +3165,7 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
     subscriptionId: existingAutopayPayment?.subscription_id ?? undefined,
     investmentId: existingInvestmentPayment?.investment_id ?? undefined,
     vacationId: existingVacationExpense?.vacation_id ?? undefined,
+    lentLoanId: existingLentLoanId ?? undefined,
     cardEmiPayments: existingCardEmiCharges.length
       ? existingCardEmiCharges.map((charge) => ({ loanId: charge.loan_id, amountPaise: charge.amount_paise }))
       : undefined,
@@ -2980,6 +3180,9 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
   }
   if (mergedInput.kind !== "expense") {
     mergedInput.vacationId = undefined;
+  }
+  if (!LENDING_SUBCATEGORY_IDS.has(String(mergedInput.subcategoryId ?? ""))) {
+    mergedInput.lentLoanId = undefined;
   }
   const merged = createTransactionSchema.parse(mergedInput);
   if (merged.kind !== "emi") {
@@ -3043,6 +3246,13 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
 
     (await db.prepare("DELETE FROM vacation_expenses WHERE transaction_id = ? AND user_id = ?").run(id, currentUserId()));
     await syncVacationExpenseForTransaction(id, merged);
+
+    (await db.prepare("DELETE FROM lent_loan_transactions WHERE transaction_id = ? AND user_id = ?").run(id, currentUserId()));
+    /* A repayment left behind by a lent loan that was deleted can still have its date or note
+       changed; it only has to name a loan once it becomes a repayment. */
+    await syncLentLoanForTransaction(id, merged, {
+      allowUnlinked: !existingLentLoanId && existing.subcategory_id === merged.subcategoryId
+    });
 
     await syncCardEmiCharges(id, merged, existing.transfer_account_id);
   });
@@ -4283,7 +4493,12 @@ export async function getMonthlyReport(
     // payment only settles a balance whose charges were already counted as spending when
     // they were made. Counting either would double-count, so both stay out of every
     // report figure.
-    if (bucket.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID || bucket.behavior === "card_payment") {
+    // Money lent out and paid back is the owner's money moving, not spending or income.
+    if (
+      bucket.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID ||
+      LENDING_SUBCATEGORY_IDS.has(bucket.subcategoryId) ||
+      bucket.behavior === "card_payment"
+    ) {
       continue;
     }
 
@@ -4879,7 +5094,11 @@ async function listBudgetScopes(month: string): Promise<BudgetScopeSummary[]> {
     }
     if (!typeBudgetIds.has(type.id)) {
       for (const subcategory of type.subcategories) {
-        if (blockedSubcategoryIds.has(subcategory.id) || subcategory.id === SELF_TRANSFER_SUBCATEGORY_ID) {
+        if (
+          blockedSubcategoryIds.has(subcategory.id) ||
+          subcategory.id === SELF_TRANSFER_SUBCATEGORY_ID ||
+          LENDING_SUBCATEGORY_IDS.has(subcategory.id)
+        ) {
           continue;
         }
         scopes.push({
@@ -6189,6 +6408,9 @@ async function resolveTransactionTaxonomy(input: CreateTransactionInput) {
     if (type.behavior === "expense" && input.kind === "emi" && !EMI_SUBCATEGORY_IDS.has(subcategory?.id ?? "")) {
       throw badRequest("Only an EMI SubType can record an instalment under Expense.");
     }
+    if (type.behavior === "loan" && input.kind === "transfer" && !LENDING_SUBCATEGORY_IDS.has(subcategory?.id ?? "")) {
+      throw badRequest("Under Loan, only Lent and Loan repaid move money without being an EMI.");
+    }
   }
 
   return {
@@ -6225,6 +6447,10 @@ async function validateTransactionAgainstAccounts(input: CreateTransactionInput,
     throw badRequest(
       "Only a self transfer or a credit-card payment can move money to another account. Choose SubType = Self transfer, or leave the account blank."
     );
+  }
+
+  if (LENDING_SUBCATEGORY_IDS.has(input.subcategoryId ?? "") && account.type !== "bank") {
+    throw badRequest("Money lent or repaid has to move through a bank account.");
   }
 
   if (input.kind === "card_payment") {
@@ -6310,7 +6536,8 @@ function behaviorToKinds(behavior: TaxonomyBehavior): TransactionKind[] {
     case "income":
       return ["income"];
     case "loan":
-      return ["emi"];
+      /* Transfer for the two lending SubTypes only, which the check where this is used enforces. */
+      return ["emi", "transfer"];
     case "investment":
       return ["investment"];
     case "transfer":
@@ -7049,6 +7276,8 @@ type JoinedFields = {
   investment_name: string | null;
   vacation_id: string | null;
   vacation_name: string | null;
+  lent_loan_id: string | null;
+  lent_loan_name: string | null;
 };
 
 /**
@@ -7067,7 +7296,9 @@ const transactionJoins = `JOIN accounts a ON a.id = t.account_id AND a.user_id =
          LEFT JOIN investment_payments ip ON ip.transaction_id = t.id AND ip.user_id = t.user_id
          LEFT JOIN investments iv ON iv.id = ip.investment_id AND iv.user_id = t.user_id
          LEFT JOIN vacation_expenses vx ON vx.transaction_id = t.id AND vx.user_id = t.user_id
-         LEFT JOIN vacations vc ON vc.id = vx.vacation_id AND vc.user_id = t.user_id`;
+         LEFT JOIN vacations vc ON vc.id = vx.vacation_id AND vc.user_id = t.user_id
+         LEFT JOIN lent_loan_transactions llt ON llt.transaction_id = t.id AND llt.user_id = t.user_id
+         LEFT JOIN lent_loans ll ON ll.id = llt.lent_loan_id AND ll.user_id = t.user_id`;
 
 const transactionSelectFields = `
   t.id,
@@ -7111,7 +7342,9 @@ const transactionSelectFields = `
   ip.investment_id AS investment_id,
   iv.name AS investment_name,
   vx.vacation_id AS vacation_id,
-  vc.name AS vacation_name
+  vc.name AS vacation_name,
+  llt.lent_loan_id AS lent_loan_id,
+  ll.name AS lent_loan_name
 `;
 
 function mapTransaction(row: TransactionRow & JoinedFields): TransactionSummary {
@@ -7157,6 +7390,8 @@ function mapTransaction(row: TransactionRow & JoinedFields): TransactionSummary 
     investmentName: row.investment_name,
     vacationId: row.vacation_id,
     vacationName: row.vacation_name,
+    lentLoanId: row.lent_loan_id,
+    lentLoanName: row.lent_loan_name,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

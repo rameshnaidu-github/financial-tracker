@@ -58,6 +58,23 @@ export function cardEmiSettlementPaise(emi: {
 export const ADJUSTMENT_SUBCATEGORY_ID = "sub_adjustment_balance";
 export const INCOME_TYPE_ID = "type_income";
 export const SELF_TRANSFER_SUBCATEGORY_ID = "sub_transfer_self";
+/**
+ * Money lent to someone, and money they give back.
+ *
+ * Both live under Loan, and neither is spending or income: the money is still the owner's while
+ * someone else holds it. They carry the transfer kind rather than the EMI kind, so no EMI figure
+ * sees them, and the reports leave them out the way they leave out a self transfer.
+ */
+export const LENT_SUBCATEGORY_ID = "sub_loan_lent";
+export const LOAN_REPAID_SUBCATEGORY_ID = "sub_loan_repaid";
+export const LENDING_SUBCATEGORY_IDS = new Set<string>([LENT_SUBCATEGORY_ID, LOAN_REPAID_SUBCATEGORY_ID]);
+
+/** The kind and direction a lending SubType always has, or null for any other SubType. */
+export function lendingMovement(subcategoryId: string | undefined | null) {
+  if (subcategoryId === LENT_SUBCATEGORY_ID) return { kind: "transfer", direction: "outflow" } as const;
+  if (subcategoryId === LOAN_REPAID_SUBCATEGORY_ID) return { kind: "transfer", direction: "inflow" } as const;
+  return null;
+}
 export const AUTOPAY_DURATION_MONTH_OPTIONS = [1, 3, 6, 12, 24, 36] as const;
 
 export const INVESTMENT_TYPES = [
@@ -379,7 +396,10 @@ export const DEFAULT_CATEGORY_TYPES = [
        * linked to the one chosen. The five above are kinds of loan; this is the act of paying
        * one, which is why it is a SubType beside them rather than one more kind.
        */
-      { id: "sub_loan_emi", name: "EMI", icon: "calendar-clock", color: "#be123c" }
+      { id: "sub_loan_emi", name: "EMI", icon: "calendar-clock", color: "#be123c" },
+      /* Money lent out, and money coming back. Not kinds of loan the owner has, and not EMIs. */
+      { id: "sub_loan_lent", name: "Lent", icon: "arrow-left-right", color: "#64748b" },
+      { id: "sub_loan_repaid", name: "Loan repaid", icon: "arrow-left-right", color: "#64748b" }
     ]
   },
   {
@@ -451,7 +471,9 @@ export const DEFAULTS_ADDED_AFTER_LEDGER = new Set<string>([
   "type_adjustment",
   "sub_adjustment_balance",
   "sub_loan_emi",
-  "sub_expense_emi"
+  "sub_expense_emi",
+  "sub_loan_lent",
+  "sub_loan_repaid"
 ]);
 
 /**
@@ -715,6 +737,25 @@ export const createInsurancePolicySchema = z
     message: "The end date has to be after the start date.",
     path: ["endDate"]
   });
+
+/** Money lent to someone. No interest and no schedule: they repay what they can, when they can. */
+export const createLentLoanSchema = z.object({
+  name: z.string().trim().min(2).max(90),
+  amountPaise: positivePaiseSchema,
+  lentOn: dateSchema,
+  /** The account the money left. Ignored when the lending is already in the ledger. */
+  accountId: idSchema,
+  /** The money left long ago and was recorded then, so nothing is taken out again. */
+  alreadyRecorded: z.boolean().optional()
+});
+
+export const updateLentLoanSchema = z
+  .object({
+    name: z.string().trim().min(2).max(90).optional(),
+    amountPaise: positivePaiseSchema.optional(),
+    lentOn: dateSchema.optional()
+  })
+  .refine((value) => Object.keys(value).length > 0, "No changes provided.");
 
 export const updateInsurancePolicySchema = z
   .object({
@@ -1001,6 +1042,8 @@ const transactionObjectSchema = z.object({
     subscriptionId: optionalIdSchema.optional(),
     investmentId: optionalIdSchema.optional(),
     vacationId: optionalIdSchema.optional(),
+    /** The lent loan a repayment comes off, or the one a lending was written for. */
+    lentLoanId: optionalIdSchema.optional(),
     cardEmiPayments: z.array(cardEmiPaymentSchema).optional(),
     splits: z.array(transactionSplitSchema).optional()
   });
@@ -1066,6 +1109,26 @@ export const createTransactionSchema = transactionObjectSchema.superRefine((valu
         code: "custom",
         path: ["loanId"],
         message: "Linked loans require Type = Loan."
+      });
+    }
+
+    const lending = lendingMovement(value.subcategoryId);
+    if (lending && (value.kind !== lending.kind || value.direction !== lending.direction)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["direction"],
+        message:
+          value.subcategoryId === LENT_SUBCATEGORY_ID
+            ? "Money lent leaves the account, so it is an outflow."
+            : "A repayment comes into the account, so it is an inflow."
+      });
+    }
+
+    if (value.lentLoanId && !lending) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["lentLoanId"],
+        message: "Only Loan → Lent or Loan → Loan repaid can be linked to a lent loan."
       });
     }
 
@@ -1139,7 +1202,8 @@ export const updateTransactionSchema = transactionObjectSchema.partial().extend(
   loanId: clearableIdSchema,
   subscriptionId: clearableIdSchema,
   investmentId: clearableIdSchema,
-  vacationId: clearableIdSchema
+  vacationId: clearableIdSchema,
+  lentLoanId: clearableIdSchema
 }).refine(
   (value) => Object.keys(value).length > 0,
   "No transaction changes provided."
@@ -1184,6 +1248,8 @@ export type UpdateAutopaySubscriptionInput = z.infer<typeof updateAutopaySubscri
 export type PaymentCadence = z.infer<typeof paymentCadenceSchema>;
 export type InsuranceKind = (typeof INSURANCE_KINDS)[number]["id"];
 export type CreateInsurancePolicyInput = z.infer<typeof createInsurancePolicySchema>;
+export type CreateLentLoanInput = z.infer<typeof createLentLoanSchema>;
+export type UpdateLentLoanInput = z.infer<typeof updateLentLoanSchema>;
 export type UpdateInsurancePolicyInput = z.infer<typeof updateInsurancePolicySchema>;
 export type CreateBudgetLineInput = z.infer<typeof createBudgetLineSchema>;
 export type UpdateBudgetLineInput = z.infer<typeof updateBudgetLineSchema>;
