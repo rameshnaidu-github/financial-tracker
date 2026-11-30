@@ -1,9 +1,13 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import "@fontsource-variable/manrope";
-import "./styles.css";
-import "./theme.css";
+import "@fontsource-variable/anek-latin/wdth.css";
+import "./design/tokens.css";
+import "./design/base.css";
+import "./design/shell.css";
+import "./design/components.css";
+import "./design/pages.css";
+import "./design/responsive.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

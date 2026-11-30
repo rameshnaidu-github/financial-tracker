@@ -44,7 +44,19 @@ import {
   WalletCards,
   X
 } from "./ui-icons";
-import { FormEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  FormEvent,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import { createPortal } from "react-dom";
 import { Api, withoutCleared } from "./api";
 import {
@@ -86,6 +98,7 @@ import { adjustmentDirection, adjustmentShiftPaise } from "./adjustment";
 import { flushSync } from "react-dom";
 import { prefersReducedMotion, useCountUp, useScrollReveal } from "./motion";
 import { INFLOW_BEHAVIORS } from "./report-cashflow";
+import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
 import type {
   Account,
   AutopaySubscription,
@@ -299,7 +312,7 @@ export function SidebarNav({
         {person ? (
           <>
             <span className="sidebar-avatar" aria-hidden="true">
-              {initialsOf(person.name, person.email)}
+              {person.name || person.email ? initialsOf(person.name, person.email) : <UserCircle size={18} />}
             </span>
             <span className="sidebar-person">
               <strong>{person.name || "Your profile"}</strong>
@@ -824,7 +837,13 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
 
   return (
     <div className="sign-in-page">
-      <div className="panel sign-in-panel">
+      {/* The month's own seal, at the size of the wall: the first thing the app shows you is
+          what day it is. */}
+      <div className="sign-in-plate">
+        <MonthSeal days={Number(monthEndForInput(todayISO().slice(0, 7)).slice(8, 10))} today={Number(todayISO().slice(8, 10))} />
+      </div>
+      <div className="sign-in-panel">
+        <RupeeMark />
         <h1>Financial Tracker</h1>
         <p className="sign-in-lead">Sign in to see your money.</p>
         <form className="sign-in-form" onSubmit={submit}>
@@ -1307,9 +1326,11 @@ export default function App() {
     activePage !== "accounts" &&
     activePage !== "budgets" &&
     activePage !== "loans" &&
+    activePage !== "cardEmis" &&
     activePage !== "investments" &&
     activePage !== "vacations" &&
     activePage !== "subscriptions" &&
+    activePage !== "insurance" &&
     activePage !== "categories" &&
     activePage !== "whatsNew" &&
     activePage !== "faq" &&
@@ -1418,6 +1439,7 @@ export default function App() {
       case "overview":
         return (
         <OverviewPage
+                      cardAlertPercent={cardAlertPercent}
                       selectedAccountId={selectedAccountId}
                       selectedAccount={selectedAccount}
                       refreshKey={refreshKey}
@@ -1603,7 +1625,7 @@ export default function App() {
       {introOpen && <IntroVideo onClose={closeIntro} />}
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">₹</div>
+          <RupeeMark />
           <div>
             <strong>Financial Tracker</strong>
             {/* The month this is all about, so the figure below the list has a period attached
@@ -1623,10 +1645,14 @@ export default function App() {
       </aside>
 
       <main className="main-shell">
-        <header className="topbar" key={activePage}>
-          <div>
-            {!PAGES_WITH_OWN_HEADER.includes(activePage) && (
-              <h1>{navItems.find((item) => item.page === activePage)?.label}</h1>
+        <header className="topbar">
+          <div className="topbar-title" id={PAGE_TITLE_SLOT}>
+            {activePage === "overview" ? (
+              <MonthTitle month={shellOverview?.month ?? todayISO().slice(0, 7)} />
+            ) : (
+              !PAGES_WITH_OWN_HEADER.includes(activePage) && (
+                <h1>{navItems.find((item) => item.page === activePage)?.label}</h1>
+              )
             )}
           </div>
           <div className="topbar-actions">
@@ -1634,7 +1660,7 @@ export default function App() {
             <label className="control-field account-filter">
               <span className="control-label">Filter account/card</span>
               <select value={selectedAccountId} onChange={(event) => setSelectedAccountId(event.target.value)}>
-                <option value="">All active accounts and cards</option>
+                <option value="">All accounts and cards</option>
                 {activeAccounts.map((account) => (
                   <option key={account.id} value={account.id}>
                     {account.name} · {accountTypeLabel(account.type)}
@@ -1684,9 +1710,12 @@ export default function App() {
               aria-label={`${profileDraft.name || profileDraft.email || "Your profile"} — open your profile`}
               onClick={() => navigate("profile")}
             >
-              <span aria-hidden="true">{initialsOf(profileDraft.name, profileDraft.email)}</span>
+              <span aria-hidden="true">
+                {profileDraft.name || profileDraft.email ? initialsOf(profileDraft.name, profileDraft.email) : <UserCircle size={18} />}
+              </span>
             </button>
           </div>
+          <div className="topbar-page-actions" id={PAGE_ACTIONS_SLOT} />
         </header>
 
         <section className="content-area" ref={contentRef}>
@@ -1709,12 +1738,14 @@ export default function App() {
               Deliberately the whole list, not the sections simple mode leaves. The report is a
               record of the money, not a view of the application: a PDF quietly missing your loans
               because a display setting was on is a worse thing than a report longer than the app. */}
+          <PrintingContext.Provider value={true}>
           {navItems.map((item) => (
             <section key={item.page} className="print-page">
               <h2 className="print-page-title">{item.label}</h2>
               {renderPage(item.page)}
             </section>
           ))}
+          </PrintingContext.Provider>
         </div>
       )}
 
@@ -1778,7 +1809,7 @@ function SetupPage({
     <div className="setup-screen">
       <div className="setup-copy">
         <div className="brand setup-brand">
-          <div className="brand-mark">₹</div>
+          <RupeeMark />
           <div>
             <strong>Financial Tracker</strong>
             <span>Local SQLite database</span>
@@ -1810,12 +1841,15 @@ function OverviewPage({
   selectedAccountId,
   selectedAccount,
   refreshKey,
+  cardAlertPercent,
   onNavigate,
   canOpen
 }: {
   selectedAccountId: string;
   selectedAccount?: Account;
   refreshKey: number;
+  /** Where the owner asked to be warned about a card, drawn on each card's bar. */
+  cardAlertPercent: number;
   onNavigate: Navigate;
   /* Whether a section can be opened at all. A page the mode keeps must not offer a door into one
      it hides: pressing it would bounce the reader straight back with an apology. */
@@ -1927,8 +1961,7 @@ function OverviewPage({
       }))
   );
   const allocationTotal = wealth ? wealth.allocation.reduce((sum, segment) => sum + segment.valuePaise, 0) : 0;
-  const cardSegments = cardUtilisationSegments(overview.accounts);
-  const cardOutstandingPaise = cardSegments.reduce((sum, segment) => sum + segment.amountPaise, 0);
+  const cardAccounts = overview.accounts.filter((account) => account.type === "credit_card" && !account.isArchived);
   /* The card closest to its own limit, which is the fact someone about to pay actually needs --
      and which lived only in the attention popover and behind a chart toggle. */
   const worstCard = overview.accounts
@@ -1936,6 +1969,11 @@ function OverviewPage({
     .map((account) => ({ ...account, used: (account.outstandingPaise / (account.creditLimitPaise ?? 1)) * 100 }))
     .sort((a, b) => b.used - a.used)[0];
   const worstCardUtilisation = worstCard ? Math.round(worstCard.used) : null;
+  const monthEnd = monthEndForInput(overview.month);
+  const monthDays = {
+    days: Number(monthEnd.slice(8, 10)),
+    today: Number((todayISO().startsWith(overview.month) ? todayISO() : monthEnd).slice(8, 10))
+  };
   /* Shown on the panels a filter cannot narrow, and only while one is set. */
   const filterNote = selectedAccount ? "All accounts" : undefined;
   return (
@@ -1958,6 +1996,7 @@ function OverviewPage({
 
       {/* The one raised surface on the page: what you can spend, then how the month is moving. */}
       <section className="overview-lead" aria-label="Headline figures">
+        <MonthSeal days={monthDays.days} today={monthDays.today} />
         <div className="summary-grid overview-summary">
           <SummaryCard
             label={selectedAccount?.type === "credit_card" ? "Available card limit" : "Available cash"}
@@ -1986,6 +2025,11 @@ function OverviewPage({
                cards, which only buy food" and was there so the figure above it did not overstate
                what can actually be spent. That money is still on Accounts, under the food card
                itself; what this tile answers now is one question with one number. */
+            note={
+              <small className="lead-days">
+                {monthDays.today} of {monthDays.days} days gone
+              </small>
+            }
           />
           <SummaryCard
             label="Credit card outstanding"
@@ -2041,7 +2085,7 @@ function OverviewPage({
         </div>
       </section>
 
-      <OverviewBand title="This month" detail={formatMonth(overview.month)}>
+      <OverviewBand title="This month">
         <div className="two-column overview-band-pair">
           {/*
             * The pie is on screen on a phone, not folded behind a button.
@@ -2161,24 +2205,18 @@ function OverviewPage({
         * first; on a wide screen it sits exactly where it did, immediately after Wealth.
         */}
       <OverviewBand title="Cards" detail="Right now">
-        <Panel title="Card utilisation" action={<button onClick={() => onNavigate("accounts")}>Manage</button>}>
-          <MixChart
-            segments={cardSegments}
-            totalPaise={cardOutstandingPaise}
-            ariaLabel="Credit card utilisation"
-            /* "Outstanding" for a card, everywhere. This said "Card debt" while the tile at the
-               top of the same page said "Credit card outstanding", for the same money. */
-            centerLabel="Outstanding"
-            centerValue={formatINRWhole(cardOutstandingPaise)}
-            centerCountPaise={cardOutstandingPaise}
-            className="overview-donut-chart"
-            emptyText={
-              selectedAccount
-                ? "No credit card in this filter owes anything."
-                : "No credit card owes anything right now."
-            }
-          />
-        </Panel>
+        {cardAccounts.length === 0 ? (
+          <EmptyState text={selectedAccount ? "No credit card in this filter" : "No credit cards yet"} />
+        ) : (
+          <div className="wallet">
+            {cardAccounts.map((account, place) => (
+              <button type="button" className="pay-account" key={account.id} onClick={() => onNavigate("accounts")}>
+                <PayCard account={account} face={place} />
+                <CardUsage account={account} alertPercent={cardAlertPercent} />
+              </button>
+            ))}
+          </div>
+        )}
       </OverviewBand>
     </div>
   );
@@ -2290,7 +2328,7 @@ function NetWorthPanel({ wealth }: { wealth: WealthSummary }) {
         </div>
       </div>
       {points.length >= 2 ? (
-        <TrendChart points={points} variant="line" color="#0284c7" />
+        <TrendChart points={points} variant="line" color="var(--thread)" />
       ) : (
         <p className="helper-text net-worth-hint">
           A month-by-month net-worth chart builds here as you keep using the app.
@@ -3512,7 +3550,9 @@ function TransactionsPage({
           <>
             <button type="button" className="secondary-action" onClick={() => setImportOpen(true)}>
               <FileSpreadsheet size={17} />
-              Import transactions
+              <span>
+                Import<span className="wide-only"> transactions</span>
+              </span>
             </button>
             <button type="button" className="primary-action" onClick={() => setAdding(true)}>
               <Plus size={17} />
@@ -5048,7 +5088,7 @@ function ReportsPage({
             {/* Budget vs actual carries a legend here; this holds the same row open so the
                 two charts start on the same line. */}
             <div className="trend-legend-slot" aria-hidden="true" />
-            <TrendChart points={trend.points} variant={trendStyle} color={trend.color} />
+            <TrendChart points={trend.points} variant={trendStyle} color="var(--thread)" />
           </>
         )}
       </Panel>
@@ -5159,8 +5199,8 @@ function BudgetTrendChart({
   variant: "bar" | "line";
 }) {
   // Uniform: green when within budget, red when over. No per-subtype colours.
-  const withinColor = "#16a34a";
-  const overColor = "#dc2626";
+  const withinColor = "var(--bar-quiet)";
+  const overColor = "var(--negative)";
   const width = 760;
   const height = 360;
   const pad = { top: 30, right: 14, bottom: 32, left: 52 };
@@ -5253,7 +5293,7 @@ function BudgetTrendChart({
                 y={baseline - barHeight}
                 width={barWidth}
                 height={barHeight}
-                rx={5}
+                rx={3}
                 fill={point.over ? overColor : withinColor}
               />
             </g>
@@ -5375,7 +5415,7 @@ function TrendChart({
                 y={baseline - barHeight}
                 width={barWidth}
                 height={barHeight}
-                rx={5}
+                rx={3}
                 className={isLatest ? "trend-bar is-latest" : "trend-bar"}
                 fill={isLatest ? color : undefined}
               />
@@ -5746,6 +5786,22 @@ export function PreviousMonthHints({
  * The shell prints the page's name in the top bar for every other page; a page that renders this
  * is named once, in its own body, the way the reference has it.
  */
+/** Where a page's title and its actions land in the shell. */
+const PAGE_TITLE_SLOT = "page-title-slot";
+const PAGE_ACTIONS_SLOT = "page-actions-slot";
+/** True inside the printed report, which has no shell for a header to land in. */
+const PrintingContext = createContext(false);
+
+/** The Overview is titled with the month it is about, the year a step quieter. */
+function MonthTitle({ month }: { month: string }) {
+  const [name, year] = formatMonth(month).split(" ");
+  return (
+    <h1>
+      {name} <span>{year}</span>
+    </h1>
+  );
+}
+
 export function PageHeader({
   title,
   actions
@@ -5759,6 +5815,25 @@ export function PageHeader({
    * -- and the owner asked for it gone: the tiles under it already carry those readings as
    * figures, so the sentence was saying a second time what the page was about to show.
    */
+  const printing = useContext(PrintingContext);
+  const [slots, setSlots] = useState<{ title: HTMLElement; actions: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    const titleSlot = document.getElementById(PAGE_TITLE_SLOT);
+    const actionsSlot = document.getElementById(PAGE_ACTIONS_SLOT);
+    setSlots(!printing && titleSlot && actionsSlot ? { title: titleSlot, actions: actionsSlot } : null);
+  }, [printing]);
+
+  /* Every page's title and actions sit on the one line at the top of the shell, beside the
+     controls that line already carries. Printed, or rendered off the browser, there is no shell
+     to put them in, so they stay where they are. */
+  if (slots) {
+    return (
+      <>
+        {createPortal(<h1>{title}</h1>, slots.title)}
+        {actions ? createPortal(actions, slots.actions) : null}
+      </>
+    );
+  }
   return (
     <header className="page-header">
       <div className="page-header-copy">
@@ -6274,7 +6349,7 @@ export function BudgetLineCard({
   return (
     <article className={`budget-card ${line.status}`}>
       <div className="budget-card-head">
-        <span className="budget-card-icon" style={{ background: `${line.color}22`, color: line.color }}>
+        <span className="budget-card-icon">
           <IconGlyph name={line.icon} size={19} />
         </span>
         <div className="budget-card-name">
@@ -6415,96 +6490,117 @@ function budgetSummaryTone(plan: BudgetPlan): "neutral" | "warning" | "good" {
  * the owner's own alert to mark on it, the way a budget's bar marks how far through the month it
  * is. A bank balance has no such scale, and drawing one would be a picture rather than a reading.
  */
-export function AccountCard({
-  account,
-  alertPercent,
-  onStartEdit
-}: {
-  account: Account;
-  alertPercent: number;
-  onStartEdit: () => void;
-}) {
-  const isCard = account.type === "credit_card";
-  const [historyOpen, setHistoryOpen] = useState(false);
+/** The card itself, drawn: what it is called, when its bill falls due, what is owed on it. */
+function PayCard({ account, face, onEdit }: { account: Account; face: number; onEdit?: () => void }) {
+  return (
+    <div className="pay-card" data-face={CARD_FACES[face % CARD_FACES.length]}>
+      <CardEngraving seed={(face % 5) + 1} />
+      <div className="pay-card-top">
+        <strong title={account.name}>{account.name}</strong>
+        {account.paymentDueDay ? <span>due on the {ordinalDay(account.paymentDueDay)}</span> : null}
+      </div>
+      <span className="pay-card-chip" aria-hidden="true" />
+      <div className="pay-card-foot">
+        <p>
+          <span>Outstanding</span>
+          <strong>{formatINRWhole(Math.max(account.outstandingPaise, 0))}</strong>
+        </p>
+        {onEdit && (
+          <button type="button" className="pay-card-edit" onClick={onEdit} aria-label={`Edit ${account.name}`}>
+            <Pencil size={16} />
+            <span>Edit</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** How much of its limit a card is using: the bar, then in words what the bar just said. */
+function CardUsage({ account, alertPercent }: { account: Account; alertPercent: number }) {
   const standing = accountStanding(account, alertPercent);
   const limit = account.creditLimitPaise ?? 0;
   const usage = cardUsagePercent(account);
   const available = account.availableLimitPaise ?? Math.max(limit - account.outstandingPaise, 0);
-  const minimum = account.minimumBalancePaise ?? 0;
-  const split = outstandingSplit(account.spendOutstandingPaise, account.emiOutstandingPaise);
-
-  const balance = balanceHeadline(account.balancePaise);
-  const headline = isCard ? Math.max(account.outstandingPaise, 0) : balance.paise;
-  const headlineWord = isCard ? "owed" : balance.word;
-  const under = isCard
-    ? limit > 0
-      ? `${formatINR(limit)} limit${account.paymentDueDay ? ` · due on the ${account.paymentDueDay}th` : ""}`
-      : accountTypeLabel(account.type)
-    : accountTypeLabel(account.type);
-  const standingPill = (where: "in-head" | "in-figure") =>
-    standing && (
-      <span className={`status-pill ${standing.tone} ${where}`} title={standing.detail}>
-        <i aria-hidden="true" />
-        {standing.word}
-      </span>
-    );
-
   return (
-    <article className={`budget-card account-card-v2 ${standing?.tone ?? "plain"}`}>
-      <div className="budget-card-head">
-        <span className={`budget-card-icon account-icon ${accountIconTone(account.type)}`}>
-          {accountIconForType(account.type, 19)}
-        </span>
-        <div className="budget-card-name">
-          <strong title={account.name}>{account.name}</strong>
-          <span>{under}</span>
-        </div>
-        {standingPill("in-head")}
-      </div>
-
-      {/* On a phone the status moves down beside the amount, so the name and its limit keep a
-          line each instead of sharing one with the status and the pencil. */}
-      <p className="budget-card-figure">
-        <strong>{formatINRWhole(headline)}</strong>
-        <span>{headlineWord}</span>
-        {standingPill("in-figure")}
-      </p>
-
-      {isCard && limit > 0 && (
+    <>
+      {limit > 0 && (
         <div
           className="budget-bar"
           role="img"
           aria-label={`${account.name}: ${usage}% of its ${formatINR(limit)} limit used, your alert is at ${alertPercent}%`}
         >
-          <span
-            className={`budget-bar-fill ${standing?.tone === "over" ? "over" : standing?.tone === "watch" ? "watch" : "safe"}`}
-            style={{ width: `${Math.min(usage, 100)}%` }}
-          />
+          {usage > 0 && (
+            <span className={`budget-bar-fill ${standing?.tone ?? "safe"}`} style={{ width: `${Math.min(usage, 100)}%` }} />
+          )}
           {/* Where the owner asked to be warned, not a figure chosen here. */}
           <span className="budget-bar-marker" style={{ left: `${Math.min(alertPercent, 100)}%` }} />
         </div>
       )}
-
-      {/*
-        * What the bar above just said, in words, directly under it -- the owner drew this: the
-        * percentage and what is left belong to the utilisation bar, so they sit against it
-        * rather than below a second bar that is about something else entirely.
-        */}
       <div className="budget-card-foot">
-        {isCard ? (
-          <>
-            <span>{limit > 0 ? `${usage}% of ${formatINRWhole(limit)}` : "No limit set"}</span>
-            <span>{limit > 0 ? cardRoomLabel(account.outstandingPaise, limit, available) : "Set one to see utilisation"}</span>
-          </>
-        ) : (
-          <span>{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</span>
-        )}
+        <span className={standing?.tone} title={standing?.detail}>
+          {limit > 0 ? `${usage}% of ${formatINRWhole(limit)}` : "No limit set"}
+        </span>
+        <span>{limit > 0 ? cardRoomLabel(account.outstandingPaise, limit, available) : "Set one to see utilisation"}</span>
       </div>
+    </>
+  );
+}
 
-      {/* The second reading the owner asked for: what is owed, cut into this cycle's own
-          spending and the EMIs still running. accounts-30 put this in the edit dialog; it
-          belongs on the card, where the first reading already is. */}
-      {isCard && split.show && (
+export function AccountCard({
+  account,
+  alertPercent,
+  face = 0,
+  onStartEdit
+}: {
+  account: Account;
+  alertPercent: number;
+  /** Which note the card is printed like: its place among the cards listed. */
+  face?: number;
+  onStartEdit: () => void;
+}) {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const standing = accountStanding(account, alertPercent);
+
+  if (account.type !== "credit_card") {
+    const balance = balanceHeadline(account.balancePaise);
+    const minimum = account.minimumBalancePaise ?? 0;
+    return (
+      <article className="bank-account">
+        <div className="bank-account-head">
+          <span className="account-icon">{accountIconForType(account.type, 18)}</span>
+          <div className="bank-account-name">
+            <strong title={account.name}>{account.name}</strong>
+            <span>{accountTypeLabel(account.type)}</span>
+          </div>
+          {standing && standing.tone !== "safe" && (
+            <span className={`status-pill ${standing.tone}`} title={standing.detail}>
+              {standing.word}
+            </span>
+          )}
+          <button type="button" className="icon-button" onClick={onStartEdit} aria-label={`Edit ${account.name}`}>
+            <Pencil size={16} />
+          </button>
+        </div>
+        <p className="bank-account-figure">
+          <strong>{formatINRWhole(balance.paise)}</strong>
+          <span>{balance.word}</span>
+        </p>
+        <p className="bank-account-note">{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</p>
+      </article>
+    );
+  }
+
+  const split = outstandingSplit(account.spendOutstandingPaise, account.emiOutstandingPaise);
+
+  return (
+    <article className="pay-account">
+      <PayCard account={account} face={face} onEdit={onStartEdit} />
+
+      <CardUsage account={account} alertPercent={alertPercent} />
+
+      {/* What is owed, cut into this cycle's own spending and the EMIs still running. */}
+      {split.show && (
         <>
           <div
             className="budget-bar outstanding-bar"
@@ -6527,36 +6623,20 @@ export function AccountCard({
         </>
       )}
 
-      {/*
-        * A credit card opens to show what has gone onto it.
-        *
-        * Only a credit card: a bank account's history is its own ledger, and a food card is a
-        * prepaid balance rather than something you run up and settle. Closed by default, because
-        * four cards each carrying six months of chart would be most of the page before anyone
-        * asked for any of it, and nothing is fetched until it is opened.
-        */}
-      {isCard && (
-        <div className="card-history-fold">
-          <button
-            type="button"
-            className="card-history-toggle"
-            aria-expanded={historyOpen}
-            onClick={() => setHistoryOpen((open) => !open)}
-          >
-            <ChevronDown size={16} className={historyOpen ? "is-open" : undefined} />
-            {historyOpen ? "Hide spending history" : "Spending history"}
-          </button>
-          {historyOpen && <CardSpendChart accountId={account.id} accountName={account.name} />}
-        </div>
-      )}
-
-      {/* The word is wrapped so a phone can hide it and keep the button square -- eight
-          identical pencils down a page do not each need telling what they are. It stays in the
-          accessible name either way. */}
-      <button type="button" className="budget-card-edit" onClick={onStartEdit} aria-label="Edit">
-        <Pencil size={15} />
-        <span className="budget-card-edit-text">Edit</span>
-      </button>
+      {/* A credit card opens to show what has gone onto it. Closed by default, and nothing is
+          fetched until it is opened. */}
+      <div className="card-history-fold">
+        <button
+          type="button"
+          className="card-history-toggle"
+          aria-expanded={historyOpen}
+          onClick={() => setHistoryOpen((open) => !open)}
+        >
+          {historyOpen ? "Hide spending history" : "Spending history"}
+          <ChevronDown size={16} className={historyOpen ? "is-open" : undefined} />
+        </button>
+        {historyOpen && <CardSpendChart accountId={account.id} accountName={account.name} />}
+      </div>
     </article>
   );
 }
@@ -6767,7 +6847,6 @@ function AccountsPage({
           value={formatINRWhole(totals.availableCreditPaise)}
           countPaise={totals.availableCreditPaise}
           icon={<WalletCards />}
-          tone="good"
           note={<small>{notes.availableCredit}</small>}
         />
         <SummaryCard
@@ -6788,12 +6867,13 @@ function AccountsPage({
         {/* Grouped, and three across rather than the budget page's four -- an account's card
             carries two bars and a legend where a budget's carries one bar. */}
         {groups.map((group, index) => (
-          <section className="account-group" key={group.key}>
+          <section className={`account-group is-${group.key}`} key={group.key}>
             <h2 className="account-group-title">{group.title}</h2>
             <div className="budget-grid accounts-grid">
-              {group.accounts.map((account) => (
+              {group.accounts.map((account, place) => (
                 <AccountCard
                   key={account.id}
+                  face={place}
                   account={account}
                   alertPercent={cardAlertPercent}
                   onStartEdit={() => setEditingId(account.id)}
@@ -6802,7 +6882,7 @@ function AccountsPage({
               {/* The way to add goes in the last group's own grid. On its own it took a whole row
                   for one cell and pushed everything under it -- the card utilisation among them --
                   off the first screen. */}
-              {index === groups.length - 1 && addCard}
+              {index === 0 && addCard}
             </div>
           </section>
         ))}
@@ -6819,6 +6899,7 @@ function AccountsPage({
             <MixChart
               segments={cardSegments}
               totalPaise={cardOutstandingPaise}
+              alertPercent={cardAlertPercent}
               ariaLabel="Credit card utilisation"
               centerLabel="Outstanding"
               centerValue={formatINRWhole(cardOutstandingPaise)}
@@ -7003,7 +7084,7 @@ function LoansPage({
         }
       />
       <section className="summary-grid mini loan-summary-grid">
-        <SummaryCard label="Active outstanding" value={formatINRWhole(activeOutstanding)} countPaise={activeOutstanding} icon={<Landmark />} tone="warning" />
+        <SummaryCard label="Active outstanding" value={formatINRWhole(activeOutstanding)} countPaise={activeOutstanding} icon={<Landmark />} />
         <SummaryCard label="Monthly EMI total" value={formatINRWhole(monthlyEmiTotal)} countPaise={monthlyEmiTotal} icon={<CalendarDays />} />
         <SummaryCard
           label="Interest paid"
@@ -7569,7 +7650,7 @@ function LoanCard({
     <article className={`loan-card ${loan.isArchived ? "archived" : ""}`}>
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon" style={{ color: loan.subcategoryColor, background: `${loan.subcategoryColor}14` }}>
+          <span className="loan-icon">
             <IconGlyph name={loan.subcategoryIcon} size={18} />
           </span>
           <div>
@@ -7611,7 +7692,6 @@ function LoanCard({
         <small>{monthsLeftLabel}</small>
       </div>
 
-      {expanded && <>
       <div className="loan-progress">
         <div>
           <span>Principal repaid</span>
@@ -7622,6 +7702,7 @@ function LoanCard({
         </div>
       </div>
 
+      {expanded && <>
       <div className="loan-metrics">
         <Metric label="Principal amount paid" value={formatINR(loanPrincipalPaidValue(loan))} />
         <Metric
@@ -7751,7 +7832,7 @@ function InvestmentsPage({
         <SummaryCard label="Current value" value={formatINRWhole(totalCurrent)} countPaise={totalCurrent} icon={<BarChart3 />} />
         <SummaryCard
           label="Total gain"
-          value={signedImpact(totalGain)}
+          value={signedImpactWhole(totalGain)}
           icon={<TrendingUp />}
           valueClassName={gainToneClass(totalGain)}
         />
@@ -7869,7 +7950,7 @@ function InvestmentCard({
     <article className="loan-card investment-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon" style={{ color: investment.color, background: `${investment.color}18` }}>
+          <span className="loan-icon">
             <IconGlyph name={investment.icon} size={18} />
           </span>
           <div>
@@ -8502,7 +8583,7 @@ function VacationCard({
     <article className="loan-card vacation-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon" style={{ color: "#0ea5e9", background: "#0ea5e918" }}>
+          <span className="loan-icon">
             <Plane size={18} />
           </span>
           <div>
@@ -8525,7 +8606,7 @@ function VacationCard({
             </strong>
           </div>
           <div className="vacation-budget-bar">
-            <span style={{ width: `${usedPercent}%`, background: overBudget ? "var(--danger)" : "var(--accent)" }} />
+            <span style={{ width: `${usedPercent}%`, background: overBudget ? "var(--negative)" : "var(--bar-quiet)" }} />
           </div>
           <small>
             {overBudget
@@ -8547,7 +8628,7 @@ function VacationCard({
                   {item.name}
                 </span>
                 <div className="vacation-breakdown-bar">
-                  <span style={{ width: `${share}%`, background: item.color }} />
+                  <span style={{ width: `${share}%` }} />
                 </div>
                 <strong>{formatINR(item.amountPaise)}</strong>
               </div>
@@ -8757,7 +8838,6 @@ function InsurancePage({
           value={formatINRWhole(monthlyTotal)}
           countPaise={monthlyTotal}
           icon={<ArrowDownUp />}
-          tone="warning"
         />
       </section>
 
@@ -8833,7 +8913,7 @@ function InsuranceCard({
     <article className="loan-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon" style={{ color: "#0284c7", background: "#0284c714" }}>
+          <span className="loan-icon">
             <IconGlyph name={insuranceKindIcon(policy.kind)} size={18} />
           </span>
           <div>
@@ -9131,7 +9211,7 @@ function SubscriptionsPage({
       />
       <section className="summary-grid mini loan-summary-grid">
         <SummaryCard label="Active subscriptions" value={String(activeCount)} icon={<CalendarClock />} />
-        <SummaryCard label="Monthly total" value={formatINRWhole(monthlyTotal)} countPaise={monthlyTotal} icon={<ArrowDownUp />} tone="warning" />
+        <SummaryCard label="Monthly total" value={formatINRWhole(monthlyTotal)} countPaise={monthlyTotal} icon={<ArrowDownUp />} />
       </section>
 
       {/*
@@ -9209,12 +9289,12 @@ function SubscriptionCard({
     <article className="loan-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon" style={{ color: "#4f46e5", background: "#4f46e514" }}>
+          <span className="loan-icon">
             <IconGlyph name="calendar-clock" size={18} />
           </span>
           <div>
             <strong>{subscription.name}</strong>
-            <span>{formatINR(subscription.amountPaise)} / cycle</span>
+            <span>{formatINR(subscription.amountPaise)} {cadenceLabel(subscription.cadence).toLowerCase()}</span>
           </div>
         </div>
         <div className="loan-header-actions">
@@ -10009,6 +10089,8 @@ function DonutChart({
   const size = 220;
   const center = size / 2;
   const radius = 84;
+  /* A crore is wider than the hole at the size a lakh is set, so the figure takes the size it fits. */
+  const centerSize = { fontSize: Math.min(23, 124 / (Math.max(centerValue.length, 1) * 0.56)) };
   const circumference = 2 * Math.PI * radius;
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -10025,12 +10107,13 @@ function DonutChart({
   // A hairline gap between slices keeps neighbours with similar colours apart.
   const gap = segments.length > 1 ? 2 : 0;
   let cursor = 0;
-  const slices = segments.map((segment) => {
+  const slices = segments.map((segment, index) => {
     const share = (segment.amountPaise / totalPaise) * 100;
     const length = (share / 100) * circumference;
     const dash = Math.max(length - gap, 0.5);
     const slice = {
       ...segment,
+      color: noteColor(index),
       share,
       labelShare: segment.labelShare ?? share,
       dash,
@@ -10067,12 +10150,13 @@ function DonutChart({
           {centerLabel}
         </text>
         {centerCountPaise === undefined ? (
-          <text className="donut-center-value" x={center} y={center + 16} textAnchor="middle">
+          <text className="donut-center-value" style={centerSize} x={center} y={center + 16} textAnchor="middle">
             {centerValue}
           </text>
         ) : (
           <CountUpText
             className="donut-center-value"
+            style={centerSize}
             x={center}
             y={center + 16}
             textAnchor="middle"
@@ -10134,11 +10218,14 @@ function MixChart({
   centerLabel,
   centerValue,
   centerCountPaise,
+  alertPercent,
   className = "",
   emptyText,
   onSegmentClick
 }: {
   segments: DonutSegment[];
+  /** Where a limited bar turns, so it says what the card's own bar says. */
+  alertPercent?: number;
   totalPaise: number;
   ariaLabel: string;
   centerLabel: string;
@@ -10225,7 +10312,7 @@ function MixChart({
                       nearness means nothing and the segment's own colour is right. */}
                   <span
                     className={`mix-bar-fill${
-                      segment.maxPaise ? ` is-${share >= 90 ? "critical" : share >= 80 ? "high" : "easy"}` : ""
+                      segment.maxPaise ? ` is-${share > (alertPercent ?? 90) ? "critical" : share >= (alertPercent ?? 90) - 10 ? "high" : "easy"}` : ""
                     }`}
                     style={{ width: `${share}%`, ...(segment.maxPaise ? {} : { background: segment.color }) }}
                   />
@@ -11682,7 +11769,7 @@ function SummaryCard({
   valueClassName?: string;
 }) {
   return (
-    <div className={`summary-card ${tone}`}>
+    <div className={`summary-card ${tone}`} style={{ "--chars": Math.max(value.length, 6) } as React.CSSProperties}>
       <span>{icon}</span>
       <div>
         <p>{label}</p>
@@ -12369,11 +12456,6 @@ function methodLabel(method: PaymentMethod) {
   return "Other";
 }
 
-function accountIconTone(type: Account["type"]) {
-  if (type === "credit_card") return "card";
-  if (type === "food_card") return "food";
-  return "bank";
-}
 
 function creditUtilization(account: Account) {
   const limit = account.creditLimitPaise ?? 0;

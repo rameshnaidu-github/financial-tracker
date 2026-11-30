@@ -1,0 +1,107 @@
+/*
+ * The whole palette, scale and rhythm, in one place.
+ *
+ * The world is the Indian banknote: stone-grey plate, engraved line work, one hue per
+ * denomination, and the broken security thread. Surfaces stay grey so figures carry the page;
+ * hue appears only in charts, on payment cards and in the thread.
+ */
+:root {
+  color-scheme: light;
+  --font: "Anek Latin Variable", "Anek Latin", system-ui, sans-serif;
+
+  /* Plate */
+  --deep: #f0f0eb;
+  --page: #f7f7f3;
+  --card: #ffffff;
+  --raised: #efefe9;
+  --ink: #191b19;
+  --text: #191b19;
+  --text-2: #4e524c;
+  --text-3: #696d66;
+  --line: rgb(25 27 25 / 0.1);
+  --line-strong: rgb(25 27 25 / 0.2);
+  --track: #e7e7e0;
+  --bar-quiet: #6f736b;
+  --bar-faint: #c3c5bd;
+  --scrim: rgb(25 27 25 / 0.42);
+
+  /* Meaning */
+  --thread: #0b7c8e;
+  --positive: #15774a;
+  --warning: #8f5f00;
+  --warning-fill: #c98a1b;
+  --negative: #b7392a;
+  --warning-wash: #f7efdc;
+  --negative-wash: #f8e8e4;
+
+  /* The notes */
+  --note-500: #8d8b7e;
+  --note-200: #dd9326;
+  --note-50: #2a95ae;
+  --note-5: #4b956d;
+  --note-100: #8279bb;
+  --note-10: #9c6947;
+  --note-2000: #b24c82;
+  --note-20: #989a37;
+
+  --shadow-float: 0 1px 2px rgb(25 27 25 / 0.06), 0 12px 32px -8px rgb(25 27 25 / 0.16);
+
+  /* Radius: control, card, dialog. Inner things are outer minus padding. */
+  --r-tag: 5px;
+  --r-control: 9px;
+  --r-card: 14px;
+  --r-dialog: 18px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 150ms;
+  --mid: 220ms;
+  --slow: 420ms;
+
+  /* The thread itself, in the two directions it is ever drawn. */
+  --thread-v: repeating-linear-gradient(var(--thread) 0 6px, transparent 6px 9px);
+  --thread-h: repeating-linear-gradient(90deg, var(--thread) 0 7px, transparent 7px 10px);
+
+  --gutter: 32px;
+  --z-nav: 30;
+  --z-sheet: 40;
+  --z-dialog: 60;
+  --z-menu: 70;
+  --z-toast: 80;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --deep: #0f100f;
+  --page: #141514;
+  --card: #1a1b1a;
+  --raised: #232523;
+  --ink: #eeede8;
+  --text: #eeede8;
+  --text-2: #a7a8a1;
+  --text-3: #878982;
+  --line: rgb(238 237 232 / 0.085);
+  --line-strong: rgb(238 237 232 / 0.16);
+  --track: #2a2c2a;
+  --bar-quiet: #a7a8a1;
+  --bar-faint: #474a46;
+  --scrim: rgb(0 0 0 / 0.62);
+
+  --thread: #4fc0cf;
+  --positive: #58c08d;
+  --warning: #e3a946;
+  --warning-fill: #e3a946;
+  --negative: #ee7a6b;
+  --warning-wash: #2a2418;
+  --negative-wash: #2d1e1b;
+
+  --note-500: #b3b1a5;
+  --note-200: #eeab42;
+  --note-50: #4fb6cf;
+  --note-5: #6bb187;
+  --note-100: #a49dd3;
+  --note-10: #b88663;
+  --note-2000: #cc6a9d;
+  --note-20: #b9bb5c;
+
+  --shadow-float: 0 0 0 1px rgb(238 237 232 / 0.07), 0 16px 40px -8px rgb(0 0 0 / 0.6);
+}
