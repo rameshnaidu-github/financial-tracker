@@ -40,7 +40,7 @@
 
 .overview-summary .summary-card {
   border-top: 1px solid var(--line);
-  background-color: color-mix(in srgb, var(--card) 88%, transparent);
+  background-color: var(--card);
   padding: 20px 32px 22px;
 }
 
@@ -604,6 +604,12 @@
 .entry-form-actions,
 .entry-form .form-error {
   grid-column: 1 / -1;
+}
+
+/* Beside a field, a tick box lines up with the field rather than with its label. */
+.entry-form > .vacation-check:not(.wide) {
+  align-self: end;
+  min-height: 44px;
 }
 
 .entry-form-actions {
@@ -1357,22 +1363,69 @@
   text-align: center;
 }
 
-.card-history-values {
-  min-height: 20px;
-  font-size: 13px;
+.card-history-plot {
+  container-type: inline-size;
 }
 
-.card-history-values span {
-  justify-self: center;
-  white-space: nowrap;
-}
-
+/* The room above is for the tallest bar's own figure. */
 .card-history-tracks {
   position: relative;
   height: 120px;
+  margin-top: 36px;
+}
+
+.card-history-value {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  margin-bottom: 3px;
+  background-color: var(--page);
+  padding: 0 2px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.card-history-track:last-child .card-history-value {
+  color: var(--text);
+}
+
+.card-history-value .is-short {
+  display: none;
+}
+
+@container (max-width: 380px) {
+  .is-long .card-history-value .is-full {
+    display: none;
+  }
+
+  .is-long .card-history-value .is-short {
+    display: inline;
+  }
+}
+
+@container (max-width: 424px) {
+  .is-longer .card-history-value .is-full {
+    display: none;
+  }
+
+  .is-longer .card-history-value .is-short {
+    display: inline;
+  }
+}
+
+.card-history-note i {
+  display: inline-block;
+  width: 18px;
+  margin-right: 8px;
+  border-top: 1px dashed var(--text-3);
+  vertical-align: middle;
 }
 
 .card-history-track {
+  position: relative;
   display: flex;
   align-items: end;
   height: 100%;
@@ -1394,15 +1447,7 @@
   position: absolute;
   right: 0;
   left: 0;
-  border-top: 1px dashed var(--line-strong);
-}
-
-.card-history-average span {
-  position: absolute;
-  bottom: 2px;
-  left: 0;
-  color: var(--text-3);
-  font-size: 12px;
+  border-top: 1px dashed var(--text-3);
 }
 
 .card-history-labels {
