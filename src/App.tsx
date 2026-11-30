@@ -5525,45 +5525,48 @@ function CardSpendChart({ accountId, accountName }: { accountId: string; account
      line can never sit above the frame it is drawn in. */
   const height = (paise: number) => `${Math.max((paise / peak) * 100, paise > 0 ? 2 : 0)}%`;
   const latest = months.length - 1;
+  /* Six long figures do not fit side by side on a narrow card; past that they shorten together. */
+  const longest = Math.max(...months.map((month) => formatINRWhole(month.spentPaise).length));
 
   return (
     <div className="card-history">
       <div className="card-history-head">
         <span className="card-history-title">Spent on this card</span>
-        <span className="card-history-note">By calendar month</span>
+        <span className="card-history-note">
+          {history.averagePaise !== null ? (
+            <>
+              <i aria-hidden="true" />
+              Avg. {formatINRWhole(history.averagePaise)} a month
+            </>
+          ) : (
+            "By calendar month"
+          )}
+        </span>
       </div>
 
       {/*
-        * Three rows that share one six-column grid: the figure, the bars, the months.
-        *
-        * They are separate elements rather than three rows inside each column because the
-        * average has to be drawn against the bars and nothing else. Positioned over the whole
-        * plot, its percentage was measured against a box that also held the value row and the
-        * month row -- so a line at the average height landed among the month labels, 40px below
-        * where the bars said it should be. Giving the bars their own box makes the line and the
-        * bars agree by construction rather than by arithmetic.
+        * The bars have a box of their own, and the average line is drawn inside it, so a bar and
+        * the line are measured against the same height. The figure above a bar hangs off that
+        * bar: only the latest used to carry one, in a row at the top, which left every earlier
+        * month as a shape with no amount -- and on a phone there is no hover to ask it.
         */}
-      <div className="card-history-plot">
-        <div className="card-history-row card-history-values">
-          {months.map((month, index) => (
-            <span key={month.month}>
-              {index === latest && month.spentPaise > 0 ? formatINRWhole(month.spentPaise) : ""}
-            </span>
-          ))}
-        </div>
-
+      <div className={`card-history-plot${longest >= 10 ? " is-longer" : longest >= 9 ? " is-long" : ""}`}>
         <div className="card-history-row card-history-tracks">
           {history.averagePaise !== null && (
             <div
               className="card-history-average"
               style={{ bottom: height(history.averagePaise) }}
               title={`The average of the ${history.averagedMonths} completed months since you started using this card. This month is still running, so it is left out.`}
-            >
-              <span>Avg. {formatINRWhole(history.averagePaise)}</span>
-            </div>
+            />
           )}
           {months.map((month, index) => (
             <div className="card-history-track" key={month.month}>
+              {month.spentPaise > 0 && (
+                <span className="card-history-value" style={{ bottom: height(month.spentPaise) }} aria-hidden="true">
+                  <span className="is-full">{formatINRWhole(month.spentPaise)}</span>
+                  <span className="is-short">{compactINR(month.spentPaise)}</span>
+                </span>
+              )}
               <div
                 className={`card-history-bar${index === latest ? " is-latest" : ""}`}
                 style={{ height: height(month.spentPaise) }}

@@ -55,7 +55,7 @@ export function MonthSeal({ days, today }: { days: number; today: number }) {
         if (at <= today) inked += `${inked ? "L" : "M"}${point}`;
         if (at >= today) blank += `${blank ? "L" : "M"}${point}`;
       }
-      out.push({ inked, blank, opacity: 0.36 - 0.008 * ring });
+      out.push({ inked, blank, opacity: 0.52 - 0.01 * ring });
     }
     return out;
   }, [days, today]);
@@ -68,7 +68,7 @@ export function MonthSeal({ days, today }: { days: number; today: number }) {
       {rings.map((ring, index) => (
         <g key={index}>
           <path d={ring.inked} strokeOpacity={ring.opacity} />
-          <path d={ring.blank} strokeOpacity={0.075} />
+          <path d={ring.blank} strokeOpacity={0.25} />
         </g>
       ))}
       <path className="month-seal-thread" d={`M${at(70)}L${at(236)}`} />
