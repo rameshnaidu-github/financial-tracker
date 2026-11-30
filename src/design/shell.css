@@ -1,0 +1,590 @@
+.app-shell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+/* ---------- Sidebar ---------- */
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  border-right: 1px solid var(--line);
+  background-color: var(--deep);
+  padding: 24px 12px 12px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px 24px;
+}
+
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  color: var(--ink);
+}
+
+.brand strong {
+  display: block;
+  font-size: 17px;
+  line-height: 20px;
+}
+
+.brand small {
+  display: block;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 16px;
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-group-label {
+  padding: 0 12px 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  border-radius: 8px;
+  padding: 0 12px;
+  color: var(--text-2);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.nav-item .ui-icon {
+  color: var(--text-3);
+}
+
+.nav-item:hover {
+  color: var(--text);
+}
+
+.nav-item.active {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .nav-item.active {
+  background-color: var(--card);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.nav-item.active .ui-icon {
+  color: var(--text);
+}
+
+/* The thread marks the page you are on. */
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  inset: 5px auto 5px -12px;
+  width: 3px;
+  background-image: var(--thread-v);
+}
+
+.nav-badge {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.nav-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 50%;
+  background-color: var(--thread);
+}
+
+.profile-nav-item {
+  min-height: 48px;
+  margin-top: auto;
+}
+
+.sidebar-avatar,
+.topbar-person span,
+.profile-avatar {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background-color: var(--raised);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.nav-item.active .sidebar-avatar {
+  background-color: var(--track);
+}
+
+.sidebar-person {
+  min-width: 0;
+}
+
+.sidebar-person strong,
+.sidebar-person small {
+  display: block;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-person small {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ---------- The one line at the top of every page ---------- */
+
+.main-shell {
+  width: 100%;
+  max-width: 1480px;
+  padding: 28px var(--gutter) 64px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 24px;
+}
+
+.topbar-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.topbar h1,
+.page-header h1 {
+  font-size: 34px;
+  font-weight: 400;
+  font-stretch: 104%;
+  line-height: 44px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.topbar h1 span {
+  color: var(--text-3);
+}
+
+.topbar-actions,
+.topbar-page-actions,
+.page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topbar-page-actions {
+  order: 3;
+}
+
+.account-filter {
+  width: 224px;
+}
+
+.account-filter .control-label,
+.account-filter > .ui-icon {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.topbar-person {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.topbar-person span {
+  background: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  font-size: 15px;
+  transition: color var(--fast) var(--ease);
+}
+
+.topbar-person:hover span {
+  color: var(--text);
+}
+
+.icon-button.topbar-more {
+  display: none;
+}
+
+/* ---------- Alerts ---------- */
+
+.attention-button {
+  position: relative;
+}
+
+.attention-count {
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background-color: var(--warning-fill);
+  padding: 0 4px;
+  color: #191b19;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  text-align: center;
+}
+
+.attention-panel {
+  position: fixed;
+  z-index: var(--z-menu);
+  width: min(380px, calc(100vw - 32px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  border-radius: var(--r-card);
+  background-color: var(--card);
+  box-shadow: var(--shadow-float);
+  padding: 8px;
+  animation: rise var(--mid) var(--ease);
+}
+
+.attention-empty {
+  padding: 16px 12px;
+  color: var(--text-2);
+}
+
+.attention-item {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  column-gap: 12px;
+  width: 100%;
+  border-radius: 8px;
+  padding: 10px 12px;
+  text-align: left;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.attention-item::before {
+  content: "";
+  grid-row: 1 / 3;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background-color: var(--bar-faint);
+}
+
+.attention-item.tone-warning::before {
+  background-color: var(--warning-fill);
+}
+
+.attention-item.tone-danger::before {
+  background-color: var(--negative);
+}
+
+.attention-item:hover {
+  background-color: var(--raised);
+}
+
+.attention-item strong {
+  font-weight: 400;
+}
+
+.attention-item small {
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* ---------- Phone bar and its sheet ---------- */
+
+.mobile-nav,
+.mobile-more-backdrop {
+  display: none;
+}
+
+/* ---------- Toast ---------- */
+
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: var(--z-toast);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: min(480px, calc(100vw - 32px));
+  border-radius: 12px;
+  background-color: var(--ink);
+  padding: 12px 16px;
+  color: var(--page);
+  box-shadow: var(--shadow-float);
+  animation: rise var(--mid) var(--ease);
+}
+
+.toast-action {
+  flex: none;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ---------- Sign in: the plate, and the form beside it ---------- */
+
+.sign-in-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(400px, 1fr);
+  min-height: 100dvh;
+}
+
+.sign-in-plate {
+  position: relative;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+  background-color: var(--deep);
+}
+
+.sign-in-plate .month-seal {
+  top: 50%;
+  right: auto;
+  left: 50%;
+  width: min(112%, 1000px);
+  height: auto;
+  transform: translate(-50%, -50%);
+}
+
+.sign-in-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 48px 40px;
+}
+
+.sign-in-panel .brand-mark {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 32px;
+}
+
+.sign-in-panel h1 {
+  font-size: 40px;
+  font-weight: 400;
+  font-stretch: 104%;
+  line-height: 44px;
+  letter-spacing: -0.015em;
+}
+
+.sign-in-lead {
+  margin: 8px 0 32px;
+  color: var(--text-2);
+  font-size: 17px;
+  line-height: 24px;
+}
+
+.sign-in-form {
+  display: grid;
+  gap: 16px;
+}
+
+.sign-in-form input {
+  min-height: 48px;
+}
+
+.sign-in-submit.primary-action {
+  min-height: 48px;
+  margin-top: 8px;
+}
+
+.sign-in-error {
+  color: var(--negative);
+}
+
+/* ---------- First run, full-screen states, the film ---------- */
+
+.setup-screen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
+  gap: 64px;
+  align-items: center;
+  max-width: 1080px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 48px 32px;
+}
+
+.setup-brand {
+  padding: 0 0 40px;
+}
+
+.setup-brand span {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.setup-copy h1 {
+  max-width: 14ch;
+  font-size: 52px;
+  font-weight: 400;
+  font-stretch: 104%;
+  line-height: 56px;
+  letter-spacing: -0.02em;
+}
+
+.setup-copy > p {
+  max-width: 44ch;
+  margin: 20px 0 24px;
+  color: var(--text-2);
+  font-size: 17px;
+  line-height: 26px;
+}
+
+.setup-panel h2 {
+  margin-bottom: 20px;
+  font-size: 20px;
+  line-height: 28px;
+}
+
+.category-cloud-disclosure summary {
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.category-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 16px;
+}
+
+.fullscreen-state {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  min-height: 100dvh;
+  padding: 24px;
+  text-align: center;
+}
+
+.fullscreen-state h1 {
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 32px;
+}
+
+.fullscreen-state p {
+  max-width: 48ch;
+  color: var(--text-2);
+}
+
+.spin {
+  animation: spin 900ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.intro-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background-color: rgb(8 9 8 / 0.94);
+  padding: 24px;
+  animation: fade var(--mid) var(--ease);
+}
+
+.intro-frame {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 1040px);
+}
+
+.intro-video {
+  display: block;
+  width: 100%;
+  max-height: calc(100dvh - 140px);
+  border-radius: var(--r-card);
+  background-color: #000;
+}
+
+.intro-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.intro-overlay .secondary-action {
+  border-color: rgb(255 255 255 / 0.24);
+  color: #eeede8;
+}
+
+.intro-overlay .primary-action {
+  background-color: #eeede8;
+  color: #141514;
+}
+
+.intro-overlay.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--slow) var(--ease);
+  animation: intro-out var(--slow) var(--ease) both;
+}
+
+@keyframes intro-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
