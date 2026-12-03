@@ -3,8 +3,8 @@
  *
  * A lemon is drawn once round the whole screen, clockwise, starting from the top right, and is
  * then thrown away: a dustbin rises at the bottom right as the circle closes, the lemon drops in,
- * the lid shuts and the bin sinks. The security thread follows the lemon, so the circle it draws
- * is left on the page for a moment before it fades.
+ * the lid shuts and the bin sinks. Unhurried, and with nothing drawn behind it: the owner asked
+ * for a bigger, slower lemon and no line.
  *
  * It is decoration and behaves like it: it never takes a tap, it sits under every dialog, it does
  * not run in the printed report, and it does not run at all for anyone who has asked their device
@@ -16,15 +16,15 @@ import { createPortal } from "react-dom";
 import { prefersReducedMotion } from "./motion";
 
 /* The timeline, in milliseconds from the moment the page opens. */
-const APPEAR = 420;
-const CIRCLE_END = APPEAR + 3200;
-const BIN_RISE = CIRCLE_END - 700;
-const LID_OPEN = CIRCLE_END - 260;
-const DROP_END = CIRCLE_END + 680;
-const SINK_END = DROP_END + 260;
-const LID_SHUT = SINK_END + 40;
-const BIN_LEAVE = SINK_END + 260;
-const DONE = BIN_LEAVE + 520;
+const APPEAR = 520;
+const CIRCLE_END = APPEAR + 5600;
+const BIN_RISE = CIRCLE_END - 1000;
+const LID_OPEN = CIRCLE_END - 360;
+const DROP_END = CIRCLE_END + 900;
+const SINK_END = DROP_END + 340;
+const LID_SHUT = SINK_END + 60;
+const BIN_LEAVE = SINK_END + 360;
+const DONE = BIN_LEAVE + 600;
 
 const clamp = (value: number) => Math.min(Math.max(value, 0), 1);
 const span = (t: number, from: number, to: number) => clamp((t - from) / (to - from));
@@ -51,8 +51,8 @@ function measure(): Geometry {
   /* On a phone the bar along the bottom is part of the screen the lemon must stay above. */
   const bar = document.querySelector(".mobile-nav");
   const floor = bar && getComputedStyle(bar).display !== "none" ? bar.getBoundingClientRect().top : height;
-  const lemon = phone ? 44 : 56;
-  const margin = phone ? 18 : 34;
+  const lemon = phone ? 64 : 84;
+  const margin = phone ? 14 : 30;
   const x0 = margin + lemon / 2;
   const x1 = width - margin - lemon / 2;
   const y0 = margin + lemon / 2;
@@ -74,8 +74,8 @@ function measure(): Geometry {
     `L${x1 - r} ${y0}`,
     `A${r} ${r} 0 0 1 ${start.x} ${start.y}`
   ].join(" ");
-  const binWidth = phone ? 56 : 68;
-  const binHeight = phone ? 64 : 78;
+  const binWidth = phone ? 76 : 92;
+  const binHeight = phone ? 87 : 106;
   return {
     width,
     height,
@@ -93,8 +93,6 @@ export function Disti() {
   const binFront = useRef<HTMLDivElement>(null);
   const lid = useRef<SVGGElement>(null);
   const course = useRef<SVGPathElement>(null);
-  const reveal = useRef<SVGPathElement>(null);
-  const trail = useRef<SVGSVGElement>(null);
   const ids = useId().replace(/:/g, "");
 
   useEffect(() => {
@@ -125,7 +123,7 @@ export function Disti() {
       let opacity = 1;
       if (t < APPEAR) {
         const p = span(t, 0, APPEAR);
-        y -= (1 - settle(p)) * 18;
+        y -= (1 - settle(p)) * 24;
         scale = 0.7 + 0.3 * settle(p);
         opacity = easeOut(p);
       } else if (t < CIRCLE_END) {
@@ -133,38 +131,36 @@ export function Disti() {
         const at = path.getPointAtLength(p * length);
         x = at.x;
         y = at.y;
-        spin = p * 720;
+        spin = p * 540;
       } else if (t < DROP_END) {
         const p = span(t, CIRCLE_END, DROP_END);
-        /* Out a little, then down into the bin the way a thrown thing falls. */
-        x = geometry.start.x + (mouth.x - geometry.start.x) * easeOut(p) + Math.sin(Math.PI * p) * 22;
-        y = geometry.start.y + (mouth.y - geometry.start.y) * easeIn(p);
-        spin = 720 + p * 200;
+        /* Tossed up a little, then down into the bin the way a thrown thing falls. The toss is
+           upward, never outward: a bigger lemon swung sideways left the edge of a phone. */
+        x = geometry.start.x + (mouth.x - geometry.start.x) * easeOut(p);
+        y = geometry.start.y + (mouth.y - geometry.start.y) * easeIn(p) - Math.sin(Math.PI * p) * (1 - p) * 40;
+        spin = 540 + p * 160;
       } else {
         const p = easeIn(span(t, DROP_END, SINK_END));
         x = mouth.x;
         y = mouth.y + (inside.y - mouth.y) * p;
         scale = 1 - 0.25 * p;
-        spin = 920;
+        spin = 700;
       }
       l.style.transform = `translate(${x - geometry.lemon / 2}px, ${y - geometry.lemon / 2}px) rotate(${spin}deg) scale(${scale})`;
       l.style.opacity = t < SINK_END ? String(opacity) : "0";
 
-      /* The thread follows the lemon round, then fades once the lemon has gone. */
-      if (reveal.current) reveal.current.style.strokeDashoffset = String(1 - (t < APPEAR ? 0 : easeInOut(span(t, APPEAR, CIRCLE_END))));
-      if (trail.current) trail.current.style.opacity = String(1 - easeOut(span(t, SINK_END, DONE)));
 
-      const rise = easeOut(span(t, BIN_RISE, BIN_RISE + 380));
+      const rise = easeOut(span(t, BIN_RISE, BIN_RISE + 480));
       const leave = easeIn(span(t, BIN_LEAVE, DONE));
       const bump = t > LID_SHUT && t < LID_SHUT + 180 ? Math.sin(Math.PI * span(t, LID_SHUT, LID_SHUT + 180)) * 0.04 : 0;
       /* The back and the front of the bin are two layers with the lemon between them, so they
          move as one. */
       for (const layer of [b, binFront.current]) {
         if (!layer) continue;
-        layer.style.transform = `translateY(${(1 - rise) * 22 + leave * 22}px) scale(${1 + bump}, ${1 - bump})`;
+        layer.style.transform = `translateY(${(1 - rise) * 28 + leave * 28}px) scale(${1 + bump}, ${1 - bump})`;
         layer.style.opacity = String(rise * (1 - leave));
       }
-      const open = t < LID_SHUT ? easeOut(span(t, LID_OPEN, LID_OPEN + 220)) : 1 - easeOut(span(t, LID_SHUT, LID_SHUT + 160));
+      const open = t < LID_SHUT ? easeOut(span(t, LID_OPEN, LID_OPEN + 280)) : 1 - easeOut(span(t, LID_SHUT, LID_SHUT + 200));
       /* Hinged on its right, so lifting it turns it clockwise on the screen. */
       if (lid.current) lid.current.style.transform = `rotate(${68 * open}deg)`;
 
@@ -180,13 +176,9 @@ export function Disti() {
 
   return createPortal(
     <div className="disti" aria-hidden="true">
-      <svg ref={trail} className="disti-trail" width={geometry.width} height={geometry.height}>
-        <defs>
-          <mask id={`${ids}-drawn`} maskUnits="userSpaceOnUse">
-            <path ref={reveal} d={geometry.path} pathLength={1} className="disti-reveal" />
-          </mask>
-        </defs>
-        <path ref={course} d={geometry.path} className="disti-course" mask={`url(#${ids}-drawn)`} />
+      {/* The course the lemon follows. Measured, never drawn. */}
+      <svg className="disti-course" width={geometry.width} height={geometry.height}>
+        <path ref={course} d={geometry.path} />
       </svg>
 
       <div ref={bin} className="disti-bin" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
