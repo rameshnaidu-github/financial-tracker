@@ -25,6 +25,7 @@ import {
   mobileLabelFor
 } from "../src/navigation.ts";
 import { WHATS_NEW } from "../src/whats-new.ts";
+import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import type { ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
@@ -202,6 +203,141 @@ test("stores local profile fields and validates profile input", async () => {
 
   await assertRejects("invalid profile email", async () => await services.updateProfile({ email: "not-an-email" }));
   await assertRejects("invalid profile age", async () => await services.updateProfile({ age: "150" }));
+});
+
+test("keeps one default account for new transactions", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const savings = await services.createAccount({ name: `QA Default ${suffix}`, type: "bank", startingBalancePaise: 0 });
+  const other = await services.createAccount({ name: `QA Other ${suffix}`, type: "bank", startingBalancePaise: 0 });
+
+  let settings = await services.updateAppSettings({ defaultAccountId: savings.id });
+  assert(settings.default_account_id === savings.id, "A live account can be the default.");
+
+  settings = await services.updateAppSettings({ defaultAccountId: other.id });
+  assert(settings.default_account_id === other.id, "Choosing another moves the default; there is only ever one.");
+
+  await assertRejects("an account that does not exist", async () =>
+    await services.updateAppSettings({ defaultAccountId: "no-such-account" })
+  );
+  await services.updateAccount(savings.id, { isArchived: true });
+  await assertRejects("an archived account", async () => await services.updateAppSettings({ defaultAccountId: savings.id }));
+  assert(
+    (await services.getSettings()).default_account_id === other.id,
+    "A refused choice must leave the default as it was."
+  );
+
+  settings = await services.updateAppSettings({ defaultAccountId: null });
+  assert(settings.default_account_id === "", "Null takes the default away.");
+});
+
+test("suggests merchants from history as they are typed", async () => {
+  const history = [
+    { name: "Bread Basket", count: 2 },
+    { name: "Bakery", count: 9 },
+    { name: "Big Bazaar", count: 4 },
+    { name: "Kabab Corner", count: 12 },
+    { name: "DMart", count: 30 },
+    { name: "bakery", count: 1 },
+    { name: "Swiggy", count: 7 }
+  ];
+  const b = suggestMerchants(history, "B");
+  assert(
+    JSON.stringify(b) === JSON.stringify(["Bakery", "Big Bazaar", "Bread Basket"]),
+    `"B" offers the names starting with B, most used first, once each: ${JSON.stringify(b)}`
+  );
+  const ba = suggestMerchants(history, "ba");
+  assert(
+    JSON.stringify(ba) === JSON.stringify(["Bakery", "Big Bazaar", "Bread Basket"]),
+    `"ba": the name starting with it, then names with a later word starting with it, most used first: ${JSON.stringify(ba)}`
+  );
+  assert(ba[0] === "Bakery" && ba.includes("Big Bazaar") && ba.includes("Bread Basket"), `"ba" also finds a later word: ${JSON.stringify(ba)}`);
+  assert(ba.indexOf("Bakery") < ba.indexOf("Big Bazaar"), "A name starting with the letters comes before one whose later word does.");
+  assert(!ba.includes("Kabab Corner"), "Letters in the middle of a word are not a match.");
+  assert(suggestMerchants(history, "bakery").length === 0, "The exact text typed is not offered back.");
+  assert(suggestMerchants(history, "  ").length === 0, "Nothing typed, nothing offered.");
+  assert(suggestMerchants(history, "zq").length === 0, "No match, no list.");
+  assert(matchStart("Big Bazaar", "ba") === 4, "The match is marked at the word it starts.");
+  assert(suggestMerchants(history, "s", 1).length === 1, "The list is capped.");
+});
+
+test("lists past merchants once each, most used first", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const account = await services.createAccount({ name: `QA Merchants ${suffix}`, type: "bank", startingBalancePaise: 1_00_000_00 });
+  const expense = await typeId("Expense");
+  const made: string[] = [];
+  const spend = async (merchant: string) => {
+    const saved = await services.createTransaction({
+      date: "2026-09-12",
+      accountId: account.id,
+      method: "upi",
+      merchant,
+      typeId: expense,
+      amountPaise: 100_00,
+      direction: "outflow",
+      kind: "expense"
+    });
+    made.push(saved.transaction?.id ?? "");
+  };
+  const often = `Zebra Bakery ${suffix}`;
+  await spend(often);
+  await spend(often);
+  await spend(often.toLocaleLowerCase());
+  await spend(`Zebra Bread ${suffix}`);
+  await spend("   ");
+  const merchants = await services.listMerchants();
+  const ours = merchants.filter((m) => m.name.toLocaleLowerCase().endsWith(suffix));
+  assert(ours.length === 2, `Each merchant once, ignoring case: ${JSON.stringify(ours)}`);
+  assert(ours[0].name === often && ours[0].count === 3, `The spelling used most, with every use counted: ${JSON.stringify(ours[0])}`);
+  assert(merchants.indexOf(ours[0]) < merchants.indexOf(ours[1]), "Most used first.");
+  assert(!merchants.some((m) => !m.name.trim()), "A blank merchant is not a merchant.");
+  assert(!merchants.some((m) => m.name === "Balance adjustment"), "The app's own adjustment lines are not offered.");
+
+  // These rows have no SubType; left behind they would count as uncategorized in later tests.
+  for (const id of made) await services.deleteTransaction(id);
+});
+
+test("leaves self transfers out of money in and money out", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const from = await services.createAccount({ name: `QA Move From ${suffix}`, type: "bank", startingBalancePaise: 50_000_00 });
+  const to = await services.createAccount({ name: `QA Move To ${suffix}`, type: "bank", startingBalancePaise: 0 });
+  const range = { from: "2026-10-01", to: "2026-10-31" };
+  const before = await services.summarizeTransactions(range);
+
+  const move = await services.createTransaction({
+    date: "2026-10-05",
+    accountId: from.id,
+    method: "bank_transfer",
+    typeId: await typeId("Transfer"),
+    subcategoryId: SELF_TRANSFER_SUBCATEGORY_ID,
+    amountPaise: 20_000_00,
+    direction: "outflow",
+    kind: "transfer",
+    transferAccountId: to.id
+  });
+  const moved = await services.summarizeTransactions(range);
+  assert(moved.outflowPaise === before.outflowPaise, `A self transfer is not money out: ${before.outflowPaise} became ${moved.outflowPaise}.`);
+  assert(moved.inflowPaise === before.inflowPaise, `A self transfer is not money in: ${before.inflowPaise} became ${moved.inflowPaise}.`);
+  assert(moved.count === before.count + 1, "It is still a row in the ledger.");
+
+  const onTarget = await services.summarizeTransactions({ ...range, accountId: to.id });
+  assert(onTarget.inflowPaise === 0 && onTarget.outflowPaise === 0, `Filtered to the receiving account, still neither: ${JSON.stringify(onTarget)}`);
+
+  // Control: an expense in the same window does move Money out, so the check above can fail.
+  const control = await services.createTransaction({
+    date: "2026-10-06",
+    accountId: from.id,
+    method: "upi",
+    merchant: "QA control spend",
+    typeId: await typeId("Expense"),
+    amountPaise: 1_000_00,
+    direction: "outflow",
+    kind: "expense"
+  });
+  const spent = await services.summarizeTransactions(range);
+  assert(spent.outflowPaise === moved.outflowPaise + 1_000_00, "An expense is money out.");
+
+  await services.deleteTransaction(control.transaction?.id ?? "");
+  await services.deleteTransaction(move.transaction?.id ?? "");
 });
 
 test("blocks deleting locked Credit Card Payment Type", async () => {

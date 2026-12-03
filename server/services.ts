@@ -465,6 +465,12 @@ export async function updateAppSettings(input: UpdateSettingsInput) {
   if (parsed.simpleMode !== undefined) {
     await setSetting("simple_mode", parsed.simpleMode ? "1" : "0");
   }
+  // Blank means none. Only an account the person could record against can be the default: one
+  // that does not exist, or has been archived, would open the form on nothing.
+  if (parsed.defaultAccountId !== undefined) {
+    if (parsed.defaultAccountId !== null) await requireAccount(parsed.defaultAccountId);
+    await setSetting("default_account_id", parsed.defaultAccountId ?? "");
+  }
   return getSettings();
 }
 
@@ -2929,20 +2935,62 @@ export type TransactionTotals = {
   inflowPaise: number;
 };
 
+/**
+ * The count, Money out and Money in for whatever the ledger is showing.
+ *
+ * A self transfer is counted as a row but not as money in or out: moving money between your own
+ * accounts is neither, which is how Overview and Reports have always treated it.
+ */
 export async function summarizeTransactions(query: TransactionQuery = {}): Promise<TransactionTotals> {
   const { where, params } = buildTransactionFilters(query);
   const row = asRecord<{ count: number; outflow: number | null; inflow: number | null }>(
     (await db
       .prepare(
         `SELECT COUNT(*) AS count,
-                SUM(CASE WHEN t.direction = 'outflow' THEN t.amount_paise ELSE 0 END) AS outflow,
-                SUM(CASE WHEN t.direction = 'inflow' THEN t.amount_paise ELSE 0 END) AS inflow
+                SUM(CASE WHEN t.direction = 'outflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS outflow,
+                SUM(CASE WHEN t.direction = 'inflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS inflow
          FROM transactions t
          ${where}`
       )
-      .get(...params))
+      .get(SELF_TRANSFER_SUBCATEGORY_ID, SELF_TRANSFER_SUBCATEGORY_ID, ...params))
   );
   return { count: row.count, outflowPaise: row.outflow ?? 0, inflowPaise: row.inflow ?? 0 };
+}
+
+/**
+ * Every merchant in this person's history, once each, most used first: what the merchant field
+ * suggests from as it is typed into.
+ *
+ * Spellings that differ only in case are one merchant, shown the way it was written most often.
+ * Balance and outstanding adjustments are left out: the app names those itself, and offering
+ * "Balance adjustment" to someone typing "B" would only be in the way.
+ */
+export async function listMerchants(): Promise<Array<{ name: string; count: number }>> {
+  const rows = asRecords<{ merchant: string; count: number }>(
+    (await db
+      .prepare(
+        `SELECT TRIM(merchant) AS merchant, COUNT(*) AS count
+         FROM transactions
+         WHERE user_id = ? AND merchant IS NOT NULL AND TRIM(merchant) <> '' AND kind <> 'adjustment'
+         GROUP BY TRIM(merchant)`
+      )
+      .all(currentUserId()))
+  );
+  const merged = new Map<string, { name: string; count: number; best: number }>();
+  for (const row of rows) {
+    const count = Number(row.count);
+    const key = row.merchant.toLocaleLowerCase();
+    const entry = merged.get(key);
+    if (!entry) merged.set(key, { name: row.merchant, count, best: count });
+    else {
+      entry.count += count;
+      if (count > entry.best) Object.assign(entry, { name: row.merchant, best: count });
+    }
+  }
+  return [...merged.values()]
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 2000)
+    .map(({ name, count }) => ({ name, count }));
 }
 
 export async function listTransactions(query: TransactionQuery = {}): Promise<TransactionSummary[]> {

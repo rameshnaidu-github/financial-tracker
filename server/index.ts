@@ -86,6 +86,7 @@ import {
   listInvestments,
   listLoans,
   listTransactions,
+  listMerchants,
   summarizeTransactions,
   listVacations,
   saveBatch,
@@ -545,6 +546,8 @@ app.get("/api/transactions/totals", async (request) => {
     to: blankToUndefined(query.to)
   });
 });
+
+app.get("/api/merchants", async () => listMerchants());
 
 app.get("/api/transactions", async (request) => {
   const query = request.query as {

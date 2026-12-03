@@ -119,11 +119,13 @@ export const Api = {
   profile: () => api<UserProfile>("/api/profile"),
   updateProfile: (body: Partial<UserProfile>) =>
     api<UserProfile>("/api/profile", { method: "PATCH", body }),
+  merchants: () => api<Array<{ name: string; count: number }>>("/api/merchants"),
   updateSettings: (body: {
     cardUtilizationAlertPercent?: number;
     insuranceReminderDays?: number;
     holdingGrouping?: HoldingGrouping;
     simpleMode?: boolean;
+    defaultAccountId?: string | null;
   }) =>
     api<Record<string, string>>("/api/settings", { method: "PATCH", body }),
   wealth: (accountId?: string) =>
