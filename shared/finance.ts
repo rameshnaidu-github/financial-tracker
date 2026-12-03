@@ -120,6 +120,54 @@ export function isPayoutInvestmentType(type: string | undefined) {
   return PAYOUT_INVESTMENT_TYPES.includes(type as (typeof PAYOUT_INVESTMENT_TYPES)[number]);
 }
 
+/**
+ * One list of investment kinds, shared by the Investment Type's SubTypes and the Investments page.
+ *
+ * Each built-in kind of holding has the SubType a payment into it is filed under. Any other SubType
+ * under Investment -- Silver, say -- is a kind of its own: its holdings are stored as "other" and
+ * carry that SubType, which names and groups them.
+ */
+export const INVESTMENT_SUBTYPE_BY_TYPE = {
+  stocks: "sub_invest_stocks",
+  mutual_funds: MUTUAL_FUNDS_SUBCATEGORY_ID,
+  gold: "sub_invest_gold",
+  land: "sub_invest_land",
+  property: "sub_invest_property",
+  pf: "sub_invest_pf",
+  fd: "sub_invest_fd",
+  bonds: "sub_invest_bonds",
+  post_office: "sub_invest_post_office"
+} as const;
+
+/**
+ * The built-in kind a SubType stands for, or undefined for a kind of its own.
+ *
+ * By id first, then by name: an owner who made "Fixed Deposit" before it was a default keeps
+ * theirs, and it still means Fixed Deposit rather than a second kind with the same name.
+ */
+export function builtInInvestmentType(subcategory: { id: string; name: string }) {
+  const byId = (Object.entries(INVESTMENT_SUBTYPE_BY_TYPE) as Array<[string, string]>).find(
+    ([, id]) => id === subcategory.id
+  );
+  if (byId) return byId[0] as keyof typeof INVESTMENT_SUBTYPE_BY_TYPE;
+  const name = subcategory.name.trim().toLocaleLowerCase();
+  const byName = INVESTMENT_TYPES.find((type) => type.id !== "other" && type.label.toLocaleLowerCase() === name);
+  return byName?.id as keyof typeof INVESTMENT_SUBTYPE_BY_TYPE | undefined;
+}
+
+/**
+ * Whether a holding is of the kind a SubType stands for: the built-in type it maps to, or a
+ * holding filed under that very SubType.
+ */
+export function holdingIsOfKind(
+  holding: { type: string; subcategoryId?: string | null },
+  subcategory: { id: string; name: string }
+) {
+  if (holding.subcategoryId && holding.subcategoryId === subcategory.id) return true;
+  const type = builtInInvestmentType(subcategory);
+  return type !== undefined && holding.type === type;
+}
+
 /** What such a type is called, for a message that has to name it. */
 export function investmentTypeLabel(type: string | undefined) {
   return INVESTMENT_TYPES.find((item) => item.id === type)?.label ?? "This holding";
@@ -412,7 +460,14 @@ export const DEFAULT_CATEGORY_TYPES = [
       { id: "sub_invest_mutual_funds", name: "Mutual Funds", icon: "trending-up", color: "#0284c7" },
       { id: "sub_invest_stocks", name: "Stocks", icon: "trending-up", color: "#4f46e5" },
       { id: "sub_invest_gold", name: "Gold", icon: "landmark", color: "#d97706" },
-      { id: "sub_invest_land", name: "Land", icon: "home", color: "#0f766e" }
+      { id: "sub_invest_land", name: "Land", icon: "home", color: "#0f766e" },
+      /* The rest of the Investments page's kinds, so every kind of holding has a SubType that
+         money paid into it can be filed under and linked from. */
+      { id: "sub_invest_property", name: "Property", icon: "home", color: "#7c3aed" },
+      { id: "sub_invest_pf", name: "PF", icon: "landmark", color: "#059669" },
+      { id: "sub_invest_fd", name: "Fixed Deposit", icon: "landmark", color: "#0891b2" },
+      { id: "sub_invest_bonds", name: "Bonds", icon: "landmark", color: "#2563eb" },
+      { id: "sub_invest_post_office", name: "Post Office", icon: "wallet", color: "#ea580c" }
     ]
   },
   {
@@ -473,7 +528,13 @@ export const DEFAULTS_ADDED_AFTER_LEDGER = new Set<string>([
   "sub_loan_emi",
   "sub_expense_emi",
   "sub_loan_lent",
-  "sub_loan_repaid"
+  "sub_loan_repaid",
+  /* invest-links: the Investments page's other kinds, so each has a SubType to link from. */
+  "sub_invest_property",
+  "sub_invest_pf",
+  "sub_invest_fd",
+  "sub_invest_bonds",
+  "sub_invest_post_office"
 ]);
 
 /**
@@ -806,7 +867,9 @@ const investmentObjectSchema = z.object({
   payoutEndDate: dateSchema.optional(),
   sipAmountPaise: positivePaiseSchema.optional(),
   sipDay: z.number().int().min(1).max(31).optional(),
-  sipAccountId: idSchema.optional()
+  sipAccountId: idSchema.optional(),
+  /** The Investment SubType naming a kind of its own (Silver); only with type "other". */
+  subcategoryId: idSchema.optional()
 });
 
 /** The type whose holdings can be bought a little each month. */
@@ -1043,6 +1106,8 @@ const transactionObjectSchema = z.object({
     loanPaymentType: loanPaymentTypeSchema.optional(),
     subscriptionId: optionalIdSchema.optional(),
     investmentId: optionalIdSchema.optional(),
+    /** A holding to create and link in the same save, of the kind the SubType stands for. */
+    newInvestment: z.object({ name: z.string().trim().min(1).max(90) }).optional(),
     vacationId: optionalIdSchema.optional(),
     /** The lent loan a repayment comes off, or the one a lending was written for. */
     lentLoanId: optionalIdSchema.optional(),
@@ -1158,11 +1223,18 @@ export const createTransactionSchema = transactionObjectSchema.superRefine((valu
       }
     }
 
-    if (value.investmentId && value.subcategoryId !== MUTUAL_FUNDS_SUBCATEGORY_ID) {
+    if ((value.investmentId || value.newInvestment) && !value.subcategoryId) {
       ctx.addIssue({
         code: "custom",
         path: ["investmentId"],
-        message: "Linked mutual funds require SubType = Mutual Funds."
+        message: "A holding is linked through an Investment SubType. Choose one."
+      });
+    }
+    if (value.investmentId && value.newInvestment) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["newInvestment"],
+        message: "Link an existing holding or create a new one, not both."
       });
     }
 

@@ -720,6 +720,9 @@ ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_amount_paise BIGINT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_day BIGINT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_account_id TEXT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_through TEXT;
+-- A holding of a kind the owner named (Silver): the Investment SubType that names and groups it.
+-- Built-in kinds leave it empty; their type says what they are.
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS subcategory_id TEXT;
 ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_payout_frequency_check;
 ALTER TABLE investments ADD CONSTRAINT investments_payout_frequency_check
   CHECK (payout_frequency IN ('monthly', 'quarterly', 'half_yearly', 'yearly'));
