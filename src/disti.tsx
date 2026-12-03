@@ -6,10 +6,15 @@
  * the lid shuts and the bin sinks. Unhurried, and with nothing drawn behind it: the owner asked
  * for a bigger, slower lemon and no line.
  *
+ * Then the disti is certified. A seal like the one printed on a banknote is stamped in the middle
+ * of the screen, its guilloché rings drawing themselves in one clockwise turn, the way the lemon
+ * went, and the security thread underlines the verdict. It fades on its own, and any tap or
+ * Escape sends it away sooner; the tap still reaches the page.
+ *
  * It is decoration and behaves like it: it never takes a tap, it sits under every dialog, it does
  * not run in the printed report, and it does not run at all for anyone who has asked their device
- * for less motion. Every frame is written straight to the elements, so React does not re-render
- * while it plays.
+ * for less motion. The verdict is also read out once to a screen reader. Every frame is written
+ * straight to the elements, so React does not re-render while it plays.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -24,7 +29,17 @@ const DROP_END = CIRCLE_END + 900;
 const SINK_END = DROP_END + 340;
 const LID_SHUT = SINK_END + 60;
 const BIN_LEAVE = SINK_END + 360;
-const DONE = BIN_LEAVE + 600;
+const BIN_DONE = BIN_LEAVE + 600;
+/* The seal: struck as the lid shuts, held long enough to read twice, then lifted. */
+const STAMP_IN = LID_SHUT + 140;
+const STAMP_STRIKE = STAMP_IN + 200;
+const STAMP_LAND = STAMP_IN + 360;
+const STAMP_HOLD = 3500;
+const STAMP_FADE = 520;
+const RING_DRAW = 900;
+const RING_STAGGER = 28;
+
+const VERDICT = "Your investments are nazar-free!!";
 
 const clamp = (value: number) => Math.min(Math.max(value, 0), 1);
 const span = (t: number, from: number, to: number) => clamp((t - from) / (to - from));
@@ -41,6 +56,7 @@ type Geometry = {
   path: string;
   start: { x: number; y: number };
   bin: { left: number; top: number; width: number; height: number };
+  seal: { left: number; top: number; size: number };
 };
 
 /** The circle, the bin and the lemon's size, worked out from the screen as it is now. */
@@ -76,13 +92,16 @@ function measure(): Geometry {
   ].join(" ");
   const binWidth = phone ? 76 : 92;
   const binHeight = phone ? 87 : 106;
+  /* The seal sits in the middle of the part of the screen the page uses, above any tab bar. */
+  const sealSize = Math.round(Math.min(phone ? 304 : 400, width - 48, floor * 0.62));
   return {
     width,
     height,
     lemon,
     path,
     start,
-    bin: { left: width - margin - binWidth, top: floor - margin - binHeight, width: binWidth, height: binHeight }
+    bin: { left: width - margin - binWidth, top: floor - margin - binHeight, width: binWidth, height: binHeight },
+    seal: { left: (width - sealSize) / 2, top: (floor - sealSize) / 2, size: sealSize }
   };
 }
 
@@ -93,6 +112,11 @@ export function Disti() {
   const binFront = useRef<HTMLDivElement>(null);
   const lid = useRef<SVGGElement>(null);
   const course = useRef<SVGPathElement>(null);
+  const scrim = useRef<HTMLDivElement>(null);
+  const stamp = useRef<HTMLDivElement>(null);
+  const face = useRef<HTMLDivElement>(null);
+  const thread = useRef<HTMLSpanElement>(null);
+  const said = useRef<HTMLParagraphElement>(null);
   const ids = useId().replace(/:/g, "");
 
   useEffect(() => {
@@ -106,12 +130,26 @@ export function Disti() {
     const length = path.getTotalLength();
     const mouth = { x: geometry.bin.left + geometry.bin.width / 2, y: geometry.bin.top + geometry.bin.height * 0.18 };
     const inside = { x: mouth.x, y: geometry.bin.top + geometry.bin.height * 0.55 };
+    const rings = stamp.current ? [...stamp.current.querySelectorAll<SVGPathElement>(".disti-seal-ring")] : [];
     let frame = 0;
     let begun = 0;
+    let t = 0;
+    /* When the seal starts to lift: after its hold, or at the first tap or Escape once it is down. */
+    let lift = STAMP_LAND + STAMP_HOLD;
+    let announced = false;
+    const dismiss = () => {
+      if (t > STAMP_STRIKE) lift = Math.min(lift, t);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") dismiss();
+    };
+    /* Listened to, never caught: the tap that closes the seal still lands on the page. */
+    window.addEventListener("pointerdown", dismiss, { capture: true, passive: true });
+    window.addEventListener("keydown", onKey);
 
     const draw = (now: number) => {
       if (!begun) begun = now;
-      const t = now - begun;
+      t = now - begun;
       const l = lemon.current;
       const b = bin.current;
       if (!l || !b) return;
@@ -151,7 +189,7 @@ export function Disti() {
 
 
       const rise = easeOut(span(t, BIN_RISE, BIN_RISE + 480));
-      const leave = easeIn(span(t, BIN_LEAVE, DONE));
+      const leave = easeIn(span(t, BIN_LEAVE, BIN_DONE));
       const bump = t > LID_SHUT && t < LID_SHUT + 180 ? Math.sin(Math.PI * span(t, LID_SHUT, LID_SHUT + 180)) * 0.04 : 0;
       /* The back and the front of the bin are two layers with the lemon between them, so they
          move as one. */
@@ -164,37 +202,135 @@ export function Disti() {
       /* Hinged on its right, so lifting it turns it clockwise on the screen. */
       if (lid.current) lid.current.style.transform = `rotate(${68 * open}deg)`;
 
-      if (t < DONE) frame = requestAnimationFrame(draw);
+      const s = stamp.current;
+      if (s && t >= STAMP_IN - 80) {
+        /* Struck: it comes down fast, presses a touch past flat, and settles, a little askew. */
+        const scale =
+          t < STAMP_STRIKE ? 1.16 - 0.175 * easeIn(span(t, STAMP_IN, STAMP_STRIKE)) : 0.985 + 0.015 * easeOut(span(t, STAMP_STRIKE, STAMP_LAND));
+        const tilt = -7 + 3 * easeOut(span(t, STAMP_IN, STAMP_LAND));
+        const away = easeInOut(span(t, lift, lift + STAMP_FADE));
+        s.style.opacity = String(easeOut(span(t, STAMP_IN, STAMP_IN + 140)) * (1 - away));
+        s.style.transform = `translateY(${away * 10}px) rotate(${tilt}deg) scale(${scale * (1 - 0.02 * away)})`;
+        if (scrim.current) scrim.current.style.opacity = String(easeOut(span(t, STAMP_IN - 80, STAMP_IN + 260)) * (1 - away));
+        rings.forEach((ring, index) => {
+          const from = STAMP_IN + 160 + index * RING_STAGGER;
+          ring.style.strokeDashoffset = String(1 - easeInOut(span(t, from, from + RING_DRAW)));
+        });
+        const words = easeOut(span(t, STAMP_IN + 260, STAMP_IN + 640));
+        if (face.current) {
+          face.current.style.opacity = String(words);
+          face.current.style.transform = `translateY(${(1 - words) * 6}px)`;
+        }
+        if (thread.current) thread.current.style.transform = `scaleX(${easeInOut(span(t, STAMP_IN + 620, STAMP_IN + 1000))})`;
+        if (!announced && said.current) {
+          said.current.textContent = `Disti done. ${VERDICT}`;
+          announced = true;
+        }
+      }
+
+      if (t < Math.max(BIN_DONE, lift + STAMP_FADE)) frame = requestAnimationFrame(draw);
       else setGeometry(null);
     };
     frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointerdown", dismiss, { capture: true });
+      window.removeEventListener("keydown", onKey);
+    };
   }, [geometry]);
 
   if (!geometry) return null;
-  const { bin: box } = geometry;
+  const { bin: box, seal } = geometry;
+  const today = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" }).format(new Date());
 
   return createPortal(
-    <div className="disti" aria-hidden="true">
-      {/* The course the lemon follows. Measured, never drawn. */}
-      <svg className="disti-course" width={geometry.width} height={geometry.height}>
-        <path ref={course} d={geometry.path} />
-      </svg>
+    <>
+      <div className="disti" aria-hidden="true">
+        {/* The course the lemon follows. Measured, never drawn. */}
+        <svg className="disti-course" width={geometry.width} height={geometry.height}>
+          <path ref={course} d={geometry.path} />
+        </svg>
 
-      <div ref={bin} className="disti-bin" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
-        <Bin ids={ids} lid={lid} />
-      </div>
+        <div ref={bin} className="disti-bin" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
+          <Bin ids={ids} lid={lid} />
+        </div>
 
-      <div ref={lemon} className="disti-lemon" style={{ width: geometry.lemon, height: geometry.lemon }}>
-        <Lemon ids={ids} />
-      </div>
+        <div ref={lemon} className="disti-lemon" style={{ width: geometry.lemon, height: geometry.lemon }}>
+          <Lemon ids={ids} />
+        </div>
 
-      {/* The front of the bin, drawn over the lemon so that the lemon goes in rather than past. */}
-      <div ref={binFront} className="disti-bin disti-bin-front" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
-        <BinFront ids={ids} />
+        {/* The front of the bin, drawn over the lemon so that the lemon goes in rather than past. */}
+        <div ref={binFront} className="disti-bin disti-bin-front" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
+          <BinFront ids={ids} />
+        </div>
+
+        <div ref={scrim} className="disti-scrim" />
+        <div
+          ref={stamp}
+          className="disti-stamp"
+          style={{ left: seal.left, top: seal.top, width: seal.size, height: seal.size, ["--seal" as string]: `${seal.size}px` }}
+        >
+          <Seal ids={ids} />
+          <div ref={face} className="disti-stamp-face">
+            <span className="disti-stamp-kicker">Disti done · {today}</span>
+            <span className="disti-stamp-title">
+              Your investments{" "}
+              <br />
+              are{" "}
+              <span className="disti-stamp-mark">
+                nazar-free!!
+                <span ref={thread} className="disti-stamp-thread" />
+              </span>
+            </span>
+          </div>
+        </div>
       </div>
-    </div>,
+      <p ref={said} className="visually-hidden" role="status" />
+    </>,
     document.body
+  );
+}
+
+/* The rosette: ten copies of one wave, their phases spread evenly round a full cycle, so that
+   they cross into the lace band printed round the seal of a banknote. A slower second wave swells
+   and narrows the band eight times round. */
+const SEAL_RINGS = (() => {
+  const petals = 18;
+  const steps = petals * 28;
+  return Array.from({ length: 10 }, (_, ring) => {
+    const phase = (ring / 10) * 2 * Math.PI;
+    let d = "";
+    for (let step = 0; step <= steps; step += 1) {
+      const turn = (step / steps) * 2 * Math.PI;
+      const r = 167 + (15 + 4 * Math.cos(8 * turn)) * Math.cos(petals * turn + phase);
+      d += `${step ? "L" : "M"}${(200 + r * Math.sin(turn)).toFixed(1)} ${(200 - r * Math.cos(turn)).toFixed(1)}`;
+    }
+    return d;
+  });
+})();
+
+/** The seal: the guilloché band, two engraved rules, and a ring of microprint round the face. */
+function Seal({ ids }: { ids: string }) {
+  const micro = 131;
+  return (
+    <svg viewBox="0 0 400 400" className="disti-seal">
+      <defs>
+        <path id={`${ids}-micro`} d={`M200 ${200 - micro}a${micro} ${micro} 0 1 1 -.01 0`} />
+      </defs>
+      <g className="disti-seal-band">
+        {SEAL_RINGS.map((d, index) => (
+          <path key={index} className="disti-seal-ring" d={d} pathLength={1} strokeDasharray="1 1" strokeDashoffset={1} />
+        ))}
+      </g>
+      <circle className="disti-seal-rule" cx="200" cy="200" r="194" />
+      <circle className="disti-seal-rule" cx="200" cy="200" r="141" />
+      <text className="disti-seal-micro">
+        <textPath href={`#${ids}-micro`} textLength={2 * Math.PI * micro - 6} lengthAdjust="spacing">
+          {"nazar-free · disti done · ".repeat(6)}
+        </textPath>
+      </text>
+      <circle className="disti-seal-face" cx="200" cy="200" r="123" />
+    </svg>
   );
 }
 

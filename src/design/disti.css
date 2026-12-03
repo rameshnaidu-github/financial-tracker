@@ -70,6 +70,109 @@
   transform-origin: 100% 100%;
 }
 
+/* The verdict. A soft dim lifts the seal off the figures without hiding them. */
+.disti-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  opacity: 0;
+  background: color-mix(in srgb, var(--scrim) 55%, transparent);
+}
+
+.disti-stamp {
+  position: absolute;
+  z-index: 5;
+  opacity: 0;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.08), 0 24px 48px -12px rgb(0 0 0 / 0.3);
+  will-change: transform, opacity;
+}
+
+.disti-seal {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.disti-seal-ring {
+  fill: none;
+  stroke: var(--thread);
+  stroke-width: 0.75px;
+  stroke-opacity: 0.62;
+  vector-effect: non-scaling-stroke;
+}
+
+.disti-seal-rule {
+  fill: none;
+  stroke: var(--thread);
+  stroke-width: 1px;
+  stroke-opacity: 0.7;
+  vector-effect: non-scaling-stroke;
+}
+
+.disti-seal-face {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Microprint, as on a note: there to be found, not read. */
+.disti-seal-micro {
+  fill: var(--text-3);
+  font-family: var(--font);
+  font-size: 8.5px;
+  font-weight: 500;
+}
+
+.disti-stamp-face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: calc(var(--seal) * 0.03);
+  opacity: 0;
+  text-align: center;
+}
+
+.disti-stamp-kicker {
+  color: var(--text-3);
+  font-size: max(11px, calc(var(--seal) * 0.032));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.disti-stamp-title {
+  color: var(--text);
+  font-size: calc(var(--seal) * 0.068);
+  font-stretch: 88%;
+  font-weight: 500;
+  line-height: 1.12;
+  letter-spacing: -0.012em;
+}
+
+/* The verdict in the thread's colour, underlined by the thread itself. */
+.disti-stamp-mark {
+  position: relative;
+  display: inline-block;
+  color: var(--thread);
+}
+
+.disti-stamp-thread {
+  position: absolute;
+  right: 0;
+  bottom: -0.16em;
+  left: 0;
+  height: 3px;
+  background: var(--thread-h);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
 @media print {
   .disti {
     display: none;
