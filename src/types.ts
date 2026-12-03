@@ -396,6 +396,8 @@ export type PayoutFrequency = "monthly" | "quarterly" | "half_yearly" | "yearly"
 export type Investment = {
   id: string;
   type: InvestmentType;
+  /** The Investment SubType naming a kind of its own (Silver). Empty for a built-in kind. */
+  subcategoryId: string | null;
   typeLabel: string;
   icon: string;
   color: string;
@@ -568,6 +570,8 @@ export type CreateTransactionPayload = {
   loanPaymentType?: LoanPaymentType;
   subscriptionId?: string;
   investmentId?: string;
+  /** A holding to create and link in the same save, of the kind the SubType stands for. */
+  newInvestment?: { name: string };
   vacationId?: string;
   lentLoanId?: string;
   /** For a card payment: the EMIs on that card this payment settled, and for how much each. */
