@@ -8,6 +8,7 @@ import "./design/shell.css";
 import "./design/components.css";
 import "./design/pages.css";
 import "./design/responsive.css";
+import "./design/disti.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

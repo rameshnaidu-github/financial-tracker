@@ -1,0 +1,89 @@
+/* Disti: decoration, so it takes no taps and sits under every dialog and menu. */
+.disti {
+  --disti-steel: #4a4e49;
+  --disti-steel-light: #6f746d;
+  --disti-steel-dark: #2f322f;
+  --disti-rib: rgb(0 0 0 / 0.28);
+  --disti-rim: rgb(255 255 255 / 0.28);
+  --disti-mouth: #141514;
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+:root[data-theme="dark"] .disti {
+  --disti-steel: #3b3e3b;
+  --disti-steel-light: #5b5f5a;
+  --disti-steel-dark: #232523;
+  --disti-mouth: #070807;
+}
+
+.disti-trail {
+  position: absolute;
+  inset: 0;
+}
+
+.disti-course {
+  fill: none;
+  stroke: var(--thread);
+  stroke-width: 2;
+  stroke-dasharray: 8 5;
+  opacity: 0.6;
+}
+
+.disti-reveal {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 8;
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 1;
+}
+
+.disti-lemon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  opacity: 0;
+  will-change: transform, opacity;
+  /* A soft neutral shadow, the one kind a floating object keeps. */
+  filter: drop-shadow(0 8px 10px rgb(0 0 0 / 0.22)) drop-shadow(0 2px 2px rgb(0 0 0 / 0.12));
+}
+
+.disti-lemon-art,
+.disti-bin-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.disti-bin {
+  position: absolute;
+  z-index: 1;
+  opacity: 0;
+  transform-origin: 50% 100%;
+  will-change: transform, opacity;
+}
+
+.disti-bin-front {
+  z-index: 3;
+}
+
+.disti-bin:not(.disti-bin-front) {
+  filter: drop-shadow(0 10px 12px rgb(0 0 0 / 0.2));
+}
+
+/* The lid turns on its right-hand hinge. */
+.disti-lid {
+  transform-box: fill-box;
+  transform-origin: 100% 100%;
+}
+
+@media print {
+  .disti {
+    display: none;
+  }
+}

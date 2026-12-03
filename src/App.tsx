@@ -99,6 +99,7 @@ import { flushSync } from "react-dom";
 import { prefersReducedMotion, useCountUp, useScrollReveal } from "./motion";
 import { INFLOW_BEHAVIORS } from "./report-cashflow";
 import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
+import { Disti } from "./disti";
 import type {
   Account,
   AutopaySubscription,
@@ -7819,8 +7820,11 @@ function InvestmentsPage({
     });
   }
 
+  /* Disti runs each time the page opens, and never in the printed copy of it. */
+  const printing = useContext(PrintingContext);
   return (
     <div className="page-grid loans-page">
+      {!printing && <Disti />}
       <PageHeader
         title="Investments"
         actions={
