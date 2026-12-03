@@ -150,7 +150,6 @@ import {
   policyExpiry,
   policyExpiryLabel,
   AUTOPAY_SUBCATEGORY_ID,
-  MUTUAL_FUNDS_SUBCATEGORY_ID,
   ADJUSTMENT_SUBCATEGORY_ID,
   ADJUSTMENT_TYPE_ID,
   EMI_SUBCATEGORY_ID,
@@ -170,6 +169,8 @@ import {
   calculateEmiPaise,
   cardEmiSettlementPaise,
   ICON_OPTIONS,
+  builtInInvestmentType,
+  holdingIsOfKind,
   COLOR_OPTIONS
 } from "../shared/finance";
 
@@ -1459,7 +1460,7 @@ export default function App() {
                       loans={loans.filter((loan) => !loan.isArchived)}
                       cardEmis={cardEmis.filter((emi) => !emi.isArchived)}
                       subscriptions={subscriptions}
-                      mutualFunds={investments.filter((investment) => investment.type === "mutual_funds")}
+                      holdings={investments}
                       vacations={vacations.filter((vacation) => !vacation.isArchived)}
                       lentLoans={lentLoans}
                       categoryTypes={categoryTypes}
@@ -1516,6 +1517,7 @@ export default function App() {
         return (
         <InvestmentsPage
                       investments={investments}
+                      categoryTypes={categoryTypes}
                       accounts={activeAccounts}
                       grouping={holdingGrouping}
                       refresh={refresh}
@@ -2543,6 +2545,27 @@ function LentLoanPicker({
  */
 const NEW_SUBTYPE = "__new_subtype__";
 
+/*
+ * "+ New holding" at the foot of an investment's holding list.
+ *
+ * Every payment into an investment lands in a holding, so the Investments page counts it: one
+ * that is already there, or one named here and created with the transaction.
+ */
+const NEW_HOLDING = "__new_holding__";
+
+/** What a new holding of each built-in kind might be called. */
+const NEW_HOLDING_EXAMPLE: Partial<Record<string, string>> = {
+  mutual_funds: "Parag Parikh Flexi Cap",
+  stocks: "Reliance",
+  gold: "SGB 2031",
+  land: "Plot in Mysore",
+  property: "Flat in Whitefield",
+  pf: "EPF",
+  fd: "SBI fixed deposit",
+  bonds: "RBI floating rate bond",
+  post_office: "NSC"
+};
+
 /** What a new SubType might be called, by what kind of Type it goes under. */
 const NEW_SUBTYPE_EXAMPLE: Partial<Record<string, string>> = {
   expense: "Pets",
@@ -2559,7 +2582,7 @@ function TransactionEntryForm({
   loans,
   cardEmis,
   subscriptions,
-  mutualFunds,
+  holdings,
   vacations,
   lentLoans,
   categoryTypes,
@@ -2576,7 +2599,8 @@ function TransactionEntryForm({
   loans: Loan[];
   cardEmis: Loan[];
   subscriptions: AutopaySubscription[];
-  mutualFunds: Investment[];
+  /** Every holding; a payment into one is offered the holdings of its own kind. */
+  holdings: Investment[];
   vacations: Vacation[];
   lentLoans: LentLoan[];
   categoryTypes: CategoryType[];
@@ -2625,7 +2649,8 @@ function TransactionEntryForm({
     investmentId: "",
     vacationId: "",
     lentLoanId: "",
-    newSubType: ""
+    newSubType: "",
+    newHolding: ""
   });
 
   useEffect(() => {
@@ -2689,7 +2714,28 @@ function TransactionEntryForm({
       : loan.subcategoryId === form.subcategoryId
   );
   const isAutopaySelected = form.subcategoryId === AUTOPAY_SUBCATEGORY_ID;
-  const isMutualFundsSelected = form.subcategoryId === MUTUAL_FUNDS_SUBCATEGORY_ID;
+  /*
+   * An investment goes into a holding of its own kind: the SubType says which kind, and the list
+   * holds only those -- Stocks offers stocks, Silver offers the Silver holdings. A kind with none
+   * yet goes straight to naming one, and so does a SubType being added this minute.
+   */
+  const isInvestmentSelected = selectedBehavior === "investment";
+  const selectedSubcategory = availableSubcategories.find((subcategory) => subcategory.id === form.subcategoryId);
+  const kindHoldings = selectedSubcategory
+    ? holdings.filter((holding) => holdingIsOfKind(holding, selectedSubcategory))
+    : [];
+  const asksHolding =
+    isInvestmentSelected && (Boolean(selectedSubcategory) || form.subcategoryId === NEW_SUBTYPE);
+  const holdingChoice =
+    form.subcategoryId === NEW_SUBTYPE || (!form.investmentId && kindHoldings.length === 0)
+      ? NEW_HOLDING
+      : form.investmentId;
+  const makesHolding = asksHolding && holdingChoice === NEW_HOLDING;
+  const typedKind = selectedSubcategory?.name ?? form.newSubType.trim();
+  const kindName = typedKind || "the new SubType";
+  const holdingExample =
+    (selectedSubcategory && NEW_HOLDING_EXAMPLE[builtInInvestmentType(selectedSubcategory) ?? ""]) ??
+    `${typedKind || "Silver"} coins`;
   const isSelfTransferSelected = form.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
   const lending = lendingMovement(form.subcategoryId);
   const isExpenseSelected = selectedBehavior === "expense";
@@ -2715,6 +2761,9 @@ function TransactionEntryForm({
 
     try {
       const behavior = selectedType?.behavior ?? "expense";
+      if (makesHolding && !form.newHolding.trim()) {
+        throw new Error("Name the new holding, so the Investments page can show it.");
+      }
       let subcategoryId = form.subcategoryId;
       if (subcategoryId === NEW_SUBTYPE && selectedType) {
         const name = form.newSubType.trim();
@@ -2761,8 +2810,8 @@ function TransactionEntryForm({
         lentLoanId: form.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID ? form.lentLoanId || undefined : undefined,
         subscriptionId:
           form.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? form.subscriptionId || undefined : undefined,
-        investmentId:
-          form.subcategoryId === MUTUAL_FUNDS_SUBCATEGORY_ID ? form.investmentId || undefined : undefined,
+        investmentId: asksHolding && !makesHolding ? holdingChoice || undefined : undefined,
+        newInvestment: makesHolding ? { name: form.newHolding.trim() } : undefined,
         vacationId: behavior === "expense" ? form.vacationId || undefined : undefined,
         cardEmiPayments:
           behavior === "card_payment" && settleCardEmis && cardEmiAllocations.length
@@ -2899,8 +2948,13 @@ function TransactionEntryForm({
                 investmentId: ""
               })
             }
+            /* Money put into an investment has to land in a holding, and the SubType is what says
+               which kind of holding -- so for an investment it cannot be left for later. */
+            required={isInvestmentSelected}
           >
-            <option value="">Decide later</option>
+            <option value="" disabled={isInvestmentSelected}>
+              {isInvestmentSelected ? "Choose SubType" : "Decide later"}
+            </option>
             {availableSubcategories.map((subcategory) => (
               <option key={subcategory.id} value={subcategory.id}>
                 {subcategory.name}
@@ -2959,20 +3013,39 @@ function TransactionEntryForm({
           </select>
         </label>
       )}
-      {isMutualFundsSelected && (
+      {asksHolding && form.subcategoryId !== NEW_SUBTYPE && (
         <label>
-          Mutual fund
+          Holding
           <select
-            value={form.investmentId}
+            value={holdingChoice}
             onChange={(event) => setForm({ ...form, investmentId: event.target.value })}
+            required
           >
-            <option value="">Not linked yet</option>
-            {mutualFunds.map((fund) => (
-              <option key={fund.id} value={fund.id}>
-                {fund.name}
+            <option value="" disabled>
+              Choose holding
+            </option>
+            {kindHoldings.map((holding) => (
+              <option key={holding.id} value={holding.id}>
+                {holding.name}
               </option>
             ))}
+            <option value={NEW_HOLDING}>+ New holding</option>
           </select>
+        </label>
+      )}
+      {makesHolding && (
+        <label>
+          New holding
+          <input
+            /* A new SubType has its own field to fill first, which keeps the focus. */
+            autoFocus={form.subcategoryId !== NEW_SUBTYPE && kindHoldings.length > 0}
+            value={form.newHolding}
+            onChange={(event) => setForm({ ...form, newHolding: event.target.value })}
+            placeholder={`Like ${holdingExample}`}
+            maxLength={90}
+            required
+          />
+          <small className="field-hint">On the Investments page under {kindName}</small>
         </label>
       )}
       {isExpenseSelected && vacations.length > 0 && (
@@ -3169,7 +3242,7 @@ function TransactionsPage({
   loans,
   cardEmis,
   subscriptions,
-  mutualFunds,
+  holdings,
   vacations,
   lentLoans,
   categoryTypes,
@@ -3186,7 +3259,8 @@ function TransactionsPage({
   loans: Loan[];
   cardEmis: Loan[];
   subscriptions: AutopaySubscription[];
-  mutualFunds: Investment[];
+  /** Every holding; a payment into one is offered the holdings of its own kind. */
+  holdings: Investment[];
   vacations: Vacation[];
   lentLoans: LentLoan[];
   categoryTypes: CategoryType[];
@@ -3588,8 +3662,7 @@ function TransactionsPage({
         lentLoanId,
         subscriptionId:
           editDraft.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? editDraft.subscriptionId : "",
-        investmentId:
-          editDraft.subcategoryId === MUTUAL_FUNDS_SUBCATEGORY_ID ? editDraft.investmentId : "",
+        investmentId: behavior === "investment" ? editDraft.investmentId : "",
         vacationId: behavior === "expense" ? editDraft.vacationId : ""
       });
       setEditDraft(null);
@@ -3651,7 +3724,7 @@ function TransactionsPage({
             loans={loans}
             cardEmis={cardEmis}
             subscriptions={subscriptions}
-            mutualFunds={mutualFunds}
+            holdings={holdings}
             vacations={vacations}
             lentLoans={lentLoans}
             categoryTypes={categoryTypes}
@@ -4030,7 +4103,7 @@ function TransactionsPage({
                     accounts={accounts}
                     loans={loans}
                     subscriptions={subscriptions}
-                    mutualFunds={mutualFunds}
+                    holdings={holdings}
                     categoryTypes={categoryTypes}
                     cardAccounts={cardAccounts}
                     saving={savingEdit}
@@ -4439,7 +4512,7 @@ function TransactionEditRow({
   accounts,
   loans,
   subscriptions,
-  mutualFunds,
+  holdings,
   vacations,
   categoryTypes,
   cardAccounts,
@@ -4456,7 +4529,8 @@ function TransactionEditRow({
   accounts: Account[];
   loans: Loan[];
   subscriptions: AutopaySubscription[];
-  mutualFunds: Investment[];
+  /** Every holding; a payment into one is offered the holdings of its own kind. */
+  holdings: Investment[];
   vacations: Vacation[];
   categoryTypes: CategoryType[];
   cardAccounts: Account[];
@@ -4477,7 +4551,13 @@ function TransactionEditRow({
   const availableSubcategories = selectedType?.subcategories ?? [];
   const availableLoans = loans.filter((loan) => loan.subcategoryId === draft.subcategoryId);
   const isAutopaySelected = draft.subcategoryId === AUTOPAY_SUBCATEGORY_ID;
-  const isMutualFundsSelected = draft.subcategoryId === MUTUAL_FUNDS_SUBCATEGORY_ID;
+  /* The holding a payment went into, from that kind's holdings. Optional here, so an old payment
+     that was never linked can still have its date or amount corrected. */
+  const draftSubcategory = availableSubcategories.find((subcategory) => subcategory.id === draft.subcategoryId);
+  const kindHoldings =
+    behavior === "investment" && draftSubcategory
+      ? holdings.filter((holding) => holdingIsOfKind(holding, draftSubcategory))
+      : [];
   const isExpenseSelected = behavior === "expense";
   const isSelfTransferSelected = draft.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
   const isLending = Boolean(lendingMovement(draft.subcategoryId));
@@ -4656,17 +4736,17 @@ function TransactionEditRow({
             </select>
           </label>
         )}
-        {isMutualFundsSelected && (
+        {behavior === "investment" && draftSubcategory && (
           <label>
-            Mutual fund
+            Holding
             <select
-              value={draft.investmentId}
+              value={kindHoldings.some((holding) => holding.id === draft.investmentId) ? draft.investmentId : ""}
               onChange={(event) => onChange({ ...draft, investmentId: event.target.value })}
             >
               <option value="">Not linked yet</option>
-              {mutualFunds.map((fund) => (
-                <option key={fund.id} value={fund.id}>
-                  {fund.name}
+              {kindHoldings.map((holding) => (
+                <option key={holding.id} value={holding.id}>
+                  {holding.name}
                 </option>
               ))}
             </select>
@@ -7872,6 +7952,7 @@ function LoanCard({
 
 function InvestmentsPage({
   investments,
+  categoryTypes,
   accounts,
   grouping,
   refresh,
@@ -7879,6 +7960,8 @@ function InvestmentsPage({
   requestConfirm
 }: {
   investments: Investment[];
+  /** Where the kinds of investment come from: the SubTypes under the Investment Type. */
+  categoryTypes: CategoryType[];
   accounts: Account[];
   grouping: HoldingGrouping;
   refresh: () => Promise<void>;
@@ -7886,6 +7969,13 @@ function InvestmentsPage({
   requestConfirm: (request: ConfirmRequest) => void;
 }) {
   const bankAccounts = accounts.filter((account) => account.type === "bank");
+  /* The Investment Type a new kind is added under, and the kinds the owner has named themselves:
+     every SubType under it that is not one of the built-in kinds. */
+  const investmentTypes = categoryTypes.filter((type) => type.behavior === "investment");
+  const kindParent = investmentTypes.find((type) => type.id === "type_investment") ?? investmentTypes[0] ?? null;
+  const ownKinds = investmentTypes
+    .flatMap((type) => type.subcategories)
+    .filter((subcategory) => !builtInInvestmentType(subcategory));
   const [editing, setEditing] = useState<Investment | null>(null);
   const [adding, setAdding] = useState(false);
   const [chartTypeId, setChartTypeId] = useState<string>("all");
@@ -7893,13 +7983,13 @@ function InvestmentsPage({
   const totalCurrent = investments.reduce((sum, item) => sum + item.currentValuePaise, 0);
   const totalGain = totalCurrent - totalInvested;
   const returnPercent = totalInvested > 0 ? Math.round((totalGain / totalInvested) * 100) : 0;
-  const groups = INVESTMENT_TYPES.map((type) => ({
-    type,
-    items: investments.filter((item) => item.type === type.id)
-  })).filter((group) => group.items.length > 0);
+  const kinds = investmentKinds(investments);
+  const groups = kinds
+    .map((type) => ({ type, items: investments.filter((item) => investmentKindId(item) === type.id) }))
+    .filter((group) => group.items.length > 0);
 
-  // Grouped by type by default; picking one type opens up its own holdings.
-  const chartType = INVESTMENT_TYPES.find((type) => type.id === chartTypeId) ?? null;
+  // Grouped by kind by default; picking one kind opens up its own holdings.
+  const chartType = kinds.find((type) => type.id === chartTypeId) ?? null;
   const chartSegments = chartType ? holdingSegments(investments, chartType.id) : investmentTypeSegments(investments);
   const chartTotalPaise = chartSegments.reduce((sum, segment) => sum + segment.amountPaise, 0);
 
@@ -7983,7 +8073,7 @@ function InvestmentsPage({
               <span className="visually-hidden">Show</span>
               <select value={chartTypeId} onChange={(event) => setChartTypeId(event.target.value)}>
                 <option value="all">All types</option>
-                {INVESTMENT_TYPES.filter((type) => investments.some((item) => item.type === type.id)).map((type) => (
+                {kinds.map((type) => (
                   <option key={type.id} value={type.id}>
                     {type.label}
                   </option>
@@ -8012,6 +8102,9 @@ function InvestmentsPage({
         <InvestmentForm
           investment={null}
           bankAccounts={bankAccounts}
+          ownKinds={ownKinds}
+          kindParent={kindParent}
+          refresh={refresh}
           onCancel={() => setAdding(false)}
           onSaved={async (message) => {
             setAdding(false);
@@ -8028,6 +8121,9 @@ function InvestmentsPage({
             key={editing.id}
             investment={editing}
             bankAccounts={bankAccounts}
+            ownKinds={ownKinds}
+            kindParent={kindParent}
+            refresh={refresh}
             onCancel={() => setEditing(null)}
             onSaved={async (message) => {
               setEditing(null);
@@ -8237,18 +8333,46 @@ function InvestmentGroup({
   );
 }
 
+/*
+ * The kind a holding is, as the Type list in the investment form holds it: a built-in type's id,
+ * "kind:" and the SubType of a kind the owner named, or "+ Add new…" to name one now. "Other" is
+ * not offered for a new holding -- a kind with a name says more -- and stays only for an older
+ * holding already filed under it.
+ */
+const NEW_KIND = "__new_kind__";
+const OWN_KIND = "kind:";
+
 function InvestmentForm({
   investment,
   bankAccounts,
+  ownKinds,
+  kindParent,
+  refresh,
   onSaved,
   onCancel
 }: {
   investment: Investment | null;
   bankAccounts: Account[];
+  /** The kinds the owner has named: SubTypes under Investment that are not a built-in kind. */
+  ownKinds: Subcategory[];
+  /** The Type a new kind is added under. */
+  kindParent: CategoryType | null;
+  /** Brings a kind made by a save that then failed into the list. */
+  refresh: () => Promise<void>;
   onSaved: (message: string) => Promise<void>;
   onCancel?: () => void;
 }) {
-  const [type, setType] = useState<InvestmentType>(investment?.type ?? "stocks");
+  const [kind, setKind] = useState(
+    investment
+      ? investment.subcategoryId
+        ? `${OWN_KIND}${investment.subcategoryId}`
+        : investment.type
+      : "stocks"
+  );
+  const [newKind, setNewKind] = useState("");
+  /* Everything below asks about the type: a kind of the owner's own is stored as "other". */
+  const type: InvestmentType =
+    kind === NEW_KIND || kind.startsWith(OWN_KIND) ? "other" : (kind as InvestmentType);
   const [name, setName] = useState(investment?.name ?? "");
   const [invested, setInvested] = useState(investment ? amountInputFromPaise(investment.investedPaise) : "");
   const [currentValue, setCurrentValue] = useState(
@@ -8290,9 +8414,39 @@ function InvestmentForm({
       setError("Enter a name for this investment.");
       return;
     }
+    if (kind === NEW_KIND && newKind.trim().length < 2) {
+      setError("Give the new kind a name of at least 2 letters.");
+      return;
+    }
     setSaving(true);
     setError("");
+    let madeKind = false;
     try {
+      /* A new kind is a SubType under Investment, so payments into it can be filed under it too.
+         A name already there, in any case, is that kind rather than a second one. */
+      let subcategoryId = kind.startsWith(OWN_KIND) ? kind.slice(OWN_KIND.length) : undefined;
+      if (kind === NEW_KIND) {
+        const typed = newKind.trim();
+        const existing = (kindParent?.subcategories ?? []).find(
+          (subcategory) => subcategory.name.toLocaleLowerCase() === typed.toLocaleLowerCase()
+        );
+        if (existing) {
+          subcategoryId = existing.id;
+        } else {
+          if (!kindParent) throw new Error("There is no Investment Type to add the kind under.");
+          const created = await Api.createSubcategory({
+            typeId: kindParent.id,
+            name: typed,
+            icon: (ICON_OPTIONS as readonly string[]).includes(kindParent.icon) ? kindParent.icon : ICON_OPTIONS[0],
+            color: (COLOR_OPTIONS as readonly string[]).includes(kindParent.color) ? kindParent.color : COLOR_OPTIONS[0]
+          });
+          subcategoryId = created.id;
+          madeKind = true;
+        }
+        /* Held from here on, so a retry after a failed save does not make it again. */
+        setKind(`${OWN_KIND}${subcategoryId}`);
+        setNewKind("");
+      }
       const shares =
         type === "stocks" && sharesInput.trim() !== "" ? Number(sharesInput) : undefined;
       if (pays && !payoutAccountId) {
@@ -8332,7 +8486,9 @@ function InvestmentForm({
         payoutEndDate: pays ? payoutEndDate : off,
         sipAmountPaise: isSip ? parseAmountToPaise(sipAmount) : off,
         sipDay: isSip ? Number(sipDay) : off,
-        sipAccountId: isSip ? sipAccountId : off
+        sipAccountId: isSip ? sipAccountId : off,
+        // Never null: a built-in type on its own is what tells the server the kind is gone.
+        subcategoryId
       };
       if (investment) {
         // A note saved before this field was removed is left as it is.
@@ -8349,6 +8505,8 @@ function InvestmentForm({
         await onSaved("Investment added.");
       }
     } catch (err) {
+      /* The kind was made even though the holding was not: bring it into the list. */
+      if (madeKind) await refresh().catch(() => undefined);
       setError(err instanceof Error ? err.message : "Could not save investment.");
     } finally {
       setSaving(false);
@@ -8359,14 +8517,35 @@ function InvestmentForm({
     <form className="stack-form loan-form" onSubmit={submit}>
       <label>
         Type
-        <select value={type} onChange={(event) => setType(event.target.value as InvestmentType)}>
-          {INVESTMENT_TYPES.map((option) => (
+        <select value={kind} onChange={(event) => setKind(event.target.value)}>
+          {INVESTMENT_TYPES.filter((option) => option.id !== "other").map((option) => (
             <option key={option.id} value={option.id}>
               {option.label}
             </option>
           ))}
+          {ownKinds.map((option) => (
+            <option key={option.id} value={`${OWN_KIND}${option.id}`}>
+              {option.name}
+            </option>
+          ))}
+          {kind === "other" && <option value="other">Other</option>}
+          <option value={NEW_KIND}>+ Add new…</option>
         </select>
       </label>
+      {kind === NEW_KIND && (
+        <label>
+          New kind
+          <input
+            autoFocus
+            value={newKind}
+            onChange={(event) => setNewKind(event.target.value)}
+            placeholder="Like Silver"
+            maxLength={50}
+            required
+          />
+          <small className="field-hint">A group of its own here, and a SubType under Investment for payments into it</small>
+        </label>
+      )}
       <label>
         Name
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Reliance, HDFC Flexicap, Plot in Mysore..." required />
@@ -10638,7 +10817,7 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
   {
     question: "Are my investment values updated automatically?",
     answer:
-      "Market prices aren't fetched: stocks, mutual funds, gold, land, property and PF values are entered by you. Two things do move on their own. A fund bought as a SIP takes its monthly instalment from the bank you chose and adds it to that fund. And any SIP transaction you record yourself against a mutual fund is added too, if it's dated after you last typed the fund's figures — earlier ones are assumed to be included already, so nothing is counted twice. When you enter a new value from your statement, that becomes the new starting point. Each investment type is a dropdown showing its total invested, current value and net gain; open it to see every holding, grouped by the year or month you invested if you've chosen that in Profile."
+      "Market prices aren't fetched: stocks, mutual funds, gold, land, property and PF values are entered by you. Two things do move on their own. A fund bought as a SIP takes its monthly instalment from the bank you chose and adds it to that fund. And every investment payment you record is filed against a holding of its kind (or a new one made from the form), and added to it if it's dated after you last typed that holding's figures — earlier ones are assumed to be included already, so nothing is counted twice. When you enter a new value from your statement, that becomes the new starting point. Each investment kind, including any you add yourself like Silver, is a dropdown showing its total invested, current value and net gain; open it to see every holding, grouped by the year or month you invested if you've chosen that in Profile."
   },
   {
     question: "How do vacations work, and do trip expenses still count as normal expenses?",
@@ -12458,9 +12637,42 @@ function isSelfTransfer(transaction: Transaction) {
 const segmentPalette = ["#3a55b4", "#0f766e", "#b45309", "#9333ea", "#be123c", "#0891b2", "#4d7c0f", "#a21caf"];
 
 /** The holdings of one type, each with its own colour so the slices can be told apart. */
+/**
+ * Which group a holding sits in on the Investments page: its built-in type, or the kind the owner
+ * named for it. Two Silver holdings share a group; a Silver one and an old "Other" one do not.
+ */
+function investmentKindId(item: Investment) {
+  return item.subcategoryId ? `kind:${item.subcategoryId}` : item.type;
+}
+
+/**
+ * The kinds that hold something, in the page's order: the built-in types first, then the kinds the
+ * owner named in the order they first appear, then any older holding filed under Other.
+ *
+ * A named kind takes its name from its SubType. Its colour is the next one of the chart's own
+ * that no built-in type uses, because a kind made in the form takes the Investment Type's blue,
+ * which is already Mutual Funds' -- two slices of one colour would read as one.
+ */
+function investmentKinds(investments: Investment[]) {
+  const builtIn = INVESTMENT_TYPES.filter(
+    (type) => type.id !== "other" && investments.some((item) => !item.subcategoryId && item.type === type.id)
+  ).map((type) => ({ id: type.id as string, label: type.label as string, icon: type.icon as string, color: type.color as string }));
+  const taken = new Set<string>(INVESTMENT_TYPES.map((type) => type.color));
+  const spare = segmentPalette.filter((color) => !taken.has(color));
+  const named: Array<{ id: string; label: string; icon: string; color: string }> = [];
+  for (const item of investments) {
+    if (!item.subcategoryId || named.some((kind) => kind.id === investmentKindId(item))) continue;
+    named.push({ id: investmentKindId(item), label: item.typeLabel, icon: item.icon, color: spare[named.length % spare.length] });
+  }
+  const other = investments.some((item) => !item.subcategoryId && item.type === "other")
+    ? [{ id: "other", label: "Other", icon: "wallet", color: "#64748b" }]
+    : [];
+  return [...builtIn, ...named, ...other];
+}
+
 function holdingSegments(investments: Investment[], typeId: string): DonutSegment[] {
   return investments
-    .filter((item) => item.type === typeId && item.currentValuePaise > 0)
+    .filter((item) => investmentKindId(item) === typeId && item.currentValuePaise > 0)
     .sort((a, b) => b.currentValuePaise - a.currentValuePaise)
     .map((item, index) => ({
       id: item.id,
@@ -12470,14 +12682,14 @@ function holdingSegments(investments: Investment[], typeId: string): DonutSegmen
     }));
 }
 
-/** One segment per investment type that holds something: all stocks together, all funds together. */
+/** One segment per kind that holds something: all stocks together, all the Silver together. */
 function investmentTypeSegments(investments: Investment[]): DonutSegment[] {
-  return INVESTMENT_TYPES.map((type) => ({
+  return investmentKinds(investments).map((type) => ({
     id: type.id,
     name: type.label,
     color: type.color,
     amountPaise: investments
-      .filter((item) => item.type === type.id)
+      .filter((item) => investmentKindId(item) === type.id)
       .reduce((sum, item) => sum + item.currentValuePaise, 0)
   }))
     .filter((segment) => segment.amountPaise > 0)

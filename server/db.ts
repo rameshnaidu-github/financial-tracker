@@ -805,6 +805,9 @@ async function seedTaxonomy() {
   const typeExists = db.prepare(
     "SELECT 1 FROM category_types WHERE id = ? AND user_id = ?",
   );
+  const sameNameExists = db.prepare(
+    "SELECT 1 FROM subcategories WHERE user_id = ? AND type_id = ? AND LOWER(name) = LOWER(?)",
+  );
 
   const recorded = await getSetting(SEEDED_DEFAULTS_SETTING);
   let seeded: Set<string>;
@@ -861,6 +864,11 @@ async function seedTaxonomy() {
       }
       // A default SubType can only be added under a parent Type the user still has.
       if (!(await typeExists.get(type.id, owner))) {
+        continue;
+      }
+      // Someone who already made one by that name keeps theirs, and gets no second one beside it.
+      if (await sameNameExists.get(owner, type.id, subcategory.name)) {
+        seeded.add(subcategory.id);
         continue;
       }
       await insertSubcategory.run(

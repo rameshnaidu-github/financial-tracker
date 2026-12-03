@@ -46,6 +46,8 @@ type InvestmentPayload = {
   sipAmountPaise?: number;
   sipDay?: number;
   sipAccountId?: string;
+  /** The Investment SubType naming a kind of its own; only with type "other". Never null. */
+  subcategoryId?: string;
 };
 
 /**

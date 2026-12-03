@@ -9,7 +9,9 @@ import { cashflowPartsFromTypes } from "../src/report-cashflow.ts";
 import { balanceHeadline, cardRoomLabel, formatINR, formatINRWhole, limitShareLabel, loanIsClosed, outstandingSpendLabel, outstandingSplit, splitLoansByStanding, todayISO } from "../src/format.ts";
 import {
   INFLOW_BEHAVIORS,
+  INVESTMENT_TYPES,
   SELF_TRANSFER_SUBCATEGORY_ID,
+  builtInInvestmentType,
   cardEmiSettlementPaise,
   insuranceReminderDaysFromSettings,
   policyExpiry,
@@ -338,6 +340,264 @@ test("leaves self transfers out of money in and money out", async () => {
 
   await services.deleteTransaction(control.transaction?.id ?? "");
   await services.deleteTransaction(move.transaction?.id ?? "");
+});
+
+/* invest-links: one list of investment kinds, and every payment into one lands in a holding. */
+
+async function investmentKind(name: string) {
+  const suffix = randomUUID().slice(0, 6);
+  return await services.createSubcategory({
+    typeId: await typeId("Investment"),
+    name: `${name} ${suffix}`,
+    icon: "trending-up",
+    color: "#64748b"
+  });
+}
+
+/** Figures typed before the payments in a test, so payments after them count on top. */
+async function figuresTypedOn(investmentId: string, date: string) {
+  await dbModule.db
+    .prepare("UPDATE investments SET invested_as_of = ?, value_as_of = ? WHERE id = ? AND user_id = ?")
+    .run(date, date, investmentId, dbModule.currentUserId());
+}
+
+test("lists every investment kind as an Investment SubType", async () => {
+  const investment = (await services.listCategoryTypes()).find((type) => type.behavior === "investment");
+  assert(investment, "The Investment Type should exist.");
+  for (const kind of INVESTMENT_TYPES.filter((item) => item.id !== "other")) {
+    const subtype = investment.subcategories.find((sub) => builtInInvestmentType(sub) === kind.id);
+    assert(subtype, `${kind.label} should have an Investment SubType.`);
+    assert(subtype.name === kind.label, `${kind.label}'s SubType is named ${subtype.name}.`);
+  }
+
+  // Someone who made "fixed deposit" before it was a default keeps theirs and gets no second one,
+  // while another default that was missing still arrives (the control).
+  const second = randomUUID();
+  const later = new Date(Date.now() + 86_400_000).toISOString().replace("T", " ").slice(0, 19);
+  await dbModule.db
+    .prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)")
+    .run(second, `kinds-${second.slice(0, 8)}@example.test`, "x", later);
+  try {
+    await dbModule.seedPerson(second);
+    const rewound = ["sub_invest_fd", "sub_invest_pf"];
+    for (const id of rewound) {
+      await dbModule.db.prepare("DELETE FROM subcategories WHERE id = ? AND user_id = ?").run(id, second);
+    }
+    const ledger = (await dbModule.db
+      .prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = 'seeded_default_taxonomy_ids'")
+      .get(second)) as { value: string };
+    await dbModule.db
+      .prepare("UPDATE user_settings SET value = ? WHERE user_id = ? AND key = 'seeded_default_taxonomy_ids'")
+      .run(JSON.stringify((JSON.parse(ledger.value) as string[]).filter((id) => !rewound.includes(id))), second);
+    const mine = `mine_fd_${second.slice(0, 8)}`;
+    await dbModule.db
+      .prepare(
+        `INSERT INTO subcategories (id, user_id, type_id, name, icon, color, is_system, is_locked, sort_order)
+         VALUES (?, ?, 'type_investment', 'fixed deposit', 'landmark', '#0891b2', 0, 0, 99)`
+      )
+      .run(mine, second);
+
+    await dbModule.initDatabase();
+    await dbModule.runAsUserAsync(second, async () => {
+      const theirs = (await services.listCategoryTypes()).find((type) => type.id === "type_investment");
+      const named = theirs?.subcategories.filter((sub) => sub.name.toLocaleLowerCase() === "fixed deposit") ?? [];
+      assert(named.length === 1 && named[0].id === mine, `One Fixed Deposit, their own: ${JSON.stringify(named)}`);
+      assert(builtInInvestmentType(named[0]) === "fd", "Their own still means Fixed Deposit.");
+      assert(theirs?.subcategories.some((sub) => sub.id === "sub_invest_pf"), "A missing default still arrives.");
+    });
+  } finally {
+    await dbModule.db.prepare("DELETE FROM user_settings WHERE user_id = ?").run(second);
+    await dbModule.db.prepare("DELETE FROM subcategories WHERE user_id = ?").run(second);
+    await dbModule.db.prepare("DELETE FROM category_types WHERE user_id = ?").run(second);
+    await dbModule.db.prepare("DELETE FROM users WHERE id = ?").run(second);
+  }
+});
+
+test("keeps a new investment kind like Silver as its own kind", async () => {
+  const silver = await investmentKind("Silver");
+  const bar = await services.createInvestment({
+    type: "other",
+    subcategoryId: silver.id,
+    name: "QA silver bar",
+    investedPaise: 40_000_00,
+    currentValuePaise: 46_000_00
+  });
+  assert(bar.type === "other" && bar.subcategoryId === silver.id, `Filed under its kind: ${bar.type} ${bar.subcategoryId}`);
+  assert(bar.typeLabel === silver.name, `Labelled by its kind: ${bar.typeLabel}`);
+  assert((await services.listInvestments()).some((item) => item.id === bar.id), "Listed with the rest.");
+
+  await dbModule.db.prepare("UPDATE subcategories SET name = ? WHERE id = ? AND user_id = ?").run(`${silver.name} coins`, silver.id, dbModule.currentUserId());
+  assert((await holding(bar.id)).typeLabel === `${silver.name} coins`, "Renaming the kind renames its holdings' label.");
+
+  await assertRejects("a holding of no kind", async () =>
+    await services.createInvestment({ type: "other", name: "QA nothing", investedPaise: 1_00, currentValuePaise: 1_00 })
+  );
+  await assertRejects("an Expense SubType as a kind", async () =>
+    await services.createInvestment({
+      type: "other",
+      subcategoryId: await subcategoryId("Expense", "Groceries"),
+      name: "QA groceries",
+      investedPaise: 1_00,
+      currentValuePaise: 1_00
+    })
+  );
+  const coin = await services.createInvestment({
+    type: "other",
+    subcategoryId: await subcategoryId("Investment", "Gold"),
+    name: "QA gold coin",
+    investedPaise: 10_000_00,
+    currentValuePaise: 10_000_00
+  });
+  assert(coin.type === "gold" && coin.subcategoryId === null, "A SubType standing for a built-in kind sets that type.");
+
+  const moved = await services.updateInvestment(bar.id, { type: "gold" });
+  assert(moved.type === "gold" && moved.subcategoryId === null, "Moving to a built-in kind leaves the old kind behind.");
+  const back = await services.updateInvestment(bar.id, { type: "other", subcategoryId: silver.id });
+  assert(back.subcategoryId === silver.id, "And it can be moved back.");
+
+  await services.deleteInvestment(coin.id);
+  await services.deleteInvestment(bar.id);
+  await services.deleteSubcategory(silver.id);
+});
+
+test("links an investment only to a holding of its own kind", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const account = await services.createAccount({ name: `QA Invest From ${suffix}`, type: "bank", startingBalancePaise: 10_00_000_00 });
+  const fund = await services.createInvestment({ type: "mutual_funds", name: `QA fund ${suffix}`, investedPaise: 1_000_00, currentValuePaise: 1_000_00 });
+  const stock = await services.createInvestment({ type: "stocks", name: `QA stock ${suffix}`, investedPaise: 2_000_00, currentValuePaise: 2_000_00 });
+  const silver = await investmentKind("Silver");
+  const bar = await services.createInvestment({ type: "other", subcategoryId: silver.id, name: `QA bar ${suffix}`, investedPaise: 0, currentValuePaise: 0 });
+  for (const id of [fund.id, stock.id, bar.id]) await figuresTypedOn(id, "2026-09-30");
+
+  const invest = await typeId("Investment");
+  const pay = (subcategory: string, investmentId: string, amountPaise: number) =>
+    services.createTransaction({
+      date: "2026-10-10",
+      accountId: account.id,
+      method: "upi",
+      typeId: invest,
+      subcategoryId: subcategory,
+      amountPaise,
+      direction: "outflow",
+      kind: "investment",
+      investmentId
+    });
+  const stocksSub = await subcategoryId("Investment", "Stocks");
+
+  await assertRejects("a Stocks payment into a fund", async () => await pay(stocksSub, fund.id, 500_00));
+  await assertRejects("a Gold payment into a Silver holding", async () =>
+    await pay(await subcategoryId("Investment", "Gold"), bar.id, 500_00)
+  );
+  await assertRejects("an expense linked to a holding", async () =>
+    await services.createTransaction({
+      date: "2026-10-10",
+      accountId: account.id,
+      method: "upi",
+      typeId: await typeId("Expense"),
+      subcategoryId: await subcategoryId("Expense", "Groceries"),
+      amountPaise: 500_00,
+      direction: "outflow",
+      kind: "expense",
+      investmentId: stock.id
+    })
+  );
+
+  const bought = await pay(stocksSub, stock.id, 750_00);
+  assert((await holding(stock.id)).investedPaise === 2_750_00, "A Stocks payment adds to the stock.");
+  assert((await holding(fund.id)).investedPaise === 1_000_00, "And to nothing else.");
+  const melted = await pay(silver.id, bar.id, 3_000_00);
+  const silverBar = await holding(bar.id);
+  assert(silverBar.investedPaise === 3_000_00 && silverBar.currentValuePaise === 3_000_00, `A Silver payment adds to the Silver holding: ${silverBar.investedPaise}`);
+
+  // Refiled under Gold, the payment no longer belongs to the stock.
+  await services.updateTransaction(bought.transaction?.id ?? "", { subcategoryId: await subcategoryId("Investment", "Gold") });
+  assert((await holding(stock.id)).investedPaise === 2_000_00, "Refiled elsewhere, it leaves the holding.");
+
+  await services.deleteTransaction(bought.transaction?.id ?? "");
+  await services.deleteTransaction(melted.transaction?.id ?? "");
+  for (const id of [fund.id, stock.id, bar.id]) await services.deleteInvestment(id);
+  await services.deleteSubcategory(silver.id);
+});
+
+test("creates a holding from an investment transaction", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const account = await services.createAccount({ name: `QA New Holding ${suffix}`, type: "bank", startingBalancePaise: 10_00_000_00 });
+  const invest = await typeId("Investment");
+  const gold = await subcategoryId("Investment", "Gold");
+  const pay = (input: Partial<Parameters<typeof services.createTransaction>[0]>) =>
+    services.createTransaction({
+      date: "2026-11-02",
+      accountId: account.id,
+      method: "upi",
+      typeId: invest,
+      subcategoryId: gold,
+      amountPaise: 50_000_00,
+      direction: "outflow",
+      kind: "investment",
+      ...input
+    });
+
+  const first = await pay({ newInvestment: { name: `QA gold ETF ${suffix}` } });
+  const made = (await services.listInvestments()).find((item) => item.name === `QA gold ETF ${suffix}`);
+  assert(made, "The holding is created.");
+  assert(made.type === "gold", `Of the payment's kind: ${made.type}`);
+  assert(made.investedPaise === 50_000_00 && made.currentValuePaise === 50_000_00, `Holding the payment: ${made.investedPaise}/${made.currentValuePaise}`);
+  assert(made.purchaseDate === "2026-11-02", "Bought the day it was paid for.");
+  const linked = await services.listTransactions({ from: "2026-11-02", to: "2026-11-02" });
+  assert(linked.find((row) => row.id === first.transaction?.id)?.investmentId === made.id, "And the payment is linked to it.");
+
+  const more = await pay({ date: "2026-11-20", amountPaise: 5_000_00, investmentId: made.id });
+  assert((await holding(made.id)).investedPaise === 55_000_00, "A later payment into it adds on top.");
+
+  const silver = await investmentKind("Silver");
+  const silverFirst = await pay({ subcategoryId: silver.id, newInvestment: { name: `QA silver ${suffix}` } });
+  const silverMade = (await services.listInvestments()).find((item) => item.name === `QA silver ${suffix}`);
+  assert(silverMade?.type === "other" && silverMade.subcategoryId === silver.id, "A kind of its own makes a holding of that kind.");
+
+  await assertRejects("both a holding and a new one", async () => await pay({ investmentId: made.id, newInvestment: { name: "QA both" } }));
+  await assertRejects("a new holding with no SubType", async () => await pay({ subcategoryId: undefined, newInvestment: { name: "QA none" } }));
+  const before = (await services.listInvestments()).length;
+  await assertRejects("a new holding under an Expense SubType", async () =>
+    await pay({ typeId: await typeId("Expense"), subcategoryId: await subcategoryId("Expense", "Groceries"), kind: "expense", newInvestment: { name: "QA nope" } })
+  );
+  assert((await services.listInvestments()).length === before, "A refused save leaves no holding behind.");
+
+  for (const row of [first, more, silverFirst]) await services.deleteTransaction(row.transaction?.id ?? "");
+  await services.deleteInvestment(made.id);
+  await services.deleteInvestment(silverMade.id);
+  await services.deleteSubcategory(silver.id);
+});
+
+test("keeps a SubType that a holding uses", async () => {
+  const silver = await investmentKind("Silver");
+  const bar = await services.createInvestment({ type: "other", subcategoryId: silver.id, name: "QA kept bar", investedPaise: 1_00, currentValuePaise: 1_00 });
+  await assertRejects("deleting a kind a holding is filed under", async () => await services.deleteSubcategory(silver.id));
+  assert((await holding(bar.id)).typeLabel === silver.name, "The holding keeps its kind.");
+  await services.deleteInvestment(bar.id);
+  await services.deleteSubcategory(silver.id);
+  assert(!(await hasTaxonomyId(silver.id)), "With no holding left, the kind can go (the control).");
+});
+
+test("the schema module is exactly what schema.sql generates", async () => {
+  // schema.ts is what runs; schema.sql is what people edit. They drifted once: statements were
+  // added to schema.ts by hand, so regenerating it silently dropped five tables. The generator is
+  // run here, into a temporary copy of the repository's two files, and must change nothing.
+  const work = path.join(tmpdir(), `schema-check-${randomUUID().slice(0, 8)}`);
+  mkdirSync(path.join(work, "server"), { recursive: true });
+  mkdirSync(path.join(work, "scripts"), { recursive: true });
+  writeFileSync(path.join(work, "server/schema.sql"), readFileSync("server/schema.sql", "utf8"));
+  writeFileSync(path.join(work, "scripts/generate-schema-module.mjs"), readFileSync("scripts/generate-schema-module.mjs", "utf8"));
+  try {
+    const run = spawnSync(process.execPath, [path.join(work, "scripts/generate-schema-module.mjs")], { encoding: "utf8" });
+    assert(run.status === 0, `The generator failed: ${run.stderr}`);
+    const generated = readFileSync(path.join(work, "server/schema.ts"), "utf8");
+    assert(
+      generated === readFileSync("server/schema.ts", "utf8"),
+      "server/schema.ts is not what server/schema.sql generates. Edit schema.sql and run scripts/generate-schema-module.mjs."
+    );
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
 
 test("blocks deleting locked Credit Card Payment Type", async () => {

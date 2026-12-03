@@ -16,6 +16,8 @@ import {
   OTHER_INCOME_SUBCATEGORY_ID,
   MUTUAL_FUNDS_SUBCATEGORY_ID,
   PAYOUT_INVESTMENT_TYPES,
+  builtInInvestmentType,
+  holdingIsOfKind,
   isPayoutInvestmentType,
   payoutMonths,
   monthlyInterestPaise,
@@ -1398,11 +1400,15 @@ type InvestmentRow = {
   sip_day: number | null;
   sip_account_id: string | null;
   sip_through: string | null;
+  subcategory_id: string | null;
 };
 
 export type InvestmentSummary = {
   id: string;
   type: InvestmentType;
+  /** The Investment SubType naming a kind of its own (Silver). Empty for a built-in kind. */
+  subcategoryId: string | null;
+  /** The kind's name: the built-in type's label, or the SubType's for a kind of its own. */
   typeLabel: string;
   icon: string;
   color: string;
@@ -1455,7 +1461,7 @@ export type InvestmentSummary = {
 const INVESTMENT_COLUMNS =
   "id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, created_at, updated_at, " +
   "invested_as_of, value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, " +
-  "payout_through, payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through";
+  "payout_through, payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id";
 
 export async function listInvestments(): Promise<InvestmentSummary[]> {
   const rows = asRecords<InvestmentRow>(
@@ -1471,8 +1477,40 @@ export async function listInvestments(): Promise<InvestmentSummary[]> {
   return Promise.all(rows.map(mapInvestment));
 }
 
+/**
+ * The kind a holding is filed under, from the type and SubType the form sent.
+ *
+ * A SubType standing for a built-in kind sets that type -- "Fixed Deposit" made by hand is still a
+ * fixed deposit. Any other Investment SubType is a kind of its own, stored as "other" with the
+ * SubType beside it.
+ */
+async function holdingKind(type: InvestmentType, subcategoryId: string | undefined) {
+  if (!subcategoryId) return { type, subcategoryId: null as string | null };
+  const subcategory = await requireInvestmentSubcategory(subcategoryId);
+  const builtIn = builtInInvestmentType(subcategory);
+  return builtIn ? { type: builtIn as InvestmentType, subcategoryId: null } : { type: "other" as InvestmentType, subcategoryId: subcategory.id };
+}
+
+/** A SubType under a Type that behaves as Investment: the only ones that name a kind of holding. */
+async function requireInvestmentSubcategory(id: string) {
+  const subcategory = await getSubcategoryRow(id);
+  if (!subcategory) {
+    throw badRequest("That kind of investment does not exist.");
+  }
+  const type = await getCategoryTypeRow(subcategory.type_id);
+  if (type?.behavior !== "investment") {
+    throw badRequest("A kind of investment has to be a SubType under Investment.");
+  }
+  return subcategory;
+}
+
 export async function createInvestment(input: CreateInvestmentInput): Promise<InvestmentSummary> {
   const parsed = createInvestmentSchema.parse(input);
+  const kind = await holdingKind(parsed.type, parsed.subcategoryId);
+  if (kind.type === "other" && !kind.subcategoryId) {
+    throw badRequest("Choose what kind of investment this is, or add a new kind.");
+  }
+  parsed.type = kind.type;
   if (parsed.payoutAccountId) {
     await requirePayoutAccount(parsed.payoutAccountId);
   }
@@ -1482,8 +1520,8 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     `INSERT INTO investments
        (id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, invested_as_of,
         value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, payout_through,
-        payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     parsed.type,
@@ -1520,6 +1558,7 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     parsed.sipAmountPaise
       ? previousDay(laterOf(parsed.purchaseDate ?? currentIsoDate(), currentIsoDate()))
       : null,
+    kind.subcategoryId,
     currentUserId()
   ));
   if (isPayoutInvestmentType(parsed.type)) {
@@ -1550,8 +1589,16 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
   const investedChanged = patch.investedPaise !== undefined && patch.investedPaise !==(await  current).investedPaise;
   const valueChanged = patch.currentValuePaise !== undefined && patch.currentValuePaise !==(await  current).currentValuePaise;
   const today = currentIsoDate();
+  /* A new SubType names the kind afresh. A built-in type on its own leaves any kind behind; "other"
+     on its own keeps the kind the holding already had. */
+  const kind = patch.subcategoryId
+    ? await holdingKind(patch.type ?? existing.type, patch.subcategoryId)
+    : {
+        type: patch.type ?? existing.type,
+        subcategoryId: (patch.type ?? existing.type) === "other" ? existing.subcategory_id : null
+      };
   const merged = {
-    type: patch.type ??(await existing).type,
+    type: kind.type,
     name: patch.name ??(await existing).name,
     investedPaise: investedChanged ? (patch.investedPaise as number) :(await existing).invested_paise,
     currentValuePaise: valueChanged ? (patch.currentValuePaise as number) :(await existing).current_value_paise,
@@ -1577,7 +1624,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
      SET type = ?, name = ?, invested_paise = ?, current_value_paise = ?, shares = ?, purchase_date = ?, note = ?,
          invested_as_of = ?, value_as_of = ?, payout_frequency = ?, payout_amount_paise = ?, payout_day = ?,
          payout_account_id = ?, payout_end_date = ?, sip_amount_paise = ?, sip_day = ?,
-         sip_account_id = ?, sip_through = ?, updated_at = CURRENT_TIMESTAMP
+         sip_account_id = ?, sip_through = ?, subcategory_id = ?, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
   ).run(
     merged.type,
@@ -1603,6 +1650,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
       ?(await existing).sip_through ??
         previousDay(laterOf(merged.purchaseDate ?? currentIsoDate(), currentIsoDate()))
       : null,
+    kind.subcategoryId,
     id,
     currentUserId()
   ));
@@ -1965,7 +2013,11 @@ export async function catchUpSipInstalments(today = currentIsoDate()) {
  * was paid, so it lifts the current value by the same amount until the next value update.)
  */
 async function mapInvestment(row: InvestmentRow): Promise<InvestmentSummary> {
-  const meta = INVESTMENT_TYPES.find((type) => type.id === row.type) ?? INVESTMENT_TYPES[INVESTMENT_TYPES.length - 1];
+  const builtIn = INVESTMENT_TYPES.find((type) => type.id === row.type) ?? INVESTMENT_TYPES[INVESTMENT_TYPES.length - 1];
+  // A kind the owner named takes its name, icon and colour from its SubType, so a rename there
+  // renames the group on the Investments page too.
+  const kind = row.subcategory_id ? await getSubcategoryRow(row.subcategory_id) : undefined;
+  const meta = kind ? { label: kind.name, icon: kind.icon, color: kind.color } : builtIn;
   const addedOn = localIsoDateFromSqliteTimestamp(row.created_at);
   const investedAsOf = row.invested_as_of ?? addedOn;
   const valueAsOf = row.value_as_of ?? addedOn;
@@ -1988,6 +2040,7 @@ async function mapInvestment(row: InvestmentRow): Promise<InvestmentSummary> {
   return {
     id: row.id,
     type: row.type,
+    subcategoryId: kind ? row.subcategory_id : null,
     typeLabel: meta.label,
     icon: meta.icon,
     color: meta.color,
@@ -2642,6 +2695,12 @@ export async function deleteSubcategory(id: string) {
   if (loanUsage.count > 0) {
     throw badRequest("This SubType is used by a loan. Archive or reclassify the loan before deleting it.");
   }
+  const holdingUsage = asRecord<{ count: number }>(
+    (await db.prepare("SELECT COUNT(*) AS count FROM investments WHERE subcategory_id = ? AND user_id = ?").get(id, currentUserId()))
+  );
+  if (holdingUsage.count > 0) {
+    throw badRequest("This SubType is the kind of an investment. Move or remove that investment before deleting it.");
+  }
 
   await transaction(async () => {
     (await db.prepare(
@@ -3229,8 +3288,25 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
   if (mergedInput.subcategoryId !== AUTOPAY_SUBCATEGORY_ID) {
     mergedInput.subscriptionId = undefined;
   }
-  if (mergedInput.subcategoryId !== MUTUAL_FUNDS_SUBCATEGORY_ID) {
-    mergedInput.investmentId = undefined;
+  /* A payment moved out of Investment, or into a kind its holding is not, leaves the holding. */
+  if (mergedInput.investmentId || mergedInput.newInvestment) {
+    const subcategory = mergedInput.subcategoryId ? await getSubcategoryRow(String(mergedInput.subcategoryId)) : undefined;
+    const type = subcategory ? await getCategoryTypeRow(subcategory.type_id) : undefined;
+    const holding = mergedInput.investmentId
+      ? asRecord<{ type: string; subcategory_id: string | null } | undefined>(
+          await db
+            .prepare("SELECT type, subcategory_id FROM investments WHERE id = ? AND user_id = ?")
+            .get(mergedInput.investmentId, currentUserId())
+        )
+      : undefined;
+    const fits =
+      subcategory &&
+      type?.behavior === "investment" &&
+      (!holding || holdingIsOfKind({ type: holding.type, subcategoryId: holding.subcategory_id }, subcategory));
+    if (!fits && !patch.investmentId && !patch.newInvestment) {
+      mergedInput.investmentId = undefined;
+      mergedInput.newInvestment = undefined;
+    }
   }
   if (mergedInput.kind !== "expense") {
     mergedInput.vacationId = undefined;
@@ -6098,17 +6174,49 @@ async function getInvestmentPaymentForTransaction(transactionId: string) {
   );
 }
 
+/**
+ * Links a payment to the holding it went into, so the Investments page counts it.
+ *
+ * The holding has to be of the kind the payment is filed under: a Stocks payment cannot go into a
+ * fund. A new holding named in the same save is made here, of that kind, with nothing typed in yet:
+ * its figures as of the day before the payment are nil, so the payment itself is what it holds
+ * until its owner types figures from a statement.
+ */
 async function syncInvestmentPaymentForTransaction(transactionId: string, input: CreateTransactionInput) {
-  if (!input.investmentId) {
+  if (!input.investmentId && !input.newInvestment) {
     return;
   }
-  if (input.subcategoryId !== MUTUAL_FUNDS_SUBCATEGORY_ID) {
-    throw badRequest("Only Mutual Funds transactions can be linked to a holding.");
+  const subcategory = await requireInvestmentSubcategory(input.subcategoryId ?? "");
+  if (input.direction !== "outflow") {
+    throw badRequest("Only money going into a holding can be linked to it.");
   }
 
-  const investment = await requireInvestmentRow(input.investmentId);
-  if (investment.type !== "mutual_funds") {
-    throw badRequest("Linked holding must be a mutual fund.");
+  let investment: InvestmentRow;
+  if (input.newInvestment) {
+    const builtIn = builtInInvestmentType(subcategory);
+    const id = randomUUID();
+    const asOf = previousDay(input.date);
+    (await db.prepare(
+      `INSERT INTO investments
+         (id, type, name, invested_paise, current_value_paise, purchase_date, invested_as_of, value_as_of,
+          subcategory_id, user_id)
+       VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      builtIn ?? "other",
+      input.newInvestment.name,
+      input.date,
+      asOf,
+      asOf,
+      builtIn ? null : subcategory.id,
+      currentUserId()
+    ));
+    investment = await requireInvestmentRow(id);
+  } else {
+    investment = await requireInvestmentRow(input.investmentId as string);
+    if (!holdingIsOfKind({ type: investment.type, subcategoryId: investment.subcategory_id }, subcategory)) {
+      throw badRequest(`${investment.name} is not ${subcategory.name}. Choose a holding of that kind.`);
+    }
   }
   (await db.prepare(
     `INSERT INTO investment_payments (id, investment_id, transaction_id, user_id)
