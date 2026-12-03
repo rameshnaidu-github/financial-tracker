@@ -541,6 +541,8 @@ const PER_PERSON_SETTINGS = new Set<string>([
   // A person's taxonomy is their own (D1), so the ledger of which defaults they have already
   // been given is theirs too.
   "seeded_default_taxonomy_ids",
+  // Which account Add transaction opens on. An account is one person's, so this is too.
+  "default_account_id",
   // Preferences, which were missing from this list and so were written to app_settings, where
   // every account reads them: one person turning simple mode on turned it on for everybody.
   ...MOVED_TO_PER_PERSON,

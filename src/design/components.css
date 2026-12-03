@@ -1405,3 +1405,45 @@ button.donut-legend-item:hover .donut-legend-name {
 .metric-link {
   width: 100%;
 }
+
+/*
+ * Past merchants, offered under the merchant field as it is typed into. Drawn on the page body
+ * and placed against the field, above the dialog the field sits in.
+ */
+.merchant-suggestions {
+  position: fixed;
+  z-index: var(--z-menu);
+  max-height: 248px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--card);
+  box-shadow: var(--shadow-float);
+  list-style: none;
+}
+
+.merchant-suggestions li {
+  overflow: hidden;
+  padding: 8px 10px;
+  border-radius: var(--r-tag);
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.merchant-suggestions li.is-active {
+  background: var(--raised);
+  color: var(--text);
+}
+
+/* The letters typed: in ink, where the rest of the name is a shade lighter. */
+.merchant-suggestions mark {
+  background: none;
+  color: var(--text);
+  font-weight: 500;
+}
