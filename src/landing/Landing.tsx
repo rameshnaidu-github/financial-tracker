@@ -104,8 +104,9 @@ function posesFor(scene: NoteScene, phone: boolean): Pose[] {
   const place = (side: 1 | -1) => (phone ? { sx: 0, sy: 0.4 } : { sx: 0.4 * side, sy: 0 });
   const near = phone ? 1.55 : 1;
   const opening: Pose = phone
-    ? { rx: -0.34, ry: -0.18, rz: -1.2, fx: 0, fy: 0, dist: scene.fitDistance(0.9, 0.56, true), sx: 0, sy: 0.3, bend: 0.05 }
-    : { rx: -0.3, ry: -0.5, rz: 0.1, fx: 0, fy: 0, dist: scene.fitDistance(0.56, 0.74), sx: 0.36, sy: 0.02, bend: 0.06 };
+    ? // Whole, and above the words: none of it runs into the ground the headline sits on.
+      { rx: -0.34, ry: -0.18, rz: -1.2, fx: 0, fy: 0, dist: scene.fitDistance(0.86, 0.42, true), sx: 0, sy: 0.44, bend: 0.05 }
+    : { rx: -0.3, ry: -0.5, rz: 0.1, fx: 0, fy: 0, dist: scene.fitDistance(0.6, 0.86), sx: 0.36, sy: 0.02, bend: 0.06 };
   // On a phone the note is turned on end and the camera comes in on the clear panel until it
   // spans the screen, so the form on it has room; the landscape runs off the bottom edge.
   const panel = REGIONS.panel;
@@ -125,10 +126,19 @@ function posesFor(scene: NoteScene, phone: boolean): Pose[] {
     : { rx: 0, ry: Math.PI, rz: 0, fx: 0, fy: 0, dist: scene.fitDistance(0.86, 0.8), sx: 0, sy: -0.05, bend: 0 };
   return [
     opening,
-    { rx: -0.1, ry: 0.62, rz: 0.02, ...at(REGIONS.thread), dist: 1.9 * near, ...place(1), bend: 0.04 },
-    { rx: 0.08, ry: -0.38, rz: -0.03, ...at(REGIONS.window), dist: 1.8 * near, ...place(-1), bend: 0.03 },
+    // Accounts: in close along the thread, turned so it runs across and its windows read.
+    {
+      rx: -0.16,
+      ry: 0.14,
+      rz: -Math.PI / 2 + 0.06,
+      ...at(REGIONS.thread),
+      dist: 1.05 * near,
+      ...(phone ? { sx: 0, sy: 0.42 } : { sx: 0.4, sy: 0.12 }),
+      bend: 0.03
+    },
+    { rx: 0.08, ry: -0.34, rz: -0.03, ...at(REGIONS.window), dist: 1.5 * near, ...place(-1), bend: 0.03 },
     { rx: -0.58, ry: 0.16, rz: 0.06, ...at(REGIONS.ladder), dist: 1.65 * near, ...place(1), bend: 0.03 },
-    { rx: 0.12, ry: 0.42, rz: -0.08, ...at(REGIONS.seal), dist: 1.85 * near, ...place(-1), bend: 0.04 },
+    { rx: 0.12, ry: 0.4, rz: -0.08, ...frontFocus(REGIONS.seal.x - 30, REGIONS.seal.y), dist: 1.55 * near, ...place(-1), bend: 0.04 },
     {
       rx: -0.08,
       ry: Math.PI - 0.34,

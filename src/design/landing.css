@@ -36,13 +36,15 @@
   opacity: 1;
 }
 
+/* The reading thread: set in from the edge, between the bar and the foot, so it reads as the
+   note's thread and not as a line the browser left behind. */
 .landing-thread {
   position: fixed;
-  top: 0;
-  bottom: 0;
-  left: 0;
+  top: 112px;
+  bottom: 112px;
+  left: calc(var(--edge) / 2 - 2px);
   z-index: 4;
-  width: 3px;
+  width: 4px;
 }
 
 .landing-thread::before,
@@ -341,7 +343,8 @@
     padding: 14px 20px;
   }
 
-  .landing-sheet {
+  .landing-sheet,
+  .landing-thread {
     display: none;
   }
 

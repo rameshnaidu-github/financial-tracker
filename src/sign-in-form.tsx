@@ -72,7 +72,9 @@ export const SignInForm = forwardRef<HTMLInputElement, { onSignedIn: () => void;
             {error}
           </p>
         )}
-        <button type="submit" className="primary-action sign-in-submit" disabled={busy || !email || !password}>
+        {/* Never greyed out for empty fields: both are required, so pressing it with one empty
+            says which, instead of a dim button that does nothing and gives no reason. */}
+        <button type="submit" className="primary-action sign-in-submit" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </form>

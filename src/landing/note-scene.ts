@@ -11,7 +11,7 @@
  * pose correct at any window size.
  */
 import * as THREE from "three";
-import { NOTE_H, NOTE_W, REGIONS, drawBack, drawFront, type Palette } from "./note-art";
+import { NOTE_H, NOTE_W, REGIONS, drawBack, drawFront, heightPalette, type Palette } from "./note-art";
 
 /** The note's size in scene units: as wide as it is in drawing units, a thousand to the unit. */
 const W = NOTE_W / 1000;
@@ -117,7 +117,7 @@ export class NoteScene {
 
   /** Matte paper whose ink stands in relief, and which bends with the curl uniform. */
   private paper(side: THREE.Side) {
-    const material = new THREE.MeshStandardMaterial({ side, roughness: 0.86, metalness: 0, bumpScale: 0.9, transparent: true });
+    const material = new THREE.MeshStandardMaterial({ side, roughness: 0.86, metalness: 0, bumpScale: 2.2, transparent: true });
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uBend = this.bendUniform;
       shader.vertexShader = shader.vertexShader
@@ -135,9 +135,9 @@ export class NoteScene {
   /** Draws both faces in the theme's inks. Call again when the theme changes. */
   setPalette(palette: Palette) {
     const anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-    const make = (canvas: HTMLCanvasElement, mirrored: boolean) => {
+    const make = (canvas: HTMLCanvasElement, mirrored: boolean, color: boolean) => {
       const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
+      if (color) texture.colorSpace = THREE.SRGBColorSpace;
       texture.anisotropy = anisotropy;
       if (mirrored) {
         // The back is seen from behind; mirrored here it reads the right way round.
@@ -147,15 +147,19 @@ export class NoteScene {
       }
       return texture;
     };
-    const front = make(drawFront(palette, this.textureWidth), false);
-    const back = make(drawBack(palette, this.textureWidth), true);
-    for (const [material, texture] of [
-      [this.frontMaterial, front],
-      [this.backMaterial, back]
-    ] as const) {
+    // The relief is its own drawing, ink raised on flat paper, at half the size: a little
+    // softness is what a pressed line has.
+    const relief = heightPalette(palette);
+    const half = Math.round(this.textureWidth / 2);
+    const faces = [
+      [this.frontMaterial, make(drawFront(palette, this.textureWidth), false, true), make(drawFront(relief, half), false, false)],
+      [this.backMaterial, make(drawBack(palette, this.textureWidth), true, true), make(drawBack(relief, half), true, false)]
+    ] as const;
+    for (const [material, map, bump] of faces) {
       material.map?.dispose();
-      material.map = texture;
-      material.bumpMap = texture;
+      material.bumpMap?.dispose();
+      material.map = map;
+      material.bumpMap = bump;
       material.needsUpdate = true;
     }
     this.catcherMaterial.opacity = palette.dark ? 0.42 : 0.11;
@@ -163,9 +167,9 @@ export class NoteScene {
     // is even, and a smaller share rakes in from the side to lift the engraving.
     this.hemi.color.set(0xffffff);
     this.hemi.groundColor.set(palette.dark ? 0x9a9c96 : 0xe6e6e0);
-    this.hemi.intensity = palette.dark ? 1.9 : 2.05;
-    this.key.intensity = palette.dark ? 1.0 : 1.05;
-    this.rake.intensity = palette.dark ? 0.7 : 0.6;
+    this.hemi.intensity = palette.dark ? 1.6 : 1.7;
+    this.key.intensity = palette.dark ? 0.95 : 1.0;
+    this.rake.intensity = palette.dark ? 1.3 : 1.25;
     this.dirty = true;
   }
 
@@ -209,7 +213,7 @@ export class NoteScene {
     const centre = this.note.position;
     this.catcher.position.set(centre.x, centre.y, centre.z - 0.5);
     this.key.position.set(centre.x - 0.9, centre.y + 1.6, centre.z + 5);
-    this.rake.position.set(centre.x - 5, centre.y + 1.2, centre.z + 1.6);
+    this.rake.position.set(centre.x - 5, centre.y + 1.6, centre.z + 0.9);
   }
 
   /** Draws `pose` if anything has changed since the last frame; returns whether it drew. */
@@ -248,6 +252,8 @@ export class NoteScene {
   dispose() {
     this.frontMaterial.map?.dispose();
     this.backMaterial.map?.dispose();
+    this.frontMaterial.bumpMap?.dispose();
+    this.backMaterial.bumpMap?.dispose();
     this.frontMaterial.dispose();
     this.backMaterial.dispose();
     this.front.geometry.dispose();

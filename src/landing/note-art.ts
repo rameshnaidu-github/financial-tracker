@@ -12,6 +12,8 @@
  */
 
 export const NOTE_W = 2350;
+/** Where the title and the EMI ladder start: clear of the seal, and of the sheet's edge. */
+const TEXT_LEFT = 950;
 export const NOTE_H = 1000;
 
 /** Where each section lives on the note, in drawing units. The back is drawn as you read it. */
@@ -24,6 +26,9 @@ export const REGIONS = {
   /** The clear panel on the back that the sign-in form sits on. */
   panel: { left: 1010, top: 120, right: 2230, bottom: 880 }
 } as const;
+
+/** The sample month's four spends, as shares: rent, groceries, eating out, fuel. */
+const SPENDING_SHARES = [28000, 14820, 6240, 4910].map((amount, _, all) => amount / all.reduce((a, b) => a + b, 0));
 
 export type Palette = {
   dark: boolean;
@@ -45,18 +50,22 @@ export function readPalette(): Palette {
   const css = getComputedStyle(document.documentElement);
   const v = (name: string) => css.getPropertyValue(name).trim();
   const dark = document.documentElement.dataset.theme === "dark";
+  const paper = dark ? v("--raised") : v("--page");
+  // On dark paper the app's bright note hues would read as light rather than ink: they are
+  // pressed back toward the paper so they sit in it.
+  const ink = (color: string) => (dark ? `color-mix(in srgb, ${color} 74%, ${paper})` : color);
   return {
     dark,
-    paper: dark ? v("--raised") : v("--page"),
+    paper,
     clear: dark ? "#2b2d2b" : "#fdfdfa",
     ink: v("--ink"),
     stone: v("--note-500"),
-    thread: v("--thread"),
-    accounts: v("--thread"),
-    spending: v("--note-200"),
-    loans: v("--note-2000"),
-    investments: v("--note-5"),
-    trips: v("--note-50"),
+    thread: ink(v("--thread")),
+    accounts: ink(v("--thread")),
+    spending: ink(v("--note-200")),
+    loans: ink(v("--note-2000")),
+    investments: ink(v("--note-5")),
+    trips: ink(v("--note-50")),
     font: '"Anek Latin Variable", "Anek Latin", system-ui, sans-serif'
   };
 }
@@ -165,10 +174,10 @@ function seal(ctx: Ctx, p: Palette) {
 
 /** Loans: the EMI ladder, a balance stepping down month by month, cut in hatched columns. */
 function ladder(ctx: Ctx, p: Palette) {
-  const left = 905;
+  const left = TEXT_LEFT;
   const baseline = 760;
   const months = 36;
-  const width = 450;
+  const width = REGIONS.thread.x - 40 - TEXT_LEFT;
   const pitch = width / months;
   for (let m = 0; m < months; m += 1) {
     const left_owed = 1 - m / months;
@@ -190,18 +199,21 @@ function ladder(ctx: Ctx, p: Palette) {
   ctx.moveTo(left - 10, baseline + 6);
   ctx.lineTo(left + width + 10, baseline + 6);
   ctx.stroke();
-  // Microprint under the ladder: the schedule itself, too small to read without leaning in.
+  // Microprint under the ladder: the schedule itself, as many whole entries as fit its width.
   ctx.fillStyle = alpha(p.loans, 0.9);
   setFont(ctx, p, 11, 500);
-  let line = "";
-  for (let m = 1; m <= 36; m += 1) line += `EMI ${String(m).padStart(2, "0")}/36  `;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(left - 10, baseline + 12, width + 20, 40);
-  ctx.clip();
-  ctx.fillText(line, left - 10, baseline + 26);
-  ctx.fillText(line.split("  ").reverse().join("  "), left - 10, baseline + 42);
-  ctx.restore();
+  const fit = (entries: string[]) => {
+    let line = "";
+    for (const entry of entries) {
+      const next = line ? `${line}   ${entry}` : entry;
+      if (ctx.measureText(next).width > width) break;
+      line = next;
+    }
+    return line;
+  };
+  const schedule = Array.from({ length: 36 }, (_, m) => `EMI ${String(m + 1).padStart(2, "0")}/36`);
+  ctx.fillText(fit(schedule), left, baseline + 26);
+  ctx.fillText(fit(schedule.slice().reverse()), left, baseline + 42);
 }
 
 /** Accounts: the windowed thread, with the kinds of account printed in its windows. */
@@ -244,32 +256,48 @@ function watermark(ctx: Ctx, p: Palette) {
   ctx.fill();
   ctx.restore();
 
-  // One petal per kind of spend, as long as its share of the month.
-  const shares = [0.46, 0.24, 0.1, 0.08, 0.06, 0.04, 0.02];
-  let start = -Math.PI / 2;
+  /*
+   * Four lobes, one for each of the month's spends beside it (rent, groceries, eating out,
+   * fuel), each as wide around as its share. Engraved as a fan crossed by rings, with a clear
+   * gap between lobes so they read as four.
+   */
+  const shares = SPENDING_SHARES;
+  const gap = 0.16;
+  const inner = 46;
+  const outer = 215;
+  const room = Math.PI * 2 - gap * shares.length;
+  let start = -Math.PI / 2 + gap / 2;
   shares.forEach((share, index) => {
-    const sweep = share * Math.PI * 2;
-    const length = 120 + 140 * Math.sqrt(share / shares[0]);
-    const middle = start + sweep / 2;
-    ctx.strokeStyle = alpha(p.spending, index === 0 ? 0.62 : 0.5);
+    const sweep = share * room;
+    const end = start + sweep;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, outer, start, end);
+    ctx.arc(cx, cy, inner, end, start, true);
+    ctx.closePath();
+    ctx.clip();
+    ctx.strokeStyle = alpha(p.spending, 0.8 - index * 0.08);
     ctx.lineWidth = 1.1;
-    // Each petal is a fan of fine lines, the way a watermark's shading is.
-    const lines = Math.max(6, Math.round(sweep * 26));
-    for (let l = 0; l <= lines; l += 1) {
-      const a = start + (sweep * l) / lines;
-      const bow = Math.sin((l / lines) * Math.PI);
-      const r = 26 + (length - 26) * (0.35 + 0.65 * bow);
+    for (let a = start; a <= end; a += 0.022) {
       ctx.beginPath();
-      ctx.moveTo(cx + 26 * Math.cos(middle), cy + 26 * Math.sin(middle));
-      ctx.quadraticCurveTo(
-        cx + r * 0.62 * Math.cos(middle),
-        cy + r * 0.62 * Math.sin(middle),
-        cx + r * Math.cos(a),
-        cy + r * Math.sin(a)
-      );
+      ctx.moveTo(cx + inner * Math.cos(a), cy + inner * Math.sin(a));
+      ctx.lineTo(cx + outer * Math.cos(a), cy + outer * Math.sin(a));
       ctx.stroke();
     }
-    start += sweep;
+    for (let r = inner + 12; r < outer; r += 13) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, start, end);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.strokeStyle = alpha(p.ink, 0.55);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outer, start, end);
+    ctx.arc(cx, cy, inner, end, start, true);
+    ctx.closePath();
+    ctx.stroke();
+    start = end + gap;
   });
   ctx.strokeStyle = alpha(p.stone, 0.45);
   ctx.lineWidth = 1;
@@ -294,13 +322,19 @@ function serial(ctx: Ctx, p: Palette, text: string, x: number, y: number, from: 
 
 function lettering(ctx: Ctx, p: Palette) {
   ctx.fillStyle = p.ink;
-  // Kept clear of the thread: nothing on the note is printed through it.
-  setFont(ctx, p, 50, 500, "expanded");
+  // Kept clear of the thread: the title is set as large as fits between the margin and it.
+  const room = REGIONS.thread.x - 30 - TEXT_LEFT;
+  let size = 56;
+  setFont(ctx, p, size, 500, "expanded");
+  while (ctx.measureText("Financial Tracker").width > room && size > 20) {
+    size -= 1;
+    setFont(ctx, p, size, 500, "expanded");
+  }
   ctx.textBaseline = "alphabetic";
-  ctx.fillText("Financial Tracker", 902, 212);
+  ctx.fillText("Financial Tracker", TEXT_LEFT, 212);
   ctx.fillStyle = alpha(p.ink, 0.62);
   setFont(ctx, p, 19, 500, "expanded");
-  ctx.fillText("ONE HOUSEHOLD  ·  EVERY RUPEE", 905, 254);
+  ctx.fillText("ONE HOUSEHOLD  ·  EVERY RUPEE", TEXT_LEFT + 3, 252);
   // The rupee at the seal's heart, hatched inside its outline: an engraver has lines, not fills.
   const tile = document.createElement("canvas");
   tile.width = 6;
@@ -474,6 +508,26 @@ function edge(ctx: Ctx, p: Palette) {
   ctx.strokeRect(2, 2, NOTE_W - 4, NOTE_H - 4);
 }
 
+/**
+ * The same palette for drawing a height map: black paper, every ink white. Drawn with it, a face
+ * comes out as the relief an intaglio press leaves, the ink standing proud of the paper.
+ */
+export function heightPalette(p: Palette): Palette {
+  return {
+    ...p,
+    paper: "#000000",
+    clear: "#000000",
+    ink: "#ffffff",
+    stone: "#ffffff",
+    thread: "#bfbfbf",
+    accounts: "#bfbfbf",
+    spending: "#ffffff",
+    loans: "#ffffff",
+    investments: "#ffffff",
+    trips: "#ffffff"
+  };
+}
+
 export function drawFront(p: Palette, width: number) {
   const { canvas, ctx } = canvasFor(width);
   ctx.fillStyle = p.paper;
@@ -486,7 +540,7 @@ export function drawFront(p: Palette, width: number) {
   lettering(ctx, p);
   ladder(ctx, p);
   thread(ctx, p);
-  serial(ctx, p, "4FT 260412", 118, 150, 22);
+  serial(ctx, p, "4FT 260412", 120, 892, 20);
   serial(ctx, p, "4FT 260412", 1690, 946, 18);
   microline(ctx, p, 98);
   return canvas;
@@ -505,9 +559,5 @@ export function drawBack(p: Palette, width: number) {
   vignette(ctx, p);
   panel(ctx, p);
   microline(ctx, p, 908);
-  ctx.fillStyle = alpha(p.ink, 0.7);
-  setFont(ctx, p, 20, 500, "expanded");
-  ctx.textAlign = "right";
-  ctx.fillText("Financial Tracker", REGIONS.panel.right, 940);
   return canvas;
 }
