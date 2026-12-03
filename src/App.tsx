@@ -58,6 +58,7 @@ import {
   useState
 } from "react";
 import { createPortal } from "react-dom";
+import { MerchantField } from "./merchant-field";
 import { Api, withoutCleared } from "./api";
 import {
   MONTH_CHOICES,
@@ -167,7 +168,9 @@ import {
   isPayoutInvestmentType,
   type HoldingGrouping,
   calculateEmiPaise,
-  cardEmiSettlementPaise
+  cardEmiSettlementPaise,
+  ICON_OPTIONS,
+  COLOR_OPTIONS
 } from "../shared/finance";
 
 // System Type that ties a refund to the purchase it came from (see shared/finance.ts).
@@ -1466,6 +1469,7 @@ export default function App() {
                       requestConfirm={requestConfirm}
                       onAccountSelect={setSelectedAccountId}
                       recordNonce={recordNonce}
+                      defaultAccountId={bootstrap?.settings?.default_account_id ?? ""}
                     />
         );
       case "reports":
@@ -1489,6 +1493,7 @@ export default function App() {
         return (
         <AccountsPage
                       accounts={accounts}
+                      defaultAccountId={bootstrap?.settings?.default_account_id ?? ""}
                       cardAlertPercent={cardAlertPercent}
                       refresh={refresh}
                       showNotice={showNotice}
@@ -2528,8 +2533,28 @@ function LentLoanPicker({
   );
 }
 
+/*
+ * "+ Add new..." at the foot of every SubType list in the entry form.
+ *
+ * Choosing it opens a field beside the list; saving the transaction creates the SubType under
+ * the chosen Type and files the transaction in it, so from then on it is in the list like any
+ * other -- the way the Loans form adds a custom loan type. A name that is already there, in any
+ * case, is used rather than made twice.
+ */
+const NEW_SUBTYPE = "__new_subtype__";
+
+/** What a new SubType might be called, by what kind of Type it goes under. */
+const NEW_SUBTYPE_EXAMPLE: Partial<Record<string, string>> = {
+  expense: "Pets",
+  income: "Freelance",
+  loan: "Education",
+  investment: "Silver",
+  transfer: "Sister"
+};
+
 function TransactionEntryForm({
   selectedAccountId,
+  defaultAccountId = "",
   accounts,
   loans,
   cardEmis,
@@ -2545,6 +2570,8 @@ function TransactionEntryForm({
   onCancel
 }: {
   selectedAccountId: string;
+  /** Opened on this account when the page is not filtered to one. Blank, or gone, means the first. */
+  defaultAccountId?: string;
   accounts: Account[];
   loans: Loan[];
   cardEmis: Loan[];
@@ -2564,7 +2591,12 @@ function TransactionEntryForm({
   const visibleAccounts = selectedAccountId
     ? accounts.filter((account) => account.id === selectedAccountId)
     : accounts;
-  const firstAccount = visibleAccounts[0] ?? accounts[0];
+  /* An account filter on the page says which account this is about, so it wins. Otherwise the
+     owner's default, as long as it is still one of the accounts on offer. */
+  const firstAccount =
+    visibleAccounts.find((account) => !selectedAccountId && account.id === defaultAccountId) ??
+    visibleAccounts[0] ??
+    accounts[0];
   const defaultType = preferredType(categoryTypes, "expense") ?? categoryTypes[0];
   const [saving, setSaving] = useState(false);
   /*
@@ -2592,7 +2624,8 @@ function TransactionEntryForm({
     subscriptionId: "",
     investmentId: "",
     vacationId: "",
-    lentLoanId: ""
+    lentLoanId: "",
+    newSubType: ""
   });
 
   useEffect(() => {
@@ -2678,9 +2711,33 @@ function TransactionEntryForm({
   async function submit(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
+    let createdSubType = false;
 
     try {
       const behavior = selectedType?.behavior ?? "expense";
+      let subcategoryId = form.subcategoryId;
+      if (subcategoryId === NEW_SUBTYPE && selectedType) {
+        const name = form.newSubType.trim();
+        if (name.length < 2) throw new Error("Give the new SubType a name of at least 2 letters.");
+        const existing = availableSubcategories.find(
+          (subcategory) => subcategory.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+        );
+        if (existing) {
+          subcategoryId = existing.id;
+        } else {
+          /* It takes its Type's icon and colour, so it reads as one of that Type's own. */
+          const created = await Api.createSubcategory({
+            typeId: selectedType.id,
+            name,
+            icon: (ICON_OPTIONS as readonly string[]).includes(selectedType.icon) ? selectedType.icon : ICON_OPTIONS[0],
+            color: (COLOR_OPTIONS as readonly string[]).includes(selectedType.color) ? selectedType.color : COLOR_OPTIONS[0]
+          });
+          subcategoryId = created.id;
+          createdSubType = true;
+        }
+        /* Held from here on, so a retry after a failed save does not try to make it again. */
+        setForm((current) => ({ ...current, subcategoryId, newSubType: "" }));
+      }
       /* An instalment filed under Expense is still an instalment: it carries the EMI kind, which
          is what lets the server link it to the EMI and take it off the outstanding. */
       const kind = lending?.kind ?? (isExpenseEmiSelected ? "emi" : kindForBehavior(behavior));
@@ -2692,7 +2749,7 @@ function TransactionEntryForm({
         merchant: form.merchant || undefined,
         note: form.note || undefined,
         typeId: form.typeId || undefined,
-        subcategoryId: behavior === "card_payment" ? undefined : form.subcategoryId || undefined,
+        subcategoryId: behavior === "card_payment" ? undefined : subcategoryId || undefined,
         amountPaise: parseAmountToPaise(form.amount),
         direction: lending?.direction ?? directionForBehavior(behavior),
         kind,
@@ -2722,6 +2779,8 @@ function TransactionEntryForm({
       );
       onDone();
     } catch (err) {
+      /* The SubType was made even though the transaction was not: bring it into the list. */
+      if (createdSubType) await refresh().catch(() => undefined);
       showNotice(err instanceof Error ? err.message : "Could not save transaction.");
     } finally {
       setSaving(false);
@@ -2806,9 +2865,9 @@ function TransactionEntryForm({
       </label>
       <label className="wide">
         Merchant / note
-        <input
+        <MerchantField
           value={form.merchant}
-          onChange={(event) => setForm({ ...form, merchant: event.target.value })}
+          onChange={(merchant) => setForm((current) => ({ ...current, merchant }))}
           placeholder="DMart, PVR, unknown..."
         />
       </label>
@@ -2847,9 +2906,24 @@ function TransactionEntryForm({
                 {subcategory.name}
               </option>
             ))}
+            {selectedType && <option value={NEW_SUBTYPE}>+ Add new…</option>}
           </select>
         )}
       </label>
+      {form.subcategoryId === NEW_SUBTYPE && selectedBehavior !== "card_payment" && (
+        <label>
+          New SubType
+          <input
+            autoFocus
+            value={form.newSubType}
+            onChange={(event) => setForm({ ...form, newSubType: event.target.value })}
+            placeholder={`Like ${NEW_SUBTYPE_EXAMPLE[selectedBehavior] ?? "Other"}`}
+            maxLength={50}
+            required
+          />
+          <small className="field-hint">Saved under {selectedType?.name}, and in this list from now on</small>
+        </label>
+      )}
       {isSelfTransferSelected && (
         <label>
           Account
@@ -3104,7 +3178,8 @@ function TransactionsPage({
   showNotice,
   requestConfirm,
   onAccountSelect,
-  recordNonce
+  recordNonce,
+  defaultAccountId
 }: {
   selectedAccountId: string;
   accounts: Account[];
@@ -3122,6 +3197,8 @@ function TransactionsPage({
   onAccountSelect: (accountId: string) => void;
   /** Bumped by the Record button in the phone bar; each bump opens the form. */
   recordNonce: number;
+  /** The account the owner chose on the Accounts page for new transactions. Blank for none. */
+  defaultAccountId: string;
 }) {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   // Recording and importing both happen from here now, each in its own dialog.
@@ -3397,15 +3474,17 @@ function TransactionsPage({
   // Rows waiting to be deleted are hidden immediately, and taken out of the totals too.
   const visibleTransactions = transactions.filter((transaction) => !pendingDeleteIds.includes(transaction.id));
   const hiddenRows = transactions.filter((transaction) => pendingDeleteIds.includes(transaction.id));
+  /* Self transfers are rows but never money in or out, so hiding one takes nothing from those. */
+  const hiddenMoney = hiddenRows.filter((transaction) => transaction.subcategoryId !== SELF_TRANSFER_SUBCATEGORY_ID);
   const shownTotals = transactionTotals
     ? {
         count: transactionTotals.count - hiddenRows.length,
         outflowPaise:
           transactionTotals.outflowPaise -
-          hiddenRows.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + row.amountPaise, 0),
+          hiddenMoney.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + row.amountPaise, 0),
         inflowPaise:
           transactionTotals.inflowPaise -
-          hiddenRows.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + row.amountPaise, 0)
+          hiddenMoney.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + row.amountPaise, 0)
       }
     : null;
   const exportParams = new URLSearchParams(
@@ -3567,6 +3646,7 @@ function TransactionsPage({
         <FormDialog title="Add transaction" wide onClose={() => setAdding(false)}>
           <TransactionEntryForm
             selectedAccountId={selectedAccountId}
+            defaultAccountId={defaultAccountId}
             accounts={accounts}
             loans={loans}
             cardEmis={cardEmis}
@@ -4483,9 +4563,9 @@ function TransactionEditRow({
         </label>
         <label>
           Merchant
-          <input
+          <MerchantField
             value={draft.merchant}
-            onChange={(event) => onChange({ ...draft, merchant: event.target.value })}
+            onChange={(merchant) => onChange({ ...draft, merchant })}
             placeholder="Merchant"
           />
         </label>
@@ -6495,13 +6575,24 @@ function budgetSummaryTone(plan: BudgetPlan): "neutral" | "warning" | "good" {
  * is. A bank balance has no such scale, and drawing one would be a picture rather than a reading.
  */
 /** The card itself, drawn: what it is called, when its bill falls due, what is owed on it. */
-function PayCard({ account, face, onEdit }: { account: Account; face: number; onEdit?: () => void }) {
+function PayCard({
+  account,
+  face,
+  isDefault = false,
+  onEdit
+}: {
+  account: Account;
+  face: number;
+  isDefault?: boolean;
+  onEdit?: () => void;
+}) {
+  const due = account.paymentDueDay ? `due on the ${ordinalDay(account.paymentDueDay)}` : "";
   return (
     <div className="pay-card" data-face={CARD_FACES[face % CARD_FACES.length]}>
       <CardEngraving seed={(face % 5) + 1} />
       <div className="pay-card-top">
         <strong title={account.name}>{account.name}</strong>
-        {account.paymentDueDay ? <span>due on the {ordinalDay(account.paymentDueDay)}</span> : null}
+        {(isDefault || due) && <span>{[isDefault ? "Default" : "", due].filter(Boolean).join(" · ")}</span>}
       </div>
       <span className="pay-card-chip" aria-hidden="true" />
       <div className="pay-card-foot">
@@ -6555,10 +6646,13 @@ export function AccountCard({
   account,
   alertPercent,
   face = 0,
+  isDefault = false,
   onStartEdit
 }: {
   account: Account;
   alertPercent: number;
+  /** The account Add transaction opens on. Said quietly, beside what kind of account it is. */
+  isDefault?: boolean;
   /** Which note the card is printed like: its place among the cards listed. */
   face?: number;
   onStartEdit: () => void;
@@ -6575,7 +6669,10 @@ export function AccountCard({
           <span className="account-icon">{accountIconForType(account.type, 18)}</span>
           <div className="bank-account-name">
             <strong title={account.name}>{account.name}</strong>
-            <span>{accountTypeLabel(account.type)}</span>
+            <span>
+              {accountTypeLabel(account.type)}
+              {isDefault && <span className="account-default"> · Default</span>}
+            </span>
           </div>
           {standing && standing.tone !== "safe" && (
             <span className={`status-pill ${standing.tone}`} title={standing.detail}>
@@ -6599,7 +6696,7 @@ export function AccountCard({
 
   return (
     <article className="pay-account">
-      <PayCard account={account} face={face} onEdit={onStartEdit} />
+      <PayCard account={account} face={face} isDefault={isDefault} onEdit={onStartEdit} />
 
       <CardUsage account={account} alertPercent={alertPercent} />
 
@@ -6760,12 +6857,15 @@ export function accountTileNotes(accounts: Account[], alertPercent: number) {
 
 function AccountsPage({
   accounts,
+  defaultAccountId = "",
   cardAlertPercent,
   refresh,
   showNotice,
   requestConfirm
 }: {
   accounts: Account[];
+  /** The account Add transaction opens on. Blank for none. */
+  defaultAccountId?: string;
   cardAlertPercent: number;
   refresh: () => Promise<void>;
   showNotice: (message: string) => void;
@@ -6879,6 +6979,7 @@ function AccountsPage({
                   key={account.id}
                   face={place}
                   account={account}
+                  isDefault={account.id === defaultAccountId}
                   alertPercent={cardAlertPercent}
                   onStartEdit={() => setEditingId(account.id)}
                 />
@@ -6931,6 +7032,7 @@ function AccountsPage({
       {editingAccount && (
         <AccountEditDialog
           account={editingAccount}
+          isDefault={editingAccount.id === defaultAccountId}
           onClose={() => setEditingId("")}
           onSaved={async (message) => {
             setEditingId("");
@@ -11223,12 +11325,15 @@ export function ProfilePage({
  */
 export function AccountEditDialog({
   account,
+  isDefault = false,
   onClose,
   onSaved,
   onError,
   onDelete
 }: {
   account: Account;
+  /** Whether Add transaction opens on this account now. */
+  isDefault?: boolean;
   onClose: () => void;
   onSaved: (message: string) => Promise<void> | void;
   onError: (message: string) => void;
@@ -11242,7 +11347,8 @@ export function AccountEditDialog({
     limit: account.creditLimitPaise === null ? "" : amountInputFromPaise(account.creditLimitPaise),
     dueDay: account.paymentDueDay ? String(account.paymentDueDay) : "",
     // Blank and zero both mean no alert, which is what an account starts with.
-    minimum: account.minimumBalancePaise ? amountInputFromPaise(account.minimumBalancePaise) : ""
+    minimum: account.minimumBalancePaise ? amountInputFromPaise(account.minimumBalancePaise) : "",
+    isDefault
   }));
   /* Kept apart from the draft above on purpose. Everything else in this dialog describes the
      account; this writes a transaction, and it applies when it is pressed rather than riding
@@ -11333,11 +11439,21 @@ export function AccountEditDialog({
         ...(limitPaise !== undefined ? { creditLimitPaise: limitPaise, paymentDueDay: dueDay } : {}),
         ...(minimumPaise !== undefined ? { minimumBalancePaise: minimumPaise } : {})
       });
+      /* Only when it changed: unticking this account must not clear a default that is another's. */
+      if (draft.isDefault !== isDefault) {
+        await Api.updateSettings({ defaultAccountId: draft.isDefault ? account.id : null });
+      }
       const shift = openingPaise - account.startingBalancePaise;
+      const defaultNote =
+        draft.isDefault === isDefault
+          ? ""
+          : draft.isDefault
+            ? ` New transactions start on ${draft.name.trim()}.`
+            : " New transactions start on the first account.";
       await onSaved(
-        shift === 0
+        (shift === 0
           ? "Account updated."
-          : `Account updated. ${isCard ? "Outstanding" : "Balance"} moved by ${signedImpact(shift)}.`
+          : `Account updated. ${isCard ? "Outstanding" : "Balance"} moved by ${signedImpact(shift)}.`) + defaultNote
       );
     } catch (err) {
       onError(err instanceof Error ? err.message : "Could not update the account.");
@@ -11407,6 +11523,14 @@ export function AccountEditDialog({
             </small>
           </label>
         )}
+        <label className="vacation-check">
+          <input
+            type="checkbox"
+            checked={draft.isDefault}
+            onChange={(event) => setDraft({ ...draft, isDefault: event.target.checked })}
+          />
+          Default for new transactions
+        </label>
         <div className="budget-dialog-actions">
           <button type="button" className="secondary-action danger-action" onClick={onDelete} disabled={saving}>
             <Trash2 size={16} />

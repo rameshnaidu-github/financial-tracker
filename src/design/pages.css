@@ -1495,6 +1495,11 @@
   line-height: 18px;
 }
 
+/* The account Add transaction opens on: one shade up from the type it follows, and no more. */
+.bank-account-name .account-default {
+  color: var(--text-2);
+}
+
 .bank-account-figure {
   display: flex;
   flex-wrap: wrap;

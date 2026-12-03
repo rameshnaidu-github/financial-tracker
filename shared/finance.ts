@@ -983,6 +983,8 @@ export const updateSettingsSchema = z
     holdingGrouping: z.enum(HOLDING_GROUPING_IDS).optional(),
     /** Simple mode: the application cut down to a handful of sections, on every screen. */
     simpleMode: z.boolean().optional(),
+    /** The account Add transaction opens on. Null takes the choice away. */
+    defaultAccountId: idSchema.nullable().optional(),
   })
   // Both became optional so either can be saved without the other; without this, an empty object
   // would be accepted and quietly change nothing.
