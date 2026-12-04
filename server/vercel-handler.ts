@@ -17,7 +17,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  */
 function redact(text: string): string {
   return text
-    .replace(/\/\/[^@\s/]*:[^@\s/]*@/g, "//***:***@")
+    // Greedy to the last @ before a space: a password may itself hold "/" or "@", which the
+    // narrower pattern stopped at, leaving the rest of the password in the text.
+    .replace(/\/\/[^\s/:@]*:\S*@/g, "//***:***@")
     .replace(/\b(password|sslmode|pgpassword)=[^\s&;'"]*/gi, "$1=***");
 }
 
@@ -37,19 +39,17 @@ export default async function handler(request: IncomingMessage, response: Server
     await module.ready;
     app = module.app;
   } catch (error) {
-    // Without this the platform answers FUNCTION_INVOCATION_FAILED and the reason is only in the
-    // runtime logs, which are not available on every plan. A boot failure is an outage, so it says
-    // what broke -- the application cannot serve anything until it is fixed either way.
+    // The reason goes to the runtime log, not the reply: this answer reaches anyone who asks,
+    // signed in or not, and an error from a failed connection names the database's host. The
+    // reply says only that it is an outage; the log, which only the owner can read, says why.
     booting = undefined; // so the next request retries rather than caching the failure
     const cause = error instanceof Error ? error : new Error(String(error));
-    const body = {
-      error: "The application could not start.",
-      name: cause.name,
-      message: redact(cause.message),
-      code: redact(String((cause as NodeJS.ErrnoException).code ?? "")),
-      // The first few frames locate it; the whole stack is noise in a JSON body.
-      at: redact(String(cause.stack ?? "")).split("\n").slice(1, 5).map((line) => line.trim()),
-    };
+    console.error(
+      "The application could not start.",
+      redact(`${cause.name}: ${cause.message} [${String((cause as NodeJS.ErrnoException).code ?? "")}]`),
+      redact(String(cause.stack ?? "")).split("\n").slice(1, 6).join("\n"),
+    );
+    const body = { error: "The application could not start. Try again in a minute." };
     response.statusCode = 503;
     response.setHeader("content-type", "application/json; charset=utf-8");
     response.setHeader("cache-control", "no-store");

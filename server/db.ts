@@ -199,6 +199,9 @@ async function adminDriver(): Promise<Driver> {
   return postgresDriver(adminConnectionString);
 }
 
+/** Connections a BEGIN has been sent on and not yet ended: the only ones a savepoint can go on. */
+const inTransaction = new WeakSet<ReservedConnection>();
+
 function postgresAdapter(): Adapter {
   // While a transaction is open every statement goes through its reserved connection. Anything
   // still using the pool would run outside the transaction and commit on its own.
@@ -222,6 +225,8 @@ function postgresAdapter(): Adapter {
   };
   // One reserved connection at a time, so two transactions never interleave on it.
   let queue: Promise<unknown> = Promise.resolve();
+  // Names for savepoints; unique within a process, which is all a name has to be.
+  let savepoints = 0;
 
   return {
     dialect: "postgres",
@@ -260,14 +265,41 @@ function postgresAdapter(): Adapter {
       }
     },
     transaction: async (fn) => {
-      // Postgres has no nested transactions worth the name here, so an inner call joins the one
-      // already open rather than starting a second that would commit the outer one's work early.
-      if (connection()) return fn();
+      /*
+       * Inside a transaction already, an inner one is a savepoint: it joins the outer one rather
+       * than committing it early, and if it fails it takes back only its own work. Without that,
+       * one failed statement in Postgres poisons the whole outer transaction -- everything after
+       * it is refused, and the COMMIT at the end quietly becomes a ROLLBACK. Bulk delete hit
+       * exactly that: one row's error, then "deleted 30" for a request that deleted nothing.
+       *
+       * A parked connection that is not in a transaction (the admin one, during start-up) has
+       * nothing to save a point in, so there the body simply runs on it, as before.
+       */
+      const open = connection();
+      if (open) {
+        if (!inTransaction.has(open)) return fn();
+        const name = `sp_${(savepoints += 1)}`;
+        await open.query(`SAVEPOINT ${name}`, []);
+        try {
+          const result = await fn();
+          await open.query(`RELEASE SAVEPOINT ${name}`, []);
+          return result;
+        } catch (error) {
+          try {
+            await open.query(`ROLLBACK TO SAVEPOINT ${name}`, []);
+            await open.query(`RELEASE SAVEPOINT ${name}`, []);
+          } catch {
+            /* the error the body threw is the one worth reporting */
+          }
+          throw error;
+        }
+      }
       const mine = queue.then(async () => {
         const client = await driver.reserve();
         reserved = client;
         try {
           await client.query("BEGIN", []);
+          inTransaction.add(client);
           await declareIdentity(client);
           const result = await fn();
           await client.query("COMMIT", []);
@@ -280,6 +312,7 @@ function postgresAdapter(): Adapter {
           }
           throw error;
         } finally {
+          inTransaction.delete(client);
           reserved = undefined;
           client.release();
         }
@@ -691,6 +724,7 @@ export async function beginRequestTransaction(): Promise<void> {
     const client = await driver.reserve();
     try {
       await client.query("BEGIN", []);
+      inTransaction.add(client);
       await client.query("SELECT set_config('app.user_id', $1, true)", [store.id]);
       store.conn = client;
     } catch (error) {
@@ -715,6 +749,7 @@ export async function endRequestTransaction(commit: boolean): Promise<void> {
   const client = store?.conn;
   if (!client) return;
   store.conn = undefined;
+  inTransaction.delete(client);
   try {
     await client.query(commit ? "COMMIT" : "ROLLBACK", []);
   } catch (error) {

@@ -191,11 +191,23 @@ test("builds a first-time-user Excel template with typed sample values and guida
   );
 });
 
+const auth = await import("../server/auth.ts");
+const OWNER_PASSWORD = "qa owner password 1";
+
+/** The owner signs in with a password; changing the sign-in email asks for it. */
+async function giveOwnerAPassword() {
+  await dbModule.db
+    .prepare("UPDATE users SET password_hash = ? WHERE id = ?")
+    .run(await auth.hashPassword(OWNER_PASSWORD), dbModule.currentUserId());
+}
+
 test("stores local profile fields and validates profile input", async () => {
+  await giveOwnerAPassword();
   const profile = await services.updateProfile({
     name: "Ramesh",
     email: "ramesh@example.com",
-    age: "32"
+    age: "32",
+    currentPassword: OWNER_PASSWORD
   });
 
   assert(profile.name === "Ramesh", "Profile name should be stored.");
@@ -7190,6 +7202,177 @@ let ran = 0;
 // The suite exercises the services directly rather than over HTTP, so there is no request to
 // carry whose rows these are. It acts as the owner, and says so once here rather than in every
 // test -- currentUserId() refuses to guess, which is the point of it.
+test("a card saved without a limit pays its AutoPay and its premium: no limit is no ceiling", async () => {
+  const suffix = Date.now().toString().slice(-5);
+  // The form reads an empty limit box as 0, which is what the card is stored with.
+  const card = await services.createAccount({
+    name: `QA No Limit Card ${suffix}`, type: "credit_card", startingBalancePaise: 0, creditLimitPaise: 0
+  });
+  const dueToday = currentIsoDateForTests();
+  const subscription = await services.createAutopaySubscription({
+    name: `QA Card Netflix ${suffix}`, amountPaise: 499_00, startDate: dueToday,
+    endDate: addYearsForTests(dueToday, 1), cadence: "monthly", accountId: card.id
+  });
+  const policy = await services.createInsurancePolicy({
+    kind: "health", name: `QA Card Policy ${suffix}`, policyNumber: `CARD-${suffix}`,
+    startDate: dueToday, endDate: addYearsForTests(dueToday, 2), cadence: "yearly",
+    premiumPaise: 12_000_00, accountId: card.id
+  });
+  const listedSubscription = (await services.listAutopaySubscriptions(true)).find((item) => item.id === subscription.id);
+  assert(listedSubscription?.paymentCount === 1, `The AutoPay on a no-limit card should pay, paid ${listedSubscription?.paymentCount}.`);
+  const listedPolicy = (await services.listInsurancePolicies()).find((item) => item.id === policy.id);
+  assert(listedPolicy?.paymentCount === 1, `The premium on a no-limit card should pay, paid ${listedPolicy?.paymentCount}.`);
+  const outstanding = (await services.listAccounts(true)).find((item) => item.id === card.id)?.outstandingPaise;
+  assert(outstanding === 12_499_00, `The card should owe both charges, owes ${outstanding}.`);
+});
+
+test("a card with a limit still refuses an AutoPay the limit cannot cover", async () => {
+  const suffix = Date.now().toString().slice(-5);
+  const card = await services.createAccount({
+    name: `QA Tight Card ${suffix}`, type: "credit_card", startingBalancePaise: 0, creditLimitPaise: 100_00
+  });
+  const dueToday = currentIsoDateForTests();
+  const subscription = await services.createAutopaySubscription({
+    name: `QA Too Big ${suffix}`, amountPaise: 499_00, startDate: dueToday,
+    endDate: addYearsForTests(dueToday, 1), cadence: "monthly", accountId: card.id
+  });
+  const listed = (await services.listAutopaySubscriptions(true)).find((item) => item.id === subscription.id);
+  assert(listed?.paymentCount === 0, "A 499 charge should not go onto a card with 100 of room.");
+});
+
+test("changing the email you sign in with asks for your password, and cannot take someone else's", async () => {
+  await giveOwnerAPassword();
+  const signInEmail = async () =>
+    ((await dbModule.db.prepare("SELECT email FROM users WHERE id = ?").get(dbModule.currentUserId())) as { email: string }).email;
+  const before = await signInEmail();
+
+  // A name alone, or the same email in other letters, is not a change of credential.
+  await services.updateProfile({ name: "Ramesh N" });
+  await services.updateProfile({ email: before.toUpperCase() });
+
+  await assertRejectsWithMessage(
+    "a new email with no password",
+    () => services.updateProfile({ email: "moved@example.com" }),
+    "Enter your current password"
+  );
+  await assertRejectsWithMessage(
+    "a new email with the wrong password",
+    () => services.updateProfile({ email: "moved@example.com", currentPassword: "not the password at all" }),
+    "That is not your current password."
+  );
+  assert((await signInEmail()).toLowerCase() === before.toLowerCase(), "A refused change must leave the sign-in email alone.");
+
+  const other = `qa-other-${Date.now()}@example.com`;
+  await dbModule.db.prepare("INSERT INTO users (id, email) VALUES (?, ?)").run(randomUUID(), other);
+  try {
+    await services.updateProfile({ email: other, currentPassword: OWNER_PASSWORD });
+    throw new Error("Taking another account's email should have been refused.");
+  } catch (error) {
+    const failure = error as Error & { statusCode?: number };
+    assert(failure.message === "That email already belongs to another account.", `Unexpected refusal: ${failure.message}`);
+    assert(failure.statusCode === 409, `A taken email should answer 409, answered ${failure.statusCode}.`);
+  }
+
+  await services.updateProfile({ email: "moved@example.com", currentPassword: OWNER_PASSWORD });
+  assert(await signInEmail() === "moved@example.com", "The right password should move the sign-in email.");
+  await services.updateProfile({ email: before, currentPassword: OWNER_PASSWORD });
+});
+
+function importSheet() {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Transactions");
+  sheet.addRow(["Date", "Account", "Account Type", "Type", "Type Behavior", "SubType", "Method", "Amount", "Note"]);
+  return { workbook, sheet };
+}
+
+test("an import past 1,000 rows is refused before anything is written, and says so", async () => {
+  const { workbook, sheet } = importSheet();
+  const bankName = `QA Oversized Import Bank ${Date.now().toString().slice(-6)}`;
+  for (let index = 0; index < 1_001; index += 1) {
+    sheet.addRow(["2026-07-14", bankName, "Bank account", "Food", "Expense", "Groceries", "UPI", "10", `cap ${index}`]);
+  }
+  await assertRejectsWithMessage(
+    "an oversized import",
+    async () => services.importTransactionsWorkbook(Buffer.from(await workbook.xlsx.writeBuffer())),
+    "one import takes up to 1,000"
+  );
+  assert(!(await services.listAccounts(true)).some((account) => account.name === bankName), "A refused import created an account.");
+});
+
+test("an import walks only rows that hold something, and skips what is already recorded", async () => {
+  const { workbook, sheet } = importSheet();
+  const suffix = Date.now().toString().slice(-6);
+  sheet.addRow(["2026-07-15", "QA Sparse Bank", "Bank account", "Food", "Expense", "Groceries", "UPI", "12.50", `sparse ${suffix}`]);
+  // One stray cell far down: the sheet's row count is now 900,000, its rows with values two.
+  sheet.getCell("J900000").value = "stray";
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+  const started = Date.now();
+  const first = await services.importTransactionsWorkbook(buffer);
+  const took = Date.now() - started;
+  assert(first.insertedCount === 1, `The one real row should import, imported ${first.insertedCount}.`);
+  assert(took < 15_000, `A sheet with two filled rows took ${took}ms to import.`);
+  const again = await services.importTransactionsWorkbook(buffer);
+  assert(again.insertedCount === 0 && again.skippedDuplicateCount === 1, "The same row imported twice should be skipped as already recorded.");
+});
+
+test("a failed inner transaction takes back only its own work, not the outer one's", async () => {
+  const key = `qa_savepoint_${Date.now()}`;
+  await dbModule.transaction(async () => {
+    // A real SQL error, which is what poisons a Postgres transaction; a thrown JS error does not.
+    await assertRejects("the failing inner transaction", () =>
+      dbModule.transaction(async () => {
+        await dbModule.db.prepare("SELECT * FROM qa_no_such_table").all();
+      })
+    );
+    await dbModule.db
+      .prepare("INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)")
+      .run(dbModule.currentUserId(), key, "kept");
+  });
+  const row = await dbModule.db
+    .prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = ?")
+    .get(dbModule.currentUserId(), key);
+  assert(row?.value === "kept", "The outer transaction's write after a failed inner one should be committed.");
+  await dbModule.db.prepare("DELETE FROM user_settings WHERE user_id = ? AND key = ?").run(dbModule.currentUserId(), key);
+});
+
+test("search treats % and _ as the characters typed, not as wildcards", async () => {
+  const suffix = Date.now().toString().slice(-6);
+  const bank = await services.createAccount({ name: `QA Wildcard Bank ${suffix}`, type: "bank", startingBalancePaise: 1_000_00 });
+  const groceries = await subcategoryId("Food", "Groceries");
+  for (const merchant of [`QA 50% off ${suffix}`, `QA 500 store ${suffix}`, `QA a_b ${suffix}`, `QA axb ${suffix}`]) {
+    await services.createTransaction({
+      date: currentIsoDateForTests(), accountId: bank.id, method: "upi", merchant,
+      subcategoryId: groceries, amountPaise: 10_00, direction: "outflow", kind: "expense"
+    });
+  }
+  const found = async (search: string) =>
+    (await services.listTransactions({ accountId: bank.id, search })).map((item) => item.merchant).sort();
+  const percent = await found("50%");
+  assert(percent.length === 1 && percent[0] === `QA 50% off ${suffix}`, `"50%" should find only the 50% row, found ${percent.join(" | ")}.`);
+  const underscore = await found("a_b");
+  assert(underscore.length === 1 && underscore[0] === `QA a_b ${suffix}`, `"a_b" should find only a_b, found ${underscore.join(" | ")}.`);
+});
+
+test("an amount is digits and one point: no exponents, and no third decimal saved by rounding", async () => {
+  const { parseAmountToPaise, strictAmountToPaise } = await import("../src/format.ts");
+  assert(parseAmountToPaise("1e3") === 0, "1e3 is not an amount anyone types for a thousand rupees.");
+  assert(parseAmountToPaise("₹1,250.50") === 125050, "A plain amount should still read.");
+  await assertRejectsWithMessage("1e3", () => strictAmountToPaise("1e3", "Amount"), "isn't an amount");
+  await assertRejectsWithMessage("12.345", () => strictAmountToPaise("12.345", "Amount"), "more than two decimals");
+  assert(strictAmountToPaise("12.3", "Amount") === 1230, "One decimal is ten paise.");
+});
+
+test("a refused save names the field and the reason, not just \"Validation error\"", async () => {
+  const { refusalMessage } = await import("../src/api.ts");
+  const message = refusalMessage({
+    error: "Validation error",
+    details: [{ path: "amountPaise", message: "Too small: expected number to be >0" }, { path: "transferAccountId", message: "Required" }]
+  });
+  assert(message === "Amount: Too small: expected number to be >0 Transfer account: Required", `Unexpected message: ${message}`);
+  assert(refusalMessage({ error: "That email already belongs to another account." }) === "That email already belongs to another account.", "A plain error should pass through.");
+  assert(refusalMessage({}) === "Request failed.", "An empty body should still say something.");
+});
+
 await dbModule.asOwner(async () => {
   for (const item of tests) {
     try {

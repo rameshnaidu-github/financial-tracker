@@ -78,6 +78,34 @@ type ApiOptions = Omit<RequestInit, "body"> & {
   body?: unknown;
 };
 
+/** "amountPaise" -> "Amount", "transferAccountId" -> "Transfer account": the field as a form names it. */
+function fieldLabel(path: string) {
+  const last = path.split(".").filter((part) => !/^\d+$/.test(part)).pop() ?? "";
+  const words = last.replace(/(Paise|Id)$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+/**
+ * What the server said was wrong, in words. A refused field comes back as "Validation error" plus
+ * the details of each field, and showing only the first half told nobody which field to fix.
+ */
+export function refusalMessage(payload: { error?: string; details?: Array<{ path?: string; message?: string }> }) {
+  const details = Array.isArray(payload.details) ? payload.details.filter((item) => item?.message) : [];
+  if (payload.error === "Validation error" && details.length) {
+    return details
+      .slice(0, 2)
+      .map((item) => {
+        const label = fieldLabel(String(item.path ?? ""));
+        return label ? `${label}: ${item.message}` : String(item.message);
+      })
+      .join(" ");
+  }
+  return payload.error ?? "Request failed.";
+}
+
+/** Dispatched on window when the server says this browser is no longer signed in. */
+export const SESSION_ENDED_EVENT = "ft:session-ended";
+
 async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const headers =
     options.body === undefined
@@ -95,11 +123,17 @@ async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
 
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    const error = new Error(payload.error ?? "Request failed.");
+    const error = new Error(refusalMessage(payload));
     // The app has to tell "you are not signed in" apart from "that went wrong", so it can show
     // the sign-in screen rather than an error about a request nobody made.
     if (response.status === 401) {
       (error as Error & { notSignedIn?: boolean }).notSignedIn = true;
+      // A session that ends while the app is open -- thirty days up, or a password changed on
+      // another device -- would otherwise fail every save with "Not signed in." until a reload.
+      // The app listens for this and goes to the sign-in. A refused sign-in is not a session ending.
+      if (path !== "/api/auth/sign-in" && typeof window !== "undefined") {
+        window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+      }
     }
     throw error;
   }
@@ -125,7 +159,7 @@ export const Api = {
     }),
   bootstrap: () => api<Bootstrap>("/api/bootstrap"),
   profile: () => api<UserProfile>("/api/profile"),
-  updateProfile: (body: Partial<UserProfile>) =>
+  updateProfile: (body: Partial<UserProfile> & { currentPassword?: string }) =>
     api<UserProfile>("/api/profile", { method: "PATCH", body }),
   merchants: () => api<Array<{ name: string; count: number }>>("/api/merchants"),
   updateSettings: (body: {
