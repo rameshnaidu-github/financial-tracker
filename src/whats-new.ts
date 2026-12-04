@@ -21,6 +21,96 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-04",
+    added: [
+      "Gold is counted in grams and stocks in shares, each valued at a price you set. Add investment asks a gold holding's purity, grams and price per gram, or a stock's shares and price per share, and works out the value as you type. On Investments, Update prices changes them in one go and shows each new value before you save.",
+      "A gold or stock payment in Add transaction asks how many grams or shares it bought and adds them to the holding. A stock bought at a new price moves the holding to that price; gold keeps the price you set, because a jeweller's bill includes making charges and tax.",
+      "Every investment payment goes into a holding. Choosing Mutual Funds, Stocks, Gold or a kind of your own lists that kind's holdings, with + New holding at the end, so all the money you invest shows up on Investments.",
+      "A kind of investment of your own, such as Silver, gets its own group and chart colour on Investments. In Add investment, + Add new\u2026 takes the place of Other, and Property, PF, Fixed Deposit, Bonds and Post Office are there from the start.",
+      "Signed out, the app opens on a page that shows what it keeps track of, with a sample household's figures, and the sign-in at the end. The Sign in button in the bar takes you straight there.",
+      "Changing the email in Profile asks for your current password, because it is also the email you sign in with."
+    ],
+    fixed: [
+      "Text and field borders are easier to read in both themes. The sidebar and the phone's bottom bar are dark and the page stays light, so the figures are where the eye goes, and teal marks only the main action and where you are.",
+      "An AutoPay or a premium paid from a credit card with no limit entered is taken on its day again. It had been skipped as though the card had no room.",
+      "Deleting several transactions at once deletes each one or keeps it, on its own. One that could not be deleted used to undo the rest while the app still said they were gone.",
+      "If you are signed out while using the app, it takes you to sign in and says why, instead of failing every save with \u201cNot signed in.\u201d",
+      "A refused save names the field to fix, such as \u201cAmount: \u2026\u201d, instead of only \u201cValidation error\u201d.",
+      "Search finds \u201c50%\u201d as typed. A % or _ used to match anything.",
+      "An amount like 1e3, or one with three decimals, is refused instead of being saved as a different figure.",
+      "A spreadsheet import takes up to 1,000 rows and says so when a file has more, instead of running out of time part-way and saving nothing.",
+      "Liabilities show a minus sign only when something is owed. Nothing owed used to read \u2212\u20b90.",
+      "Overview's asset allocation shows its category names on mid-sized laptop screens, where they had shrunk to nothing.",
+      "If a screen fails to draw, it shows a message and a Reload button instead of a blank page."
+    ]
+  },
+  {
+    date: "2026-12-03",
+    added: [
+      "Any account can be your default: tick it in the account's edit dialog, and Add transaction opens on it. An account filter on Transactions still comes first.",
+      "The merchant field suggests shops from your own history as you type, the ones you use most first.",
+      "Every SubType list in Add transaction ends with + Add new\u2026, so a new SubType such as Silver can be made while you record the payment.",
+      "Opening Investments, a lemon goes once round the screen and into a dustbin, and the page is stamped nazar-free. It never gets in the way of a tap, and it is skipped when your device asks for less motion."
+    ],
+    fixed: [
+      "Self transfers no longer count in Money in and Money out on Transactions. Overview and Reports already left them out."
+    ]
+  },
+  {
+    date: "2026-12-01",
+    added: [
+      "A new look throughout, drawn from the Indian banknote: ruled ledgers instead of grids of boxes, credit cards drawn as cards, and available cash on a seal with a petal for each day of the month."
+    ],
+    fixed: [
+      "Date fields on an iPhone no longer run into the field beside them.",
+      "Every bar in a card's spending history shows its amount, not only the latest one.",
+      "Card utilisation turns amber and red at your own alert level, as each card's bar does, rather than at a fixed 80 and 90%.",
+      "A due day reads 3rd, not 3th."
+    ]
+  },
+  {
+    date: "2026-11-29",
+    added: [
+      "Money you lend has a place of its own. Money lent on Loans records who, how much and from which account, and a repayment recorded as Loan \u2192 Loan repaid comes off what they owe. Neither counts as spending or income."
+    ],
+    fixed: [
+      "A loan EMI, card bill or AutoPay already paid this cycle leaves the bell.",
+      "An AutoPay that falls on a month end no longer takes one extra debit.",
+      "Opening the app in two places at once no longer pays an instalment twice.",
+      "Between midnight and 5:30 in the morning, today's entries are no longer refused as future dates, and automatic debits are no longer a day late.",
+      "A typo in an amount, such as a letter O for a zero, is refused instead of saved as \u20b90.",
+      "Simple mode and your other display settings are your own, not shared with everyone who uses the app.",
+      "A yearly AutoPay no longer announces \u201cdebits in 3 days\u201d every month.",
+      "The loan form's balance field is labelled Opening outstanding, which is what it holds. It said Current outstanding, a different figure, so typing the card's figure in quietly changed the loan.",
+      "An overdrawn bank account says how much it is overdrawn by, and a card past its limit how far over it is, instead of a negative \u201cavailable\u201d and \u201c\u20b90 left\u201d."
+    ]
+  },
+  {
+    date: "2026-11-28",
+    added: [
+      "AutoPay can come out monthly, quarterly or yearly, and runs until an end date rather than for a count of months.",
+      "Insurance has a page of its own: each policy's kind, number, dates, cadence and premium, with the premium paid automatically from the account you choose.",
+      "A policy warns on its card and in the bell when its cover is about to end, 30 days ahead or whatever you set in Profile, and stays red once it has lapsed.",
+      "On a phone, Filters on Transactions opens from the bottom of the screen and leaves the list where it was."
+    ],
+    fixed: [
+      "Transactions fits a phone's width. It was wider than the screen, so Filters and the end of every row were off the edge.",
+      "Headline figures show whole rupees, as the rest of the page does. They counted up to an amount with paise."
+    ]
+  },
+  {
+    date: "2026-11-27",
+    added: [
+      "Each credit card shows six months of what was spent on it, by calendar month, with the average of the months that are finished.",
+      "Loans and EMIs have one Delete in place of Archive and Restore, and are grouped into Active and Closed by what is still owed. Deleting a loan keeps every payment you made towards it."
+    ],
+    fixed: [
+      "The page is quieter. The coloured background, the disc behind every figure and the all-capitals labels are gone, so the figures are what stands out.",
+      "Deleting an account says plainly what happens: it leaves your accounts and every figure, and its transactions stay.",
+      "The month arrows on Reports are big enough to tap on a phone."
+    ]
+  },
+  {
     date: "2026-11-24",
     fixed: [
       "The spending pie is on the Overview on a phone, with every category's share and amount beside it. It used to be folded away behind an \u201cOpen reports\u201d button, so the one chart that answers \u201cwhere did it go\u201d was two taps and another screen away on the device this app is built around. It is drawn smaller here than on a laptop so it costs a few hundred pixels rather than a third of the page.",
