@@ -63,7 +63,7 @@ import {
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
 import { SignInForm } from "./sign-in-form";
-import { Api, withoutCleared } from "./api";
+import { Api, SESSION_ENDED_EVENT, withoutCleared } from "./api";
 import {
   MONTH_CHOICES,
   currentMonth,
@@ -876,6 +876,24 @@ export default function App() {
   // Null until the first request answers: rendering the sign-in screen before knowing would
   // flash it at somebody who is already signed in.
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  /* Signed out by the server rather than by the person, so the sign-in can say why. */
+  const [sessionEnded, setSessionEnded] = useState(false);
+  /* Only a session that was in use can end. A first visit while signed out also meets a 401 --
+     the opening load -- and that is the ordinary landing, not a session that ran out. */
+  const inUse = useRef(false);
+  useEffect(() => {
+    inUse.current = bootstrap !== null;
+  }, [bootstrap]);
+  useEffect(() => {
+    const ended = () => {
+      if (!inUse.current) return;
+      setSessionEnded(true);
+      setSignedIn(false);
+      setBootstrap(null);
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, ended);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, ended);
+  }, []);
   const [activePage, setActivePage] = useState<Page>(() =>
     typeof window === "undefined" ? "overview" : pageFromPath(window.location.pathname)
   );
@@ -1053,10 +1071,10 @@ export default function App() {
     setConfirmRequest(request);
   }, []);
 
-  const saveProfile = useCallback(async () => {
+  const saveProfile = useCallback(async (currentPassword?: string): Promise<boolean> => {
     setProfileSaving(true);
     try {
-      const updated = await Api.updateProfile(profileDraft);
+      const updated = await Api.updateProfile(currentPassword ? { ...profileDraft, currentPassword } : profileDraft);
       setBootstrap((current) =>
         current
           ? {
@@ -1073,8 +1091,10 @@ export default function App() {
       );
       setProfileDraft(updated);
       showNotice("Profile saved.");
+      return true;
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "Could not save profile.");
+      return false;
     } finally {
       setProfileSaving(false);
     }
@@ -1348,7 +1368,9 @@ export default function App() {
       <>
         <Suspense fallback={<div className="landing-boot" />}>
           <Landing
+            sessionEnded={sessionEnded}
             onSignedIn={() => {
+              setSessionEnded(false);
               setSignedIn(true);
               setLoading(true);
               setRefreshKey((key) => key + 1);
@@ -11678,7 +11700,8 @@ export function ProfilePage({
   holdingGrouping: HoldingGrouping;
   simpleMode: boolean;
   onProfileChange: (profile: UserProfile) => void;
-  onSaveProfile: () => Promise<void> | void;
+  /** Resolves true once saved; false keeps the editor open with what was typed. */
+  onSaveProfile: (currentPassword?: string) => Promise<boolean>;
   onSaveCardAlert: (percent: number) => Promise<void> | void;
   insuranceReminderDays: number;
   onSaveInsuranceReminder: (days: number) => Promise<void> | void;
@@ -11699,6 +11722,8 @@ export function ProfilePage({
   });
   const [cardAlertDraft, setCardAlertDraft] = useState(String(cardAlertPercent));
   const [reminderDraft, setReminderDraft] = useState(String(insuranceReminderDays));
+  /* The profile's email is also the one used to sign in, so a new one asks for the password. */
+  const [emailPassword, setEmailPassword] = useState("");
 
   useEffect(() => {
     setCardAlertDraft(String(cardAlertPercent));
@@ -11719,8 +11744,12 @@ export function ProfilePage({
   const profileCanSave = !problems.name && !problems.email && !problems.age;
   const shownProblem = (field: "name" | "email" | "age") => (touched[field] ? problems[field] : null);
 
+  const changesSignInEmail =
+    profile.email.trim() !== "" && profile.email.trim().toLowerCase() !== savedProfile.email.trim().toLowerCase();
+
   function startEditing() {
     setTouched({ name: false, email: false, age: false });
+    setEmailPassword("");
     setEditing(true);
   }
 
@@ -11765,8 +11794,10 @@ export function ProfilePage({
               if (!profileCanSave) {
                 return;
               }
-              await onSaveProfile();
-              setEditing(false);
+              if (await onSaveProfile(changesSignInEmail ? emailPassword : undefined)) {
+                setEmailPassword("");
+                setEditing(false);
+              }
             }}
           >
             <label>
@@ -11815,12 +11846,25 @@ export function ProfilePage({
               />
               {shownProblem("age") ? <small className="field-problem">{shownProblem("age")}</small> : null}
             </label>
+            {changesSignInEmail ? (
+              <label>
+                Current password
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={emailPassword}
+                  onChange={(event) => setEmailPassword(event.target.value)}
+                />
+                <small className="field-hint">You sign in with this email, so changing it needs your password.</small>
+              </label>
+            ) : null}
             <div className="profile-edit-actions">
               <button
                 type="button"
                 className="secondary-action"
                 onClick={() => {
                   onProfileChange(savedProfile);
+                  setEmailPassword("");
                   setEditing(false);
                 }}
                 disabled={saving}

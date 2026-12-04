@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { AppErrorBoundary } from "./error-boundary";
 import "@fontsource-variable/anek-latin/wdth.css";
 import "./design/tokens.css";
 import "./design/base.css";
@@ -12,6 +13,8 @@ import "./design/disti.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </React.StrictMode>
 );

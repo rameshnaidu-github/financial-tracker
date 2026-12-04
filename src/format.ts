@@ -36,9 +36,14 @@ export function formatINRCompact(paise: number) {
   return `${sign}₹${(absolute / ONE_LAKH_PAISE).toFixed(2)} L`;
 }
 
+/** Digits with at most one decimal point: what an amount looks like once ₹, commas and spaces go. */
+const PLAIN_AMOUNT = /^\d*\.?\d*$/;
+
 export function parseAmountToPaise(value: string) {
   const normalized = value.replace(/[₹,\s]/g, "");
   if (!normalized) return 0;
+  // Number() also reads "1e3", "0x10" and "Infinity", none of which anyone means as rupees.
+  if (!PLAIN_AMOUNT.test(normalized)) return 0;
   const amount = Number(normalized);
   if (!Number.isFinite(amount) || amount < 0) return 0;
   return Math.round(amount * 100);
@@ -60,8 +65,13 @@ export function strictAmountToPaise(value: string, field: string) {
   const normalized = value.replace(/[₹,\s]/g, "");
   if (!normalized) return 0;
   const amount = Number(normalized);
-  if (!Number.isFinite(amount) || amount < 0) {
+  if (!PLAIN_AMOUNT.test(normalized) || !Number.isFinite(amount) || amount < 0) {
     throw new Error(`${field}: "${value.trim()}" isn't an amount. Use digits only, like 4,54,548.50.`);
+  }
+  // A third decimal is a paisa fraction no account holds; rounding it away saved a figure
+  // different from the one typed, so it is refused like any other unreadable amount.
+  if (/\.\d{3,}$/.test(normalized)) {
+    throw new Error(`${field}: "${value.trim()}" has more than two decimals. Use rupees and paise, like 4,54,548.50.`);
   }
   return Math.round(amount * 100);
 }

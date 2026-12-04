@@ -105,7 +105,20 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, "../dist");
-const app = Fastify({ logger: true });
+/*
+ * Behind Vercel every request arrives from Vercel's own proxy, so without this the address each
+ * rate limit counts by was the proxy's: one visitor guessing at sign-in spent the ten attempts of
+ * everybody on that instance. Vercel sets X-Forwarded-For itself rather than passing a visitor's
+ * along, and trusting only the immediate peer reads the entry that peer wrote -- the right-most --
+ * so a visitor cannot choose their own address by sending the header. (A hop count of 1 was
+ * measured to keep the proxy's address under this Fastify, and `true` takes the left-most entry,
+ * which a visitor can write; hence the function.) Off everywhere else: locally nothing is in front
+ * of the server, and trusting the header there would let any caller pick its address.
+ */
+const app = Fastify({
+  logger: true,
+  trustProxy: process.env.VERCEL ? (_address: string, hop: number) => hop === 0 : false
+});
 
 // Awaited: the schema and the seeding are statements over a connection now, so without this the
 // server starts answering requests against a database that does not have its tables yet.
@@ -138,7 +151,12 @@ function sessionToken(cookieHeader: string | undefined): string | undefined {
   for (const part of String(cookieHeader ?? "").split(";")) {
     const [name, ...rest] = part.trim().split("=");
     if (name === SESSION_COOKIE) {
-      return decodeURIComponent(rest.join("="));
+      // A malformed escape is not a session; without the catch it was a 500 instead of a 401.
+      try {
+        return decodeURIComponent(rest.join("="));
+      } catch {
+        return undefined;
+      }
     }
   }
   return undefined;
@@ -339,7 +357,8 @@ app.post("/api/auth/password", signInLimit, async (request, reply) => {
     | { password_hash: string | null }
     | undefined;
   if (!row?.password_hash || !(await verifyPassword(current, row.password_hash))) {
-    return reply.status(401).send({ error: "That is not your current password." });
+    // 403, not 401: the person is signed in, and the app reads a 401 as the session having ended.
+    return reply.status(403).send({ error: "That is not your current password." });
   }
 
   await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(await hashPassword(next), person.id);
@@ -357,7 +376,9 @@ app.post("/api/auth/password", signInLimit, async (request, reply) => {
 });
 
 app.post("/api/auth/sign-out", async (request, reply) => {
-  endSession(sessionToken(request.headers.cookie));
+  // Awaited: the session has to be gone before the reply says so, and a failure belongs to this
+  // request -- left floating, it surfaced as an unhandled rejection, which stops the local server.
+  await endSession(sessionToken(request.headers.cookie));
   return reply.header("set-cookie", sessionCookie(request, "", 0)).send({ ok: true });
 });
 
@@ -390,7 +411,25 @@ app.get("/api/bootstrap", async () => (
 
 app.get("/api/profile", async () => getProfile());
 
-app.patch("/api/profile", async (request) => updateProfile(request.body as never));
+/*
+ * A new sign-in email is checked against the current password, which makes this route a place to
+ * guess at it too. So a save that carries a password gets the sign-in route's budget; one that
+ * only renames or changes the age does not, and is not counted. preHandler, not the default
+ * onRequest: the body has to be parsed before it can be read.
+ */
+app.patch(
+  "/api/profile",
+  {
+    config: {
+      rateLimit: {
+        ...signInLimit.config.rateLimit,
+        hook: "preHandler",
+        allowList: (request) => !(request.body as { currentPassword?: unknown } | undefined)?.currentPassword
+      }
+    }
+  },
+  async (request) => updateProfile(request.body as never)
+);
 
 app.patch("/api/settings", async (request) => updateAppSettings(request.body as never));
 

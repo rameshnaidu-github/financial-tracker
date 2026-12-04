@@ -152,7 +152,7 @@ function posesFor(scene: NoteScene, phone: boolean): Pose[] {
   ];
 }
 
-export default function Landing({ onSignedIn }: { onSignedIn: () => void }) {
+export default function Landing({ onSignedIn, sessionEnded = false }: { onSignedIn: () => void; sessionEnded?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const email = useRef<HTMLInputElement>(null);
@@ -351,6 +351,14 @@ export default function Landing({ onSignedIn }: { onSignedIn: () => void }) {
     };
   }, []);
 
+  /* Sent here because a session ran out mid-use: straight to the form, not to the top of a tour
+     the person has already been through. Instant, not the long glide the bar's button takes. */
+  useEffect(() => {
+    if (!sessionEnded) return;
+    document.getElementById("sign-in")?.scrollIntoView();
+    email.current?.focus({ preventScroll: true });
+  }, [sessionEnded]);
+
   const toForm = (event: React.MouseEvent) => {
     event.preventDefault();
     const target = document.getElementById("sign-in");
@@ -417,7 +425,11 @@ export default function Landing({ onSignedIn }: { onSignedIn: () => void }) {
           <div className="landing-form">
             <div className="landing-form-inner">
               <h2>Sign in</h2>
-              <p>Use the email your account was made with.</p>
+              <p role={sessionEnded ? "status" : undefined}>
+                {sessionEnded
+                  ? "Your session ended, so nothing after that point was saved. Sign in to carry on."
+                  : "Use the email your account was made with."}
+              </p>
               <SignInForm ref={email} onSignedIn={onSignedIn} />
             </div>
           </div>

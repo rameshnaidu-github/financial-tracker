@@ -1155,7 +1155,9 @@ export const updateProfileSchema = z.object({
     .refine((value) => value === "" || (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 120), {
       message: "Age must be between 1 and 120, or blank."
     })
-    .optional()
+    .optional(),
+  /** Only with a new email: it is also the one this person signs in with. Never stored. */
+  currentPassword: z.string().max(1024).optional()
 });
 
 export const transactionSplitSchema = z.object({
