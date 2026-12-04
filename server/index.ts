@@ -84,6 +84,8 @@ import {
   catchUpPayoutCredits,
   catchUpSipInstalments,
   listInvestments,
+  getGoldPrices,
+  updateInvestmentPrices,
   listLoans,
   listTransactions,
   listMerchants,
@@ -382,6 +384,7 @@ app.get("/api/bootstrap", async () => (
   insurancePolicies: await listInsurancePolicies(),
   lentLoans: await listLentLoans(),
   investments: await listInvestments(),
+  goldPrices: await getGoldPrices(),
   vacations: await listVacations(true)
 }));
 
@@ -678,6 +681,8 @@ app.patch("/api/investments/:id", async (request) => {
   const params = request.params as { id: string };
   return updateInvestment(params.id, request.body as never);
 });
+
+app.put("/api/investment-prices", async (request) => updateInvestmentPrices(request.body as never));
 
 app.delete("/api/investments/:id", async (request) => {
   const params = request.params as { id: string };

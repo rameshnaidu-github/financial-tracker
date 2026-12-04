@@ -820,6 +820,22 @@
     gap: 12px;
   }
 
+  /* The metrics drop under the name here and start at the edge; the prices line up with them. */
+  .price-strip {
+    margin-top: -6px;
+    padding: 0 16px 14px;
+  }
+
+  /* A fixed column for the value, so every price field is the same width whatever it comes to. */
+  .price-row {
+    grid-template-columns: minmax(0, 1fr) 120px;
+    row-gap: 8px;
+  }
+
+  .price-row-name {
+    grid-column: 1 / -1;
+  }
+
   .investment-period {
     padding: 4px 16px 16px;
   }
