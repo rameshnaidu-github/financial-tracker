@@ -1583,6 +1583,17 @@ export default function App() {
        layout effect above, because the type scale hangs off it. Read only at phone width; a
        laptop in simple mode is unchanged. */
     <div className="app-shell">
+      {/* The first thing a keyboard reaches: past the navigation, straight to the page. */}
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("main-content")?.focus();
+        }}
+      >
+        Skip to content
+      </a>
       {introOpen && <IntroVideo onClose={closeIntro} />}
       <aside className="sidebar">
         <div className="brand">
@@ -1605,7 +1616,7 @@ export default function App() {
         />
       </aside>
 
-      <main className="main-shell">
+      <main className="main-shell" id="main-content" tabIndex={-1}>
         <header className="topbar">
           <div className="topbar-title" id={PAGE_TITLE_SLOT}>
             {activePage === "overview" ? (
@@ -2285,7 +2296,11 @@ function NetWorthPanel({ wealth }: { wealth: WealthSummary }) {
         </div>
         <div>
           <span>Liabilities</span>
-          <strong className="amount-out">−{formatINRWhole(netWorth.liabilitiesPaise)}</strong>
+          <strong className={netWorth.liabilitiesPaise > 0 ? "amount-out" : undefined}>
+            {/* A sign only on something owed: "-₹0" says there is a debt of nothing. */}
+            {netWorth.liabilitiesPaise > 0 ? "-" : ""}
+            {formatINRWhole(netWorth.liabilitiesPaise)}
+          </strong>
         </div>
       </div>
       {points.length >= 2 ? (

@@ -4,7 +4,42 @@
   min-height: 100dvh;
 }
 
+/* The ink column runs the full height of the page, not just the sticky sidebar's one screen, so
+   an overscroll or a long page never shows paper under the band. */
+@media screen and (min-width: 1121px) {
+  .app-shell {
+    background-image: linear-gradient(90deg, var(--band) 247px, rgb(238 237 232 / 0.1) 247px 248px, transparent 248px);
+  }
+}
+
 /* ---------- Sidebar ---------- */
+
+/*
+ * The ink band: the 30 of the page. The sidebar and the phone bar take the ink and, inside it,
+ * the text roles, lines and thread are re-pointed to their versions on ink, so every rule that
+ * draws the navigation reads the right colour without knowing it is on a band.
+ */
+.sidebar,
+.mobile-nav {
+  --ink: var(--on-band);
+  --text: var(--on-band);
+  --text-2: var(--on-band-2);
+  --text-3: var(--on-band-3);
+  --page: var(--band);
+  --deep: var(--band);
+  --card: var(--band-raised);
+  --raised: var(--band-raised);
+  --track: #3a3e3a;
+  --line: rgb(238 237 232 / 0.1);
+  --line-strong: rgb(238 237 232 / 0.18);
+  --thread: var(--band-thread);
+  --thread-v: repeating-linear-gradient(var(--thread) 0 6px, transparent 6px 9px);
+  --thread-h: repeating-linear-gradient(90deg, var(--thread) 0 7px, transparent 7px 10px);
+  --accent: var(--band-thread);
+  --on-accent: var(--band);
+  color-scheme: dark;
+  color: var(--text);
+}
 
 .sidebar {
   position: sticky;
@@ -13,7 +48,7 @@
   flex-direction: column;
   height: 100dvh;
   border-right: 1px solid var(--line);
-  background-color: var(--deep);
+  background-color: var(--band);
   padding: 24px 12px 12px;
   overflow-y: auto;
   scrollbar-width: none;
