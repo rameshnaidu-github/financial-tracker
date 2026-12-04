@@ -4,6 +4,11 @@
  * The world is the Indian banknote: stone-grey plate, engraved line work, one hue per
  * denomination, and the broken security thread. Surfaces stay grey so figures carry the page;
  * hue appears only in charts, on payment cards and in the thread.
+ *
+ * Laid out 60-30-10: paper is the 60 (the page and its cards), the ink band is the 30 (the
+ * sidebar and the phone bar), the thread is the 10 (the primary action, the page you are on,
+ * focus and selection). Text roles meet AAA on paper for body and secondary text and AA for
+ * muted meta; field edges meet 3:1.
  */
 :root {
   color-scheme: light;
@@ -16,17 +21,31 @@
   --raised: #efefe9;
   --ink: #191b19;
   --text: #191b19;
-  --text-2: #4e524c;
-  --text-3: #696d66;
+  --text-2: #474b45;
+  --text-3: #666a63;
   --line: rgb(25 27 25 / 0.1);
   --line-strong: rgb(25 27 25 / 0.2);
   --track: #e7e7e0;
   --bar-quiet: #6f736b;
   --bar-faint: #c3c5bd;
   --scrim: rgb(25 27 25 / 0.42);
+  /* The edge of a field: 3:1 against paper and the raised step, so a field reads as a field. */
+  --field-border: #7e817a;
+
+  /* The 30: the ink band, and the text that sits on it. */
+  --band: #1c1f1c;
+  --on-band: #eeede8;
+  --on-band-2: #b9bab3;
+  --on-band-3: #9a9c95;
+  --band-raised: #2c302c;
+  --band-thread: #4fc0cf;
+
+  /* The 10: the one action a screen asks for. */
+  --accent: var(--thread);
+  --on-accent: #ffffff;
 
   /* Meaning */
-  --thread: #0b7c8e;
+  --thread: #0a6c7b;
   --positive: #15774a;
   --warning: #8f5f00;
   --warning-fill: #c98a1b;
@@ -77,14 +96,20 @@
   --raised: #232523;
   --ink: #eeede8;
   --text: #eeede8;
-  --text-2: #a7a8a1;
-  --text-3: #878982;
+  --text-2: #b2b3ac;
+  --text-3: #8f918a;
   --line: rgb(238 237 232 / 0.085);
   --line-strong: rgb(238 237 232 / 0.16);
   --track: #2a2c2a;
   --bar-quiet: #a7a8a1;
   --bar-faint: #474a46;
   --scrim: rgb(0 0 0 / 0.62);
+  --field-border: #737670;
+
+  --band: #1f221f;
+  --band-raised: #2c302c;
+
+  --on-accent: #141514;
 
   --thread: #4fc0cf;
   --positive: #58c08d;

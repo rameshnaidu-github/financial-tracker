@@ -94,6 +94,35 @@ summary::-webkit-details-marker {
   outline-offset: 2px;
 }
 
+/* Out of sight until the keyboard reaches it, then over the corner of the band. */
+.skip-link {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: var(--z-toast);
+  border-radius: var(--r-control);
+  background-color: var(--band-thread);
+  padding: 10px 16px;
+  color: var(--band);
+  font-weight: 500;
+  transform: translateY(calc(-100% - 24px));
+  transition: transform var(--fast) var(--ease);
+}
+
+/* It opens over the ink band on a laptop and over paper on a phone: a light ring that shows on
+   the ink, inside a dark one that shows on the paper. */
+.skip-link:focus-visible {
+  outline: 2px solid var(--band-thread);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--band), 0 0 0 6px var(--band-thread);
+  transform: none;
+}
+
+/* The page takes the focus from the skip link; it has no ring of its own to show. */
+.main-shell:focus {
+  outline: none;
+}
+
 ::selection {
   background-color: color-mix(in srgb, var(--thread) 32%, transparent);
 }
