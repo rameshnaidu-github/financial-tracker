@@ -27,16 +27,17 @@
   background-color: var(--raised);
 }
 
+/* The 10: the thread, on the one action a screen asks for. */
 .primary-action {
   border-color: transparent;
-  background-color: var(--ink);
+  background-color: var(--accent);
   padding: 0 16px;
-  color: var(--page);
+  color: var(--on-accent);
   font-weight: 500;
 }
 
 .primary-action:not(:disabled):hover {
-  background-color: color-mix(in srgb, var(--ink) 86%, var(--page));
+  background-color: color-mix(in srgb, var(--accent) 86%, var(--text));
 }
 
 .primary-action:active,
@@ -92,7 +93,8 @@
 .attention-banner > button {
   color: var(--text-2);
   text-decoration: underline;
-  text-decoration-color: var(--line-strong);
+  /* The thread under a link: a trace of the 10, not a coloured word. */
+  text-decoration-color: color-mix(in srgb, var(--thread) 55%, transparent);
   text-underline-offset: 4px;
   transition: color var(--fast) var(--ease);
 }
@@ -117,7 +119,7 @@ select,
 textarea {
   width: 100%;
   min-height: 40px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--field-border);
   border-radius: var(--r-control);
   background-color: transparent;
   padding: 0 12px;
@@ -175,7 +177,7 @@ select option {
 input:hover,
 select:hover,
 textarea:hover {
-  border-color: var(--text-3) !important;
+  border-color: var(--text-2) !important;
 }
 
 input:focus-visible,

@@ -20,12 +20,18 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .report-analytics .donut-figure {
+  .report-analytics .donut-figure,
+  .two-column .donut-figure {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .report-analytics .donut-chart {
+  .report-analytics .donut-chart,
+  .two-column .donut-chart {
     max-width: 200px;
+  }
+
+  .two-column .donut-chart {
+    margin: 0 auto;
   }
 
   .cashflow-panel {
@@ -114,7 +120,7 @@
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
     border-top: 1px solid var(--line);
-    background-color: var(--deep);
+    background-color: var(--band);
     padding: 0 max(8px, env(safe-area-inset-left)) env(safe-area-inset-bottom);
   }
 
@@ -159,9 +165,9 @@
     width: 52px;
     height: 34px;
     border-radius: 10px;
-    background-color: var(--ink);
+    background-color: var(--accent);
     padding: 7px 16px;
-    color: var(--page);
+    color: var(--on-accent);
   }
 
   .mobile-more-backdrop {
@@ -1113,5 +1119,43 @@
 
   @page {
     margin: 12mm;
+  }
+}
+
+/*
+ * A finger, not a cursor: every control a thumb presses is at least 44px tall on a touch screen
+ * (WCAG 2.5.5, the AAA size). The laptop keeps its denser 36-40px controls.
+ */
+@media (pointer: coarse), (max-width: 720px) {
+  .primary-action,
+  .secondary-action,
+  .filter-chip,
+  .segmented-control button,
+  .switch-control,
+  .donut-legend-item,
+  .chart-scope select,
+  .mix-switch button,
+  .panel-action > button,
+  .type-filter-chips button,
+  .attention-banner > button,
+  .skip-link {
+    min-height: 44px;
+  }
+
+  .mix-switch button,
+  .panel-action > button,
+  .row-actions .secondary-action {
+    min-width: 44px;
+  }
+
+  .price-strip .text-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .skip-link {
+    display: inline-flex;
+    align-items: center;
   }
 }
