@@ -86,6 +86,7 @@ import {
 } from "../shared/finance.ts";
 import { asRecord, asRecords, currentUserId, db, isPerPersonSetting, setOwnerEmail, transaction } from "./db.ts";
 import { ensureBackupDir, pruneBackupFiles } from "./backup-files.ts";
+import { verifyPassword } from "./auth.ts";
 
 export type AccountRow = {
   id: string;
@@ -491,13 +492,46 @@ export async function updateProfile(input: UpdateProfileInput): Promise<UserProf
     age: parsed.age ??(await  current).age
   };
 
-  await transaction(async () => {
-    await setSetting("profile_name", next.name);
-    await setSetting("profile_email", next.email);
-    await setSetting("profile_age", next.age);
-    // The stored profile is what identifies the owner, so the two cannot drift apart.
-    await setOwnerEmail(next.email);
-  });
+  /*
+   * The profile's email is also the one this person signs in with, so changing it is changing a
+   * credential: it asks for the current password, as changing the password does. Without that, a
+   * session left open on a shared machine could move the sign-in somewhere its owner does not
+   * know, and a typo here locked its author out at their next sign-in.
+   */
+  const account = asRecord<{ email: string; password_hash: string | null } | undefined>(
+    await db.prepare("SELECT email, password_hash FROM users WHERE id = ?").get(currentUserId())
+  );
+  const changesSignIn = Boolean(next.email) && next.email.toLowerCase() !== String(account?.email ?? "").toLowerCase();
+  if (changesSignIn) {
+    if (!parsed.currentPassword) {
+      throw Object.assign(
+        new Error("This is also the email you sign in with. Enter your current password to change it."),
+        { statusCode: 403, field: "currentPassword" }
+      );
+    }
+    if (!account?.password_hash || !(await verifyPassword(parsed.currentPassword, account.password_hash))) {
+      throw Object.assign(new Error("That is not your current password."), { statusCode: 403, field: "currentPassword" });
+    }
+    const taken = await db
+      .prepare("SELECT 1 AS taken FROM users WHERE email = ? AND id <> ?")
+      .get(next.email, currentUserId());
+    if (taken) throw emailTaken();
+  }
+
+  try {
+    await transaction(async () => {
+      await setSetting("profile_name", next.name);
+      await setSetting("profile_email", next.email);
+      await setSetting("profile_age", next.age);
+      // The stored profile is what identifies the owner, so the two cannot drift apart.
+      await setOwnerEmail(next.email);
+    });
+  } catch (error) {
+    // Another person's row may be invisible here under row-level security, so the check above can
+    // miss it; the unique index cannot. Either way the answer is the same plain sentence.
+    if (error instanceof Error && /duplicate key value|unique constraint/i.test(error.message)) throw emailTaken();
+    throw error;
+  }
 
   return getProfile();
 }
@@ -952,12 +986,7 @@ export async function catchUpAutopayDebits(today = currentIsoDate()) {
        * payment the bank has already made, on the grounds that the app was not told the limit.
        */
       const from = await mapAccountWithBalance(await requireAccount(row.account_id as string));
-      const room =
-        from.type === "credit_card"
-          ? from.creditLimitPaise === null
-            ? Number.MAX_SAFE_INTEGER
-            : (from.availableLimitPaise ?? Math.max(from.creditLimitPaise - from.outstandingPaise, 0))
-          : from.balancePaise;
+      const room = roomToPay(from);
       if (room < row.amount_paise) {
         skipped.push({ id: row.id, dueDate: date, reason: "short" });
         break;
@@ -1330,12 +1359,7 @@ export async function catchUpInsuranceDebits(today = currentIsoDate()) {
         continue;
       }
       const account = await mapAccountWithBalance(await requireAccount(row.account_id as string));
-      const room =
-        account.type === "credit_card"
-          ? account.creditLimitPaise === null
-            ? Number.MAX_SAFE_INTEGER
-            : (account.availableLimitPaise ?? Math.max(account.creditLimitPaise - account.outstandingPaise, 0))
-          : account.balancePaise;
+      const room = roomToPay(account);
       if (room < row.premium_paise) {
         skipped.push({ id: row.id, dueDate: date, reason: "short" });
         break;
@@ -3168,7 +3192,9 @@ function buildTransactionFilters(query: TransactionQuery) {
   }
   if (query.search) {
     const term = query.search.trim();
-    const like = `%${term}%`;
+    // "%" and "_" are wildcards to ILIKE, so a search for "50%" matched every row with a 50 in
+    // it. Escaped with ILIKE's own escape character, they are only the characters typed.
+    const like = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
     // Match the shop/note, the SubType or Type name ("groceries"), including split lines…
     //
     // ILIKE, not LIKE. SQLite's LIKE ignores case for ASCII and Postgres's does not, so the move
@@ -3682,7 +3708,9 @@ export async function deleteTransactions(ids: string[]) {
   const kept: Array<{ id: string; reason: string }> = [];
   for (const id of unique) {
     try {
-      await deleteTransaction(id);
+      // Each in its own transaction -- a savepoint, inside a request's -- so one that fails takes
+      // back only its own work instead of leaving the rest to be silently rolled back at the end.
+      await transaction(() => deleteTransaction(id));
       deleted += 1;
     } catch (error) {
       kept.push({ id, reason: error instanceof Error ? error.message : "Could not be deleted." });
@@ -5791,6 +5819,9 @@ export async function buildImportTemplate() {
   return Buffer.from(buffer);
 }
 
+/** The most rows one import writes: about ten statements each, inside a thirty-second request. */
+const IMPORT_ROW_LIMIT = 1_000;
+
 export async function importTransactionsWorkbook(buffer: Buffer, batchId?: string) {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
@@ -5825,10 +5856,29 @@ export async function importTransactionsWorkbook(buffer: Buffer, batchId?: strin
   const importKeys = new Set<string>();
   const affectedAccounts = new Map<string, string>();
   let skippedDuplicateCount = 0;
-  const context = await buildImportContext();
 
-  for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber += 1) {
-    const row = sheet.getRow(rowNumber);
+  /*
+   * Only rows that hold something, and no more than a request can write in time.
+   *
+   * Walking 2..rowCount visited every row up to the last one ever touched, so one stray cell a
+   * million rows down was a million iterations. And every row costs about ten statements in
+   * turn, so a file past this size ran out the function's thirty seconds part-way and nothing
+   * was saved, with no word as to why. Counted before anything is parsed or written.
+   */
+  const dataRows: ExcelJS.Row[] = [];
+  sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber > 1) dataRows.push(row);
+  });
+  if (dataRows.length > IMPORT_ROW_LIMIT) {
+    throw badRequest(
+      `That sheet has ${dataRows.length.toLocaleString("en-IN")} rows; one import takes up to ${IMPORT_ROW_LIMIT.toLocaleString("en-IN")}. Split it into smaller files.`
+    );
+  }
+  const context = await buildImportContext();
+  const parsedRows: Array<{ rowNumber: number; payload: CreateTransactionInput }> = [];
+
+  for (const row of dataRows) {
+    const rowNumber = row.number;
     const values = {
       date: cellText(row.getCell(1).value),
       account: cellText(row.getCell(2).value),
@@ -5849,15 +5899,21 @@ export async function importTransactionsWorkbook(buffer: Buffer, batchId?: strin
     if ("error" in parsed) {
       errors.push({ row: rowNumber, message: parsed.error });
     } else {
-      affectedAccounts.set(parsed.payload.accountId, importAccountNameById(context,parsed.payload.accountId));
-      const duplicateKey = exactImportDuplicateKey(parsed.payload);
-      if (importKeys.has(duplicateKey) || await exactTransactionExists(parsed.payload)) {
-        skippedDuplicateCount += 1;
-        continue;
-      }
-      importKeys.add(duplicateKey);
-      validRows.push(parsed.payload);
+      parsedRows.push({ rowNumber, payload: parsed.payload });
     }
+  }
+
+  // Every row checked against what is already recorded in one read, not one read per row.
+  const existingKeys = await existingTransactionKeys(parsedRows.map((item) => item.payload));
+  for (const { payload } of parsedRows) {
+    affectedAccounts.set(payload.accountId, importAccountNameById(context, payload.accountId));
+    const duplicateKey = exactImportDuplicateKey(payload);
+    if (importKeys.has(duplicateKey) || existingKeys.has(duplicateKey)) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    importKeys.add(duplicateKey);
+    validRows.push(payload);
   }
 
   if (errors.length > 0) {
@@ -7106,43 +7162,45 @@ function exactImportDuplicateKey(input: CreateTransactionInput) {
   ].join("\u001f");
 }
 
-async function exactTransactionExists(input: CreateTransactionInput) {
-  const row = asRecord<{ id: string } | undefined>(
-    (await db
+/**
+ * The duplicate keys of what is already recorded over the dates an import covers, read once. The
+ * key is the same one the file's own rows are compared by, so "already there" means exactly the
+ * same fields, as the one-row-at-a-time query it replaces did.
+ */
+async function existingTransactionKeys(inputs: CreateTransactionInput[]): Promise<Set<string>> {
+  if (!inputs.length) return new Set();
+  const dates = inputs.map((input) => input.date).sort();
+  const rows = asRecords<{
+    date: string; account_id: string; method: string; amount_paise: number; direction: string; kind: string;
+    type_id: string | null; subcategory_id: string | null; transfer_account_id: string | null;
+    merchant: string | null; note: string | null;
+  }>(
+    await db
       .prepare(
-        `SELECT id
+        `SELECT date, account_id, method, amount_paise, direction, kind, type_id, subcategory_id,
+                transfer_account_id, merchant, note
          FROM transactions
-         WHERE date = ?
-           AND account_id = ?
-           AND method = ?
-           AND amount_paise = ?
-           AND direction = ?
-           AND kind = ?
-           AND COALESCE(type_id, '') = ?
-           AND COALESCE(subcategory_id, '') = ?
-           AND COALESCE(transfer_account_id, '') = ?
-           AND COALESCE(merchant, '') = ?
-           AND COALESCE(note, '') = ?
-           AND user_id = ?
-         LIMIT 1`
+         WHERE user_id = ? AND date >= ? AND date <= ?`
       )
-      .get(
-        input.date,
-        input.accountId,
-        input.method,
-        input.amountPaise,
-        input.direction,
-        input.kind,
-        input.typeId ?? "",
-        input.subcategoryId ?? "",
-        input.transferAccountId ?? "",
-        input.merchant ?? "",
-        input.note ?? "",
-        currentUserId()
-      ))
+      .all(currentUserId(), dates[0], dates[dates.length - 1])
   );
-
-  return Boolean(row);
+  return new Set(
+    rows.map((row) =>
+      exactImportDuplicateKey({
+        date: row.date,
+        accountId: row.account_id,
+        method: row.method,
+        amountPaise: Number(row.amount_paise),
+        direction: row.direction,
+        kind: row.kind,
+        typeId: row.type_id ?? undefined,
+        subcategoryId: row.subcategory_id ?? undefined,
+        transferAccountId: row.transfer_account_id ?? undefined,
+        merchant: row.merchant ?? undefined,
+        note: row.note ?? undefined
+      } as CreateTransactionInput)
+    )
+  );
 }
 
 function importAccountNameById(context: ImportContext, id: string) {
@@ -7587,6 +7645,20 @@ async function cardEmiOutstandingByAccount(): Promise<Map<string, number>> {
   return totals;
 }
 
+/**
+ * How much a payment the app takes by itself may be: the balance on a bank, what is left of the
+ * limit on a card. A card with no limit recorded has no ceiling to check against, so the charge
+ * goes through -- the alternative is refusing to record a payment the bank has already made, on
+ * the grounds that the app was not told the limit. "No limit" is stored as 0, not null: a card
+ * saved with the box left empty gets 0, so 0 has to mean none here, as it does everywhere else.
+ */
+function roomToPay(account: AccountSummary): number {
+  if (account.type !== "credit_card") return account.balancePaise;
+  const limit = account.creditLimitPaise ?? 0;
+  if (limit <= 0) return Number.MAX_SAFE_INTEGER;
+  return account.availableLimitPaise ?? Math.max(limit - account.outstandingPaise, 0);
+}
+
 async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string, number>): Promise<AccountSummary> {
   if (account.type === "credit_card") {
     const cardActivity = asRecord<{ total: number | null }>(
@@ -7947,6 +8019,10 @@ async function setOptionalSetting(key: string, value: string | null) {
   await setSetting(key, value);
 }
 
+
+function emailTaken() {
+  return Object.assign(new Error("That email already belongs to another account."), { statusCode: 409 });
+}
 
 export function badRequest(message: string) {
   const error = new Error(message);
