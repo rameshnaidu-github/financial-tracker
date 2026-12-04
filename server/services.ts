@@ -19,6 +19,10 @@ import {
   builtInInvestmentType,
   holdingIsOfKind,
   isPayoutInvestmentType,
+  isPricedInvestmentType,
+  updateInvestmentPricesSchema,
+  type GoldPurity,
+  type UpdateInvestmentPricesInput,
   payoutMonths,
   monthlyInterestPaise,
   SELF_TRANSFER_SUBCATEGORY_ID,
@@ -235,6 +239,8 @@ export type TransactionSummary = {
   subscriptionName: string | null;
   investmentId: string | null;
   investmentName: string | null;
+  /** The grams or shares this payment bought, for a gold or stock holding. */
+  investmentQuantity: number | null;
   vacationId: string | null;
   vacationName: string | null;
   lentLoanId: string | null;
@@ -1401,6 +1407,10 @@ type InvestmentRow = {
   sip_account_id: string | null;
   sip_through: string | null;
   subcategory_id: string | null;
+  quantity_as_of: string | null;
+  purity: GoldPurity | null;
+  unit_price_paise: number | null;
+  price_as_of: string | null;
 };
 
 export type InvestmentSummary = {
@@ -1425,7 +1435,18 @@ export type InvestmentSummary = {
   /** Linked SIPs dated after the entered Invested figure, already included in investedPaise. */
   sipsSinceCount: number;
   sipsSincePaise: number;
+  /** The units as last typed in (grams for gold, shares for stocks), before payments since. */
   shares: number | null;
+  /** Gold and stocks: the units held now, the typed figure plus what linked payments bought since. */
+  quantity: number | null;
+  quantityUnit: "g" | "shares" | null;
+  /** Gold only: 24K or 22K, which decides the price it is valued at. */
+  purity: GoldPurity | null;
+  /** The price of one unit it is valued at, and the day that price was set. */
+  unitPricePaise: number | null;
+  priceAsOf: string | null;
+  /** True when the current value is units x price; false when it is a typed figure. */
+  valuedAtPrice: boolean;
   purchaseDate: string | null;
   note: string | null;
   /** A holding that pays money back: how often, how much, on which day, and into which bank. */
@@ -1461,7 +1482,8 @@ export type InvestmentSummary = {
 const INVESTMENT_COLUMNS =
   "id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, created_at, updated_at, " +
   "invested_as_of, value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, " +
-  "payout_through, payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id";
+  "payout_through, payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, " +
+  "quantity_as_of, purity, unit_price_paise, price_as_of";
 
 export async function listInvestments(): Promise<InvestmentSummary[]> {
   const rows = asRecords<InvestmentRow>(
@@ -1474,7 +1496,98 @@ export async function listInvestments(): Promise<InvestmentSummary[]> {
       )
       .all(currentUserId()))
   );
-  return Promise.all(rows.map(mapInvestment));
+  const prices = await getGoldPrices();
+  return Promise.all(rows.map((row) => mapInvestment(row, prices)));
+}
+
+export type GoldPrice = { pricePaise: number; asOf: string };
+export type GoldPrices = Record<GoldPurity, GoldPrice | null>;
+
+/** The household's price for a gram of 24K and of 22K gold, as last set. Either may be unset. */
+export async function getGoldPrices(): Promise<GoldPrices> {
+  const rows = asRecords<{ key: string; value: string }>(
+    await db
+      .prepare("SELECT key, value FROM user_settings WHERE user_id = ? AND key IN ('gold_price_24k', 'gold_price_22k')")
+      .all(currentUserId())
+  );
+  const read = (key: string): GoldPrice | null => {
+    const raw = rows.find((row) => row.key === key)?.value;
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<GoldPrice>;
+      return Number.isInteger(parsed.pricePaise) && (parsed.pricePaise as number) > 0 && typeof parsed.asOf === "string"
+        ? { pricePaise: parsed.pricePaise as number, asOf: parsed.asOf }
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  return { "24k": read("gold_price_24k"), "22k": read("gold_price_22k") };
+}
+
+/** Sets a gold price as of today. The same price again leaves its day alone. */
+async function setGoldPrice(purity: GoldPurity, pricePaise: number) {
+  const current = (await getGoldPrices())[purity];
+  if (current?.pricePaise === pricePaise) return;
+  (await db.prepare(
+    `INSERT INTO user_settings (user_id, key, value)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
+  ).run(currentUserId(), `gold_price_${purity}`, JSON.stringify({ pricePaise, asOf: currentIsoDate() })));
+}
+
+/**
+ * New prices from the Investments page. A gold price revalues every holding of its purity at
+ * once, because they are all valued at it; a stock's price is that stock's alone.
+ */
+export async function updateInvestmentPrices(input: UpdateInvestmentPricesInput) {
+  const parsed = updateInvestmentPricesSchema.parse(input);
+  const today = currentIsoDate();
+  await transaction(async () => {
+    for (const purity of ["24k", "22k"] as const) {
+      const price = parsed.gold?.[purity];
+      if (price) await setGoldPrice(purity, price);
+    }
+    for (const item of parsed.stocks ?? []) {
+      const row = await requireInvestmentRow(item.investmentId);
+      if (row.type !== "stocks") {
+        throw badRequest(`${row.name} is not a stock, so it has no price per share.`);
+      }
+      if (row.unit_price_paise === item.pricePaise) continue;
+      (await db.prepare(
+        `UPDATE investments SET unit_price_paise = ?, price_as_of = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND user_id = ?`
+      ).run(item.pricePaise, today, row.id, currentUserId()));
+    }
+  });
+  return { goldPrices: await getGoldPrices(), investments: await listInvestments() };
+}
+
+/**
+ * A gold or stock holding has to say how many grams or shares it holds, gold has to be 24K or
+ * 22K, and there has to be a price to value it at: the stock's own, or the household's for that
+ * purity of gold. Checked on the holding as it will be saved, so an edit that only renames an old
+ * holding still has to supply what it was never asked for.
+ */
+async function requireUnitsAndPrice(holding: {
+  type: InvestmentType;
+  shares: number | null;
+  purity: GoldPurity | null;
+  unitPricePaise: number | null;
+}) {
+  if (!isPricedInvestmentType(holding.type)) return;
+  const unit = holding.type === "gold" ? "grams" : "shares";
+  if (!(typeof holding.shares === "number" && holding.shares > 0)) {
+    throw badRequest(`Enter how many ${unit} this holding has.`);
+  }
+  if (holding.type === "gold") {
+    if (!holding.purity) throw badRequest("Choose whether this gold is 24K or 22K.");
+    if (!(await getGoldPrices())[holding.purity]) {
+      throw badRequest(`Enter today's price for a gram of ${holding.purity.toUpperCase()} gold.`);
+    }
+  } else if (!holding.unitPricePaise) {
+    throw badRequest("Enter the price of one share.");
+  }
 }
 
 /**
@@ -1514,14 +1627,26 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
   if (parsed.payoutAccountId) {
     await requirePayoutAccount(parsed.payoutAccountId);
   }
+  /* A gold price typed in the form is the household's price for that purity from today. */
+  if (parsed.type === "gold" && parsed.purity && parsed.unitPricePaise) {
+    await setGoldPrice(parsed.purity, parsed.unitPricePaise);
+  }
+  const priced = isPricedInvestmentType(parsed.type);
+  await requireUnitsAndPrice({
+    type: parsed.type,
+    shares: parsed.shares ?? null,
+    purity: parsed.purity ?? null,
+    unitPricePaise: parsed.unitPricePaise ?? null
+  });
   const id = randomUUID();
   const startDate = parsed.purchaseDate ?? currentIsoDate();
   (await db.prepare(
     `INSERT INTO investments
        (id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, invested_as_of,
         value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, payout_through,
-        payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id,
+        quantity_as_of, purity, unit_price_paise, price_as_of, user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     parsed.type,
@@ -1529,7 +1654,12 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     parsed.investedPaise,
     // A paying holding's value is its principal plus what it has paid back, so the stored figure
     // is the principal and the rest is read from the credits themselves.
-    isPayoutInvestmentType(parsed.type) ? parsed.investedPaise : parsed.currentValuePaise ?? 0,
+    isPayoutInvestmentType(parsed.type)
+      ? parsed.investedPaise
+      : (parsed.currentValuePaise ??
+        // A gold or stock holding is worth its units at a price, worked out each time it is read.
+        // What is stored is that figure today, for anything that reads the column itself.
+        (priced ? await pricedValueToday(parsed.type, parsed.shares ?? 0, parsed.purity, parsed.unitPricePaise) : 0)),
     parsed.shares ?? null,
     parsed.purchaseDate ?? null,
     parsed.note ?? null,
@@ -1559,6 +1689,11 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
       ? previousDay(laterOf(parsed.purchaseDate ?? currentIsoDate(), currentIsoDate()))
       : null,
     kind.subcategoryId,
+    // The units are counted as of today, like the money: a payment dated after it adds on top.
+    priced ? currentIsoDate() : null,
+    parsed.type === "gold" ? parsed.purity ?? null : null,
+    parsed.type === "stocks" ? parsed.unitPricePaise ?? null : null,
+    parsed.type === "stocks" && parsed.unitPricePaise ? currentIsoDate() : null,
     currentUserId()
   ));
   if (isPayoutInvestmentType(parsed.type)) {
@@ -1584,6 +1719,11 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
   const existing = await requireInvestmentRow(id);
   const current = await mapInvestment(await existing);
   const patch = updateInvestmentSchema.parse(input);
+  /* The form shows the units held now, payments since included, the way it shows the money. A
+     changed figure is the new count as of today; the same figure keeps its day and its payments. */
+  const sharesGiven = Object.prototype.hasOwnProperty.call(patch, "shares") && patch.shares !== undefined;
+  const shownQuantity = current.quantity ?? current.shares;
+  const quantityChanged = sharesGiven && patch.shares !== shownQuantity;
   // The edit form shows figures that already include SIPs logged since they were entered. A
   // changed figure becomes the new base as of today; an unchanged one keeps its base and SIPs.
   const investedChanged = patch.investedPaise !== undefined && patch.investedPaise !==(await  current).investedPaise;
@@ -1604,7 +1744,8 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
     currentValuePaise: valueChanged ? (patch.currentValuePaise as number) :(await existing).current_value_paise,
     investedAsOf: investedChanged ? today :(await existing).invested_as_of,
     valueAsOf: valueChanged ? today :(await existing).value_as_of,
-    shares: patched(patch, "shares",(await existing).shares),
+    shares: quantityChanged ? (patch.shares ?? null) : existing.shares,
+    quantityAsOf: quantityChanged ? today : existing.quantity_as_of,
     purchaseDate: patched(patch, "purchaseDate",(await existing).purchase_date),
     note: patched(patch, "note",(await existing).note),
     payoutFrequency: patched(patch, "payoutFrequency",(await existing).payout_frequency),
@@ -1619,12 +1760,29 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
   if (patch.payoutAccountId) {
     await requirePayoutAccount(patch.payoutAccountId);
   }
+  /* Purity and price belong to gold and to stocks; a holding moved to another kind drops them. */
+  const purity = merged.type === "gold" ? (patch.purity ?? existing.purity) : null;
+  const priceChanged =
+    merged.type === "stocks" && patch.unitPricePaise != null && patch.unitPricePaise !== existing.unit_price_paise;
+  const unitPricePaise = merged.type === "stocks" ? (priceChanged ? patch.unitPricePaise ?? null : existing.unit_price_paise) : null;
+  const priceAsOf = merged.type === "stocks" ? (priceChanged ? today : existing.price_as_of) : null;
+  if (merged.type === "gold" && purity && patch.unitPricePaise) {
+    await setGoldPrice(purity, patch.unitPricePaise);
+  }
+  if (isPricedInvestmentType(merged.type)) {
+    // An old holding that never had a count of units is asked for one, and counts from today.
+    await requireUnitsAndPrice({ type: merged.type, shares: merged.shares, purity, unitPricePaise });
+    if (!merged.quantityAsOf) merged.quantityAsOf = today;
+  } else {
+    merged.quantityAsOf = null;
+  }
   (await db.prepare(
     `UPDATE investments
      SET type = ?, name = ?, invested_paise = ?, current_value_paise = ?, shares = ?, purchase_date = ?, note = ?,
          invested_as_of = ?, value_as_of = ?, payout_frequency = ?, payout_amount_paise = ?, payout_day = ?,
          payout_account_id = ?, payout_end_date = ?, sip_amount_paise = ?, sip_day = ?,
-         sip_account_id = ?, sip_through = ?, subcategory_id = ?, updated_at = CURRENT_TIMESTAMP
+         sip_account_id = ?, sip_through = ?, subcategory_id = ?, quantity_as_of = ?, purity = ?,
+         unit_price_paise = ?, price_as_of = ?, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
   ).run(
     merged.type,
@@ -1651,6 +1809,10 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
         previousDay(laterOf(merged.purchaseDate ?? currentIsoDate(), currentIsoDate()))
       : null,
     kind.subcategoryId,
+    merged.quantityAsOf,
+    purity,
+    unitPricePaise,
+    priceAsOf,
     id,
     currentUserId()
   ));
@@ -1711,6 +1873,36 @@ async function requireInvestmentRow(id: string) {
 
 async function requireInvestmentSummary(id: string) {
   return mapInvestment(await requireInvestmentRow(id));
+}
+
+/** Units at today's price, in paise: what a new gold or stock holding is worth as it is added. */
+async function pricedValueToday(
+  type: InvestmentType,
+  units: number,
+  purity: GoldPurity | undefined,
+  unitPricePaise: number | undefined
+) {
+  const price = type === "gold" ? (purity ? (await getGoldPrices())[purity]?.pricePaise : undefined) : unitPricePaise;
+  return price ? Math.round(units * price) : 0;
+}
+
+/** Units to a milligram, so sums of grams do not drift into 12.299999999. */
+function roundUnits(value: number) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/** The grams or shares linked payments bought after `afterDate`. */
+async function linkedQuantityAfter(investmentId: string, afterDate: string) {
+  const row = asRecord<{ total: number | string | null }>(
+    await db
+      .prepare(
+        `SELECT COALESCE(SUM(ip.quantity), 0) AS total
+         FROM investment_payments ip JOIN transactions t ON t.id = ip.transaction_id AND t.user_id = ip.user_id
+         WHERE ip.investment_id = ? AND ip.user_id = ? AND t.direction = 'outflow' AND t.date > ?`
+      )
+      .get(investmentId, currentUserId(), afterDate)
+  );
+  return Number(row?.total ?? 0);
 }
 
 async function linkedSipsAfter(investmentId: string, afterDate: string) {
@@ -2012,7 +2204,7 @@ export async function catchUpSipInstalments(today = currentIsoDate()) {
  * figure already, so backfilling old SIPs never double-counts. (A SIP buys units worth what
  * was paid, so it lifts the current value by the same amount until the next value update.)
  */
-async function mapInvestment(row: InvestmentRow): Promise<InvestmentSummary> {
+async function mapInvestment(row: InvestmentRow, goldPrices?: GoldPrices): Promise<InvestmentSummary> {
   const builtIn = INVESTMENT_TYPES.find((type) => type.id === row.type) ?? INVESTMENT_TYPES[INVESTMENT_TYPES.length - 1];
   // A kind the owner named takes its name, icon and colour from its SubType, so a rename there
   // renames the group on the Investments page too.
@@ -2032,9 +2224,23 @@ async function mapInvestment(row: InvestmentRow): Promise<InvestmentSummary> {
   // The money is still with the scheme and the interest is in a bank account, so what this is
   // worth is what went into it. What it has paid out is reported as interest earned, which is
   // what the owner is actually looking for, and never as a gain in its value.
+  /* Gold and stocks: the units held now and the price of one. Units are known only once typed in;
+     an old holding with none keeps the value its owner typed, which is what it showed before. */
+  const priced = isPricedInvestmentType(row.type);
+  const quantity =
+    priced && row.shares !== null
+      ? roundUnits(row.shares + (await linkedQuantityAfter(row.id, row.quantity_as_of ?? investedAsOf)))
+      : null;
+  const goldPrice =
+    row.type === "gold" && row.purity ? (goldPrices ?? (await getGoldPrices()))[row.purity] : null;
+  const unitPricePaise = row.type === "gold" ? (goldPrice?.pricePaise ?? null) : row.type === "stocks" ? row.unit_price_paise : null;
+  const priceAsOf = row.type === "gold" ? (goldPrice?.asOf ?? null) : row.type === "stocks" ? row.price_as_of : null;
+  const valuedAtPrice = quantity !== null && unitPricePaise !== null;
   const currentValuePaise = isPayoutInvestment(row)
     ? investedPaise
-    : row.current_value_paise +(await sipsForValue).total;
+    : valuedAtPrice
+      ? Math.round((quantity as number) * (unitPricePaise as number))
+      : row.current_value_paise +(await sipsForValue).total;
   const gainPaise = currentValuePaise - investedPaise;
   const gainPercent = investedPaise > 0 ? Math.round((gainPaise / investedPaise) * 100) : 0;
   return {
@@ -2056,6 +2262,12 @@ async function mapInvestment(row: InvestmentRow): Promise<InvestmentSummary> {
     sipsSinceCount:sipsForInvested.count,
     sipsSincePaise:sipsForInvested.total,
     shares: row.shares,
+    quantity,
+    quantityUnit: row.type === "gold" ? "g" : row.type === "stocks" ? "shares" : null,
+    purity: row.type === "gold" ? row.purity : null,
+    unitPricePaise,
+    priceAsOf,
+    valuedAtPrice,
     purchaseDate: row.purchase_date,
     note: row.note,
     payoutFrequency: row.payout_frequency,
@@ -3166,7 +3378,7 @@ async function insertValidatedTransaction(parsed: CreateTransactionInput) {
   await syncCardEmiCharges(id, parsed);
 
   await syncAutopayPaymentForTransaction(id, parsed);
-  await syncInvestmentPaymentForTransaction(id, parsed);
+  await syncInvestmentPaymentForTransaction(id, parsed, { creating: true, reprice: true });
   await syncVacationExpenseForTransaction(id, parsed);
   await syncLentLoanForTransaction(id, parsed);
 
@@ -3277,6 +3489,7 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
     loanPaymentType: existingLoanPayment?.payment_type ?? undefined,
     subscriptionId: existingAutopayPayment?.subscription_id ?? undefined,
     investmentId: existingInvestmentPayment?.investment_id ?? undefined,
+    investmentQuantity: existingInvestmentPayment?.quantity ?? undefined,
     vacationId: existingVacationExpense?.vacation_id ?? undefined,
     lentLoanId: existingLentLoanId ?? undefined,
     cardEmiPayments: existingCardEmiCharges.length
@@ -3285,6 +3498,8 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
     splits:existingSplits.length ? existingSplits : undefined
   };
   Object.assign(mergedInput, patch);
+  // Null is the quantity cleared; the create schema spells that as absent.
+  if (mergedInput.investmentQuantity === null) mergedInput.investmentQuantity = undefined;
   if (mergedInput.subcategoryId !== AUTOPAY_SUBCATEGORY_ID) {
     mergedInput.subscriptionId = undefined;
   }
@@ -3307,6 +3522,10 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
       mergedInput.investmentId = undefined;
       mergedInput.newInvestment = undefined;
     }
+  }
+  // Units go with a holding: a payment that leaves its holding leaves its grams or shares too.
+  if (!mergedInput.investmentId && !mergedInput.newInvestment) {
+    mergedInput.investmentQuantity = undefined;
   }
   if (mergedInput.kind !== "expense") {
     mergedInput.vacationId = undefined;
@@ -3372,7 +3591,16 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
     await syncAutopayPaymentForTransaction(id, merged, existingAutopayPayment?.subscription_id);
 
     (await db.prepare("DELETE FROM investment_payments WHERE transaction_id = ? AND user_id = ?").run(id, currentUserId()));
-    await syncInvestmentPaymentForTransaction(id, merged);
+    // Only a change to what was bought, for how much or when re-prices the stock: editing a note
+    // on an old purchase must not undo a price set since.
+    await syncInvestmentPaymentForTransaction(id, merged, {
+      creating: false,
+      reprice:
+        merged.investmentId !== existingInvestmentPayment?.investment_id ||
+        merged.amountPaise !== existing.amount_paise ||
+        merged.date !== existing.date ||
+        (merged.investmentQuantity ?? null) !== (existingInvestmentPayment?.quantity ?? null)
+    });
 
     (await db.prepare("DELETE FROM vacation_expenses WHERE transaction_id = ? AND user_id = ?").run(id, currentUserId()));
     await syncVacationExpenseForTransaction(id, merged);
@@ -6162,10 +6390,10 @@ async function syncAutopayPaymentForTransaction(
 }
 
 async function getInvestmentPaymentForTransaction(transactionId: string) {
-  return asRecord<{ id: string; investment_id: string; transaction_id: string } | undefined>(
+  return asRecord<{ id: string; investment_id: string; transaction_id: string; quantity: number | null } | undefined>(
     (await db
       .prepare(
-        `SELECT id, investment_id, transaction_id
+        `SELECT id, investment_id, transaction_id, quantity
          FROM investment_payments
          WHERE transaction_id = ? AND user_id = ?
          LIMIT 1`
@@ -6182,7 +6410,11 @@ async function getInvestmentPaymentForTransaction(transactionId: string) {
  * its figures as of the day before the payment are nil, so the payment itself is what it holds
  * until its owner types figures from a statement.
  */
-async function syncInvestmentPaymentForTransaction(transactionId: string, input: CreateTransactionInput) {
+async function syncInvestmentPaymentForTransaction(
+  transactionId: string,
+  input: CreateTransactionInput,
+  { creating, reprice }: { creating: boolean; reprice: boolean }
+) {
   if (!input.investmentId && !input.newInvestment) {
     return;
   }
@@ -6194,21 +6426,34 @@ async function syncInvestmentPaymentForTransaction(transactionId: string, input:
   let investment: InvestmentRow;
   if (input.newInvestment) {
     const builtIn = builtInInvestmentType(subcategory);
+    const type = (builtIn ?? "other") as InvestmentType;
+    const priced = isPricedInvestmentType(type);
+    if (priced && !input.investmentQuantity) {
+      throw badRequest(type === "gold" ? "Enter how many grams this bought." : "Enter how many shares this bought.");
+    }
+    if (type === "gold" && !input.newInvestment.purity) {
+      throw badRequest("Choose whether this gold is 24K or 22K.");
+    }
     const id = randomUUID();
     const asOf = previousDay(input.date);
+    /* Nothing typed in yet: none held as of the day before, so this payment's money and its units
+       are what the holding holds. */
     (await db.prepare(
       `INSERT INTO investments
-         (id, type, name, invested_paise, current_value_paise, purchase_date, invested_as_of, value_as_of,
-          subcategory_id, user_id)
-       VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
+         (id, type, name, invested_paise, current_value_paise, shares, purchase_date, invested_as_of, value_as_of,
+          subcategory_id, quantity_as_of, purity, user_id)
+       VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
-      builtIn ?? "other",
+      type,
       input.newInvestment.name,
+      priced ? 0 : null,
       input.date,
       asOf,
       asOf,
       builtIn ? null : subcategory.id,
+      priced ? asOf : null,
+      type === "gold" ? input.newInvestment.purity : null,
       currentUserId()
     ));
     investment = await requireInvestmentRow(id);
@@ -6218,10 +6463,30 @@ async function syncInvestmentPaymentForTransaction(transactionId: string, input:
       throw badRequest(`${investment.name} is not ${subcategory.name}. Choose a holding of that kind.`);
     }
   }
+  const priced = isPricedInvestmentType(investment.type);
+  // A new payment into gold or a stock says what it bought; an old one edited for its date or
+  // note may not have been asked, and is left as it was.
+  if (priced && creating && !input.investmentQuantity) {
+    throw badRequest(investment.type === "gold" ? "Enter how many grams this bought." : "Enter how many shares this bought.");
+  }
+  const quantity = priced ? (input.investmentQuantity ?? null) : null;
   (await db.prepare(
-    `INSERT INTO investment_payments (id, investment_id, transaction_id, user_id)
-     VALUES (?, ?, ?, ?)`
-  ).run(randomUUID(),investment.id, transactionId, currentUserId()));
+    `INSERT INTO investment_payments (id, investment_id, transaction_id, quantity, user_id)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(randomUUID(),investment.id, transactionId, quantity, currentUserId()));
+
+  /* What one share cost in this purchase is that stock's price on its day, and the newest price
+     is the one it is valued at. Gold is never priced this way: a jeweller's bill carries making
+     charges and tax, so what was paid per gram is not what a gram is worth. */
+  if (investment.type === "stocks" && quantity && reprice) {
+    const paid = Math.round(input.amountPaise / quantity);
+    if (paid > 0 && (!investment.price_as_of || input.date >= investment.price_as_of)) {
+      (await db.prepare(
+        `UPDATE investments SET unit_price_paise = ?, price_as_of = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND user_id = ?`
+      ).run(paid, input.date, investment.id, currentUserId()));
+    }
+  }
 }
 
 async function syncLoanPaymentForTransaction(transactionId: string, input: CreateTransactionInput) {
@@ -7465,6 +7730,7 @@ type JoinedFields = {
   subscription_name: string | null;
   investment_id: string | null;
   investment_name: string | null;
+  investment_quantity: number | null;
   vacation_id: string | null;
   vacation_name: string | null;
   lent_loan_id: string | null;
@@ -7532,6 +7798,7 @@ const transactionSelectFields = `
   s.name AS subscription_name,
   ip.investment_id AS investment_id,
   iv.name AS investment_name,
+  ip.quantity AS investment_quantity,
   vx.vacation_id AS vacation_id,
   vc.name AS vacation_name,
   llt.lent_loan_id AS lent_loan_id,
@@ -7579,6 +7846,7 @@ function mapTransaction(row: TransactionRow & JoinedFields): TransactionSummary 
     subscriptionName: row.subscription_name,
     investmentId: row.investment_id,
     investmentName: row.investment_name,
+    investmentQuantity: row.investment_quantity === null ? null : Number(row.investment_quantity),
     vacationId: row.vacation_id,
     vacationName: row.vacation_name,
     lentLoanId: row.lent_loan_id,

@@ -1822,6 +1822,115 @@
   font-weight: 450;
 }
 
+/* The prices gold and stocks are valued at, hung under the group's heading and set in from the
+   name, so it reads as part of that heading and not as a row of its own. */
+.price-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-top: -8px;
+  padding: 0 20px 16px 50px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.price-strip p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.price-strip strong {
+  color: var(--text-2);
+  font-weight: 450;
+}
+
+.price-strip .text-action,
+.investment-price-line .text-action {
+  flex: none;
+  /* A finger's worth of height to press, given back in margin so the line does not grow. */
+  margin-block: -4px;
+  padding-block: 4px;
+  font-size: 13px;
+}
+
+/* A gold or stock card: what its value is made of. */
+.investment-price-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Update prices: one ruled row a price, the value it makes at the right. */
+.price-rows {
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+
+.price-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px 112px;
+  gap: 12px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+}
+
+.price-row-name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.price-row-name strong {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.price-row-name span {
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.price-row-input input {
+  width: 100%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.price-row-value {
+  display: grid;
+  justify-items: end;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.price-row-value strong {
+  color: var(--text);
+  font-weight: 450;
+}
+
+.price-row-was {
+  font-size: 12px;
+  line-height: 16px;
+}
+
 .vacation-total {
   font-size: 24px;
   font-weight: 450;

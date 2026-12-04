@@ -118,6 +118,8 @@ export type Transaction = {
   subscriptionName: string | null;
   investmentId: string | null;
   investmentName: string | null;
+  /** The grams or shares this payment bought, for a gold or stock holding. */
+  investmentQuantity: number | null;
   vacationId: string | null;
   vacationName: string | null;
   /** The lent loan this lending or repayment belongs to. */
@@ -215,6 +217,8 @@ export type Bootstrap = {
   insurancePolicies: InsurancePolicy[];
   lentLoans: LentLoan[];
   investments: Investment[];
+  /** The household's price for a gram of 24K and of 22K gold. */
+  goldPrices: GoldPrices;
   vacations: Vacation[];
 };
 
@@ -390,6 +394,10 @@ export type WealthSummary = {
   runwayMonths: number | null;
 };
 
+export type GoldPurity = "24k" | "22k";
+export type GoldPrice = { pricePaise: number; asOf: string };
+export type GoldPrices = Record<GoldPurity, GoldPrice | null>;
+
 export type InvestmentType = "stocks" | "mutual_funds" | "gold" | "land" | "property" | "pf" | "fd" | "bonds" | "post_office" | "other";
 export type PayoutFrequency = "monthly" | "quarterly" | "half_yearly" | "yearly";
 
@@ -413,7 +421,18 @@ export type Investment = {
   valueAsOf: string;
   sipsSinceCount: number;
   sipsSincePaise: number;
+  /** The units as last typed in (grams for gold, shares for stocks), before payments since. */
   shares: number | null;
+  /** Gold and stocks: the units held now, payments since included. Null until it is typed in. */
+  quantity: number | null;
+  quantityUnit: "g" | "shares" | null;
+  /** Gold only: 24K or 22K, which decides the price it is valued at. */
+  purity: GoldPurity | null;
+  /** The price of one unit it is valued at, and the day that price was set. */
+  unitPricePaise: number | null;
+  priceAsOf: string | null;
+  /** True when the current value is units x price; false when it is a typed figure. */
+  valuedAtPrice: boolean;
   purchaseDate: string | null;
   note: string | null;
   /** A holding that pays money back: how often, how much, on which day, and into which bank. */
@@ -571,7 +590,9 @@ export type CreateTransactionPayload = {
   subscriptionId?: string;
   investmentId?: string;
   /** A holding to create and link in the same save, of the kind the SubType stands for. */
-  newInvestment?: { name: string };
+  newInvestment?: { name: string; purity?: GoldPurity };
+  /** The grams or shares this payment bought, for a gold or stock holding. */
+  investmentQuantity?: number;
   vacationId?: string;
   lentLoanId?: string;
   /** For a card payment: the EMIs on that card this payment settled, and for how much each. */

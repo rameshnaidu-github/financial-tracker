@@ -543,6 +543,9 @@ const PER_PERSON_SETTINGS = new Set<string>([
   "seeded_default_taxonomy_ids",
   // Which account Add transaction opens on. An account is one person's, so this is too.
   "default_account_id",
+  // The price of a gram of 24K and of 22K gold, as this person last set it. Their gold, their price.
+  "gold_price_24k",
+  "gold_price_22k",
   // Preferences, which were missing from this list and so were written to app_settings, where
   // every account reads them: one person turning simple mode on turned it on for everybody.
   ...MOVED_TO_PER_PERSON,

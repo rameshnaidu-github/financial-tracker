@@ -735,6 +735,23 @@ ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_type_check;
 ALTER TABLE investments ADD CONSTRAINT investments_type_check
   CHECK (type IN ('stocks', 'mutual_funds', 'gold', 'land', 'property', 'pf', 'fd', 'bonds', 'post_office', 'other'));
 
+-- Gold by the gram and stocks by the share. The typed quantity stays in shares (grams for gold),
+-- counted as of its own day the way invested is, so a payment dated after it adds its quantity on
+-- top. Gold is 24K or 22K and valued at the household's price for that purity, kept in
+-- user_settings; a stock carries its own price per share and the day it was set.
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS quantity_as_of TEXT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS purity TEXT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS unit_price_paise BIGINT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS price_as_of TEXT;
+ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_purity_check;
+ALTER TABLE investments ADD CONSTRAINT investments_purity_check CHECK (purity IN ('24k', '22k'));
+ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_unit_price_paise_check;
+ALTER TABLE investments ADD CONSTRAINT investments_unit_price_paise_check CHECK (unit_price_paise > 0);
+-- The grams or shares one payment bought. Empty on payments from before it was asked.
+ALTER TABLE investment_payments ADD COLUMN IF NOT EXISTS quantity REAL;
+ALTER TABLE investment_payments DROP CONSTRAINT IF EXISTS investment_payments_quantity_check;
+ALTER TABLE investment_payments ADD CONSTRAINT investment_payments_quantity_check CHECK (quantity > 0);
+
 -- Deny by default to anyone who does not bypass row level security.
 --
 -- The application reaches this database over a Postgres connection as a role that bypasses

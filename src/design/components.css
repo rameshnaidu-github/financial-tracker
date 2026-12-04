@@ -284,6 +284,61 @@ input[type="checkbox"]:checked::before {
   gap: 16px;
 }
 
+/* Gold's purity: a choice between two, asked as a question with a legend, not a select. */
+.purity-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.purity-field legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.purity-field .segmented-control button {
+  min-width: 64px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A gold or stock holding's value, worked out rather than typed: a read-only line under the
+   fields it comes from, set like a ledger row so it reads as a result, not as a field. */
+.unit-value {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.unit-value-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.unit-value-row strong {
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.unit-value .field-hint {
+  font-variant-numeric: tabular-nums;
+}
+
+.unit-value-note {
+  color: var(--text-2);
+}
+
 .field-hint,
 .field-suggestion {
   color: var(--text-3);

@@ -14,6 +14,8 @@ import type {
   LentLoan,
   Investment,
   InvestmentType,
+  GoldPrices,
+  GoldPurity,
   PayoutFrequency,
   Vacation,
   Loan,
@@ -35,7 +37,11 @@ type InvestmentPayload = {
   name: string;
   investedPaise: number;
   currentValuePaise?: number;
+  /** Grams for gold, shares for stocks. */
   shares?: number;
+  purity?: GoldPurity;
+  /** Today's price of one unit: a stock's own, or the household's gram of this purity of gold. */
+  unitPricePaise?: number;
   purchaseDate?: string;
   note?: string;
   payoutFrequency?: PayoutFrequency;
@@ -272,6 +278,11 @@ export const Api = {
   updateInvestment: (id: string, body: InvestmentUpdate) =>
     api<Investment>(`/api/investments/${id}`, { method: "PATCH", body }),
   deleteInvestment: (id: string) => api<{ ok: true }>(`/api/investments/${id}`, { method: "DELETE" }),
+  /** New gold prices per gram and stock prices per share; each revalues what it applies to. */
+  updateInvestmentPrices: (body: {
+    gold?: Partial<Record<GoldPurity, number>>;
+    stocks?: { investmentId: string; pricePaise: number }[];
+  }) => api<{ goldPrices: GoldPrices; investments: Investment[] }>("/api/investment-prices", { method: "PUT", body }),
   vacations: () => api<Vacation[]>("/api/vacations"),
   createVacation: (body: {
     name: string;
@@ -316,7 +327,11 @@ export const Api = {
       method: "POST",
       body
     }),
-  updateTransaction: (id: string, body: Partial<CreateTransactionPayload>) =>
+  /* An edit can clear what a payment bought (null), which a new one never has to. */
+  updateTransaction: (
+    id: string,
+    body: Partial<Omit<CreateTransactionPayload, "investmentQuantity">> & { investmentQuantity?: number | null }
+  ) =>
     api<{ transaction: Transaction; duplicateCandidates: Transaction[] }>(`/api/transactions/${id}`, {
       method: "PATCH",
       body
