@@ -8,69 +8,82 @@ deployed to Vercel and keeps its data in a hosted Postgres database, behind a si
 where it starts an in-process Postgres under `data/` and reaches nothing outside the project. Which one you get
 is decided by a single environment variable, `DATABASE_URL`.
 
-![Financial Tracker overview screen](assets/screenshots/overview.png)
+![Financial Tracker overview: available cash, this month's spending mix and budget guardrails](assets/screenshots/overview.png)
 
-> The screenshot above uses fake demo data for illustration.
+> The screenshot uses a made-up household's figures.
 
 ## Features
 
-- Overview dashboard with financial highlights, spending mix, net worth, asset allocation, this month's
-  cashflow, card utilisation, emergency-fund runway, and budget guardrails, plus a bell that lists only what
-  wants attention — a card near its limit, an EMI or a subscription due soon, uncategorized transactions
-- Add a transaction from a popup on the Transactions page, against a bank account, credit card or food card
-- Full transaction ledger grouped by day, each heading carrying that day's count and net, with search
-  (merchant, SubType or amount), type/subtype/date filters, an "uncategorized only" view, CSV export of the
-  current filters, undo after delete, one-tap "add again", and multi-select delete
-- Refunds tied to the purchase they came from (the Refund button on a purchase), so money back reduces that
-  purchase's category instead of counting as income
-- Self transfers between your own bank accounts, which move both balances without counting as spending
-- Reports with inflow/outflow/savings, an outflow mix and per-Type breakdowns, week-/month-/year-on-year
-  trends, and a budget-vs-actual chart per expense SubType
-- Budget Planner for monthly expense-SubType budgets, usage percentage, projected spend, and early warning states;
-  a new month can copy last month's budget in one tap
-- Investment holdings — stocks, mutual funds, gold, land, property, PF, fixed deposits, bonds and Post Office
-  schemes — grouped by type with invested/current/net-gain, optionally sub-grouped by the year or month you
-  invested, feeding the Overview's asset-allocation donut
-- Holdings that pay you back — Post Office schemes, fixed deposits and bonds — credit their bank on schedule
-  until their last paying day, showing interest earned rather than a paper gain, and counted once in net worth
-- Mutual funds bought as a SIP take their own monthly instalment from a chosen bank when the balance covers it
-- Vacations — tag any expense to a trip and it still counts as a normal expense while also rolling up under the
-  trip, with a per-SubType breakdown and an optional trip budget
-- Loans and card EMIs with a suggested EMI, reducing-balance interest/principal split, months left and closure
-  month worked out from the outstanding balance (a regular final EMI closes the loan). The interest paid before
-  you started recording EMIs is read from the loan's own schedule, walked until it has repaid the gap between
-  the original principal and the balance you entered
-- Credit-card EMIs settled as part of the card bill: paying the card asks which EMIs the payment covered and
-  settles each one's instalment for the month, updating the card and the EMI together. The bill stays one
-  entry in the ledger -- the instalment it carried is named on the payment rather than listed beside it
-- AutoPay subscriptions that take their own payment from the bank you attach, only when the balance covers it,
-  and stay listed under Upcoming payments when it doesn't
-- Account, credit-card and food-card tracking with per-account minimum balances; an account's name, opening
-  balance and card limit can be corrected later to match your bank statement
-- **Adjust balance**, on a bank account and on a credit card alike, for when the app and the statement
-  disagree. You type the size of the correction: `+500` raises a bank balance by ₹500, and on a card `+500`
-  means ₹500 more owed. It is written as its own transaction, so deleting it undoes the correction, and it
-  counts as neither spending nor income. On a card it corrects what was spent; an EMI sitting on that card
-  keeps its own balance and is untouched
-- An **EMI** SubType under both Loan and Expense: choosing it offers the instalments still running and ties
-  the payment to the one you pick, the way AutoPay does. Under Loan it offers your loans; under Expense it
-  offers the EMIs sitting on your cards
-- An AutoPay can be deleted without losing the transactions it already made
-- Custom Types and SubTypes
-- **What's new**, which opens on the newest release and keeps older ones folded away, with a dot in the
-  sidebar until you have read the latest
-- Built-in FAQ explaining how each figure is calculated
-- Import transactions from a spreadsheet; new users can type new accounts, Types, and SubTypes directly in the
-  template
-- Local profile and display settings
-- Automatic local backups (every 30 minutes and on shutdown)
+### Every day
+
+- **Overview**: available cash on a seal that fills in as the month goes, card outstanding, outflow and inflow,
+  the month's spending mix, budget guardrails, cashflow, net worth, asset allocation and an emergency-fund
+  runway. A bell lists only what needs attention: a card near your own alert level, an EMI, bill, AutoPay or
+  premium due soon (and gone once it is paid), a policy about to lapse, transactions with no category.
+- **Record** a spend from anywhere. On a phone it sits in the middle of the bottom bar. Add transaction opens
+  on your default account, suggests shops from your own history as you type, and can make a new SubType, such
+  as Silver, without leaving the form.
+- **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
+  date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
+  filters show, undo after delete, add again, and multi-select delete.
+- **Refunds** tied to the purchase they came from, so money back reduces that purchase's category instead of
+  counting as income.
+- **Self transfers** between your own accounts move both balances and count as neither spending nor income.
+- **Simple mode**, for a phone: Overview, Transactions, Budget Planner and Accounts, with less on each.
+
+### Planning
+
+- **Budget Planner**: monthly budgets per SubType with usage, a month-end projection and early warnings. A new
+  month can copy last month's plan in one press.
+- **Reports**: inflow, outflow and savings, an outflow mix, per-Type breakdowns, week-, month- and year-on-year
+  trends, and budget against actual for each SubType.
+- **AutoPay**: subscriptions that come out monthly, quarterly or yearly until an end date, paid from the
+  account you choose, only when it can cover them, and never back-dated.
+- **Insurance**: each policy's kind, number, dates, cadence and premium, paid by the same rules as AutoPay,
+  with a warning on the card and in the bell before cover ends (30 days by default, set in Profile).
+- **Vacations**: tag a spend to a trip and it counts as normal spending while also adding up under the trip,
+  with a per-SubType breakdown and an optional trip budget.
+
+### What you own and owe
+
+- **Accounts**: bank accounts, credit cards and food cards, each with an optional minimum balance. A card shows
+  six months of what was spent on it. **Adjust balance**, on a bank account or a card, corrects the figure to
+  match your statement as a transaction of its own, which counts as neither spending nor income. Any account
+  can be the default for new transactions.
+- **Loans and card EMIs**: a suggested EMI, the interest and principal of each payment on a reducing balance,
+  months left and the closure month. Paying a card bill settles that month's instalment of the EMIs on it, in
+  one ledger entry. Loans group into Active and Closed by what is still owed, and deleting one keeps every
+  payment made towards it.
+- **Money lent**: who, how much and from which account; repayments come off what they owe. Neither counts as
+  spending or income.
+- **Investments**: mutual funds, stocks, gold, land, property, PF, fixed deposits, bonds, Post Office schemes,
+  and kinds of your own such as Silver, each with its own group and colour. Every investment payment goes into
+  a holding, so all the money you invest shows up here.
+  - Gold is counted in grams (24K or 22K) and stocks in shares, valued at prices you set; **Update prices**
+    shows each new value before you save.
+  - Post Office schemes, fixed deposits and bonds credit their bank on schedule and show interest earned.
+  - A mutual fund bought as a SIP takes its own monthly instalment from the bank you choose.
+
+### Around it
+
+- A **landing page** for signed-out visitors: the app's own banknote, turned as you scroll, with the sign-in on
+  its back. Its 3D libraries load only for signed-out visitors.
+- **What's new**, opening on the newest release, with a dot in the sidebar until you have read it.
+- A built-in **FAQ** explaining how each figure is worked out.
+- **Import** transactions from a spreadsheet, up to 1,000 rows a file; the template accepts new accounts,
+  Types and SubTypes typed straight in.
+- Custom Types and SubTypes; a SubType a holding uses cannot be deleted.
+- Light and dark themes, both meeting WCAG AA contrast, with body text at AAA.
+- Automatic local backups, every 30 minutes and on shutdown.
 
 ## How it works
 
-- **Frontend:** React 19 + Vite
-- **Backend:** Node.js + Fastify
-- **Database:** Postgres, either hosted (`DATABASE_URL`, Supabase in production) or in process under `data/`
-  when that variable is unset. One schema file serves both, so what the tests meet is the engine production runs.
+- **Frontend:** React 19 and Vite, with its own design system in `src/design`; the landing page uses three.js,
+  GSAP and Lenis in a separate chunk that signed-in visits never fetch
+- **Backend:** Node.js 24 and Fastify 5, with zod schemas shared with the client
+- **Database:** Postgres, either hosted (`DATABASE_URL`, Supabase in production) or PGlite in process under
+  `data/` when that variable is unset. One schema serves both, so what the tests meet is the engine production
+  runs.
 
 ### Accounts and privacy
 
@@ -109,7 +122,13 @@ Account deletion is history-safe:
 - Accounts that already have linked transactions are hidden from active screens so historical transactions and
   reports can still be calculated correctly.
 
-The profile section only allows saving once name, email, and age are filled with valid values.
+Signing in:
+
+- A session lasts 30 days. Changing your password signs out your other devices; if a session ends while the
+  app is open, it goes to the sign-in and says why.
+- Sign-in allows 10 attempts per 5 minutes from one address, and 10 failures for one email in 15 minutes
+  before that email has to wait.
+- The profile's email is also the sign-in email, so changing it asks for your current password.
 
 ## How money is counted
 
@@ -187,6 +206,18 @@ To run the frontend and backend with hot-reload while making changes:
 ```bash
 pnpm dev
 ```
+
+### Checks
+
+```bash
+pnpm typecheck
+```
+
+```bash
+pnpm test:qa
+```
+
+The QA suite runs against an in-memory Postgres, so it never touches `data/` or a hosted database.
 
 ## Stopping the app
 
