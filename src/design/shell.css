@@ -588,3 +588,9 @@
     opacity: 0;
   }
 }
+
+/* The ground the landing page is drawn on, held while its chunk arrives. */
+.landing-boot {
+  min-height: 100dvh;
+  background: var(--deep);
+}

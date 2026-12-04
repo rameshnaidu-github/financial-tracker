@@ -357,8 +357,8 @@ async function investmentKind(name: string) {
 /** Figures typed before the payments in a test, so payments after them count on top. */
 async function figuresTypedOn(investmentId: string, date: string) {
   await dbModule.db
-    .prepare("UPDATE investments SET invested_as_of = ?, value_as_of = ? WHERE id = ? AND user_id = ?")
-    .run(date, date, investmentId, dbModule.currentUserId());
+    .prepare("UPDATE investments SET invested_as_of = ?, value_as_of = ?, quantity_as_of = CASE WHEN shares IS NULL THEN NULL ELSE ? END WHERE id = ? AND user_id = ?")
+    .run(date, date, date, investmentId, dbModule.currentUserId());
 }
 
 test("lists every investment kind as an Investment SubType", async () => {
@@ -446,11 +446,16 @@ test("keeps a new investment kind like Silver as its own kind", async () => {
     subcategoryId: await subcategoryId("Investment", "Gold"),
     name: "QA gold coin",
     investedPaise: 10_000_00,
-    currentValuePaise: 10_000_00
+    // Sent as "other", the schema cannot know yet that this is gold, so it still wants a figure;
+    // once the server reads the SubType the holding is gold and is valued at the gram instead.
+    currentValuePaise: 10_000_00,
+    shares: 1.25,
+    purity: "24k",
+    unitPricePaise: 8_000_00
   });
   assert(coin.type === "gold" && coin.subcategoryId === null, "A SubType standing for a built-in kind sets that type.");
 
-  const moved = await services.updateInvestment(bar.id, { type: "gold" });
+  const moved = await services.updateInvestment(bar.id, { type: "gold", shares: 50, purity: "24k" });
   assert(moved.type === "gold" && moved.subcategoryId === null, "Moving to a built-in kind leaves the old kind behind.");
   const back = await services.updateInvestment(bar.id, { type: "other", subcategoryId: silver.id });
   assert(back.subcategoryId === silver.id, "And it can be moved back.");
@@ -464,13 +469,13 @@ test("links an investment only to a holding of its own kind", async () => {
   const suffix = randomUUID().slice(0, 6);
   const account = await services.createAccount({ name: `QA Invest From ${suffix}`, type: "bank", startingBalancePaise: 10_00_000_00 });
   const fund = await services.createInvestment({ type: "mutual_funds", name: `QA fund ${suffix}`, investedPaise: 1_000_00, currentValuePaise: 1_000_00 });
-  const stock = await services.createInvestment({ type: "stocks", name: `QA stock ${suffix}`, investedPaise: 2_000_00, currentValuePaise: 2_000_00 });
+  const stock = await services.createInvestment({ type: "stocks", name: `QA stock ${suffix}`, investedPaise: 2_000_00, shares: 10, unitPricePaise: 200_00 });
   const silver = await investmentKind("Silver");
   const bar = await services.createInvestment({ type: "other", subcategoryId: silver.id, name: `QA bar ${suffix}`, investedPaise: 0, currentValuePaise: 0 });
   for (const id of [fund.id, stock.id, bar.id]) await figuresTypedOn(id, "2026-09-30");
 
   const invest = await typeId("Investment");
-  const pay = (subcategory: string, investmentId: string, amountPaise: number) =>
+  const pay = (subcategory: string, investmentId: string, amountPaise: number, investmentQuantity?: number) =>
     services.createTransaction({
       date: "2026-10-10",
       accountId: account.id,
@@ -480,7 +485,8 @@ test("links an investment only to a holding of its own kind", async () => {
       amountPaise,
       direction: "outflow",
       kind: "investment",
-      investmentId
+      investmentId,
+      investmentQuantity
     });
   const stocksSub = await subcategoryId("Investment", "Stocks");
 
@@ -502,7 +508,7 @@ test("links an investment only to a holding of its own kind", async () => {
     })
   );
 
-  const bought = await pay(stocksSub, stock.id, 750_00);
+  const bought = await pay(stocksSub, stock.id, 750_00, 3);
   assert((await holding(stock.id)).investedPaise === 2_750_00, "A Stocks payment adds to the stock.");
   assert((await holding(fund.id)).investedPaise === 1_000_00, "And to nothing else.");
   const melted = await pay(silver.id, bar.id, 3_000_00);
@@ -537,17 +543,27 @@ test("creates a holding from an investment transaction", async () => {
       ...input
     });
 
-  const first = await pay({ newInvestment: { name: `QA gold ETF ${suffix}` } });
+  await assertRejects("a new gold holding with no grams", async () =>
+    await pay({ newInvestment: { name: `QA gold no grams ${suffix}`, purity: "22k" } })
+  );
+  await assertRejects("a new gold holding with no purity", async () =>
+    await pay({ newInvestment: { name: `QA gold no purity ${suffix}` }, investmentQuantity: 6.5 })
+  );
+  const first = await pay({ newInvestment: { name: `QA gold ETF ${suffix}`, purity: "22k" }, investmentQuantity: 6.5 });
   const made = (await services.listInvestments()).find((item) => item.name === `QA gold ETF ${suffix}`);
   assert(made, "The holding is created.");
-  assert(made.type === "gold", `Of the payment's kind: ${made.type}`);
-  assert(made.investedPaise === 50_000_00 && made.currentValuePaise === 50_000_00, `Holding the payment: ${made.investedPaise}/${made.currentValuePaise}`);
+  assert(made.type === "gold" && made.purity === "22k", `Of the payment's kind and purity: ${made.type} ${made.purity}`);
+  assert(made.quantity === 6.5 && made.quantityUnit === "g", `Holding the grams it bought: ${made.quantity}`);
+  // Valued at the 22K price when there is one; until then, at what was paid.
+  const expectedValue = made.unitPricePaise ? Math.round(6.5 * made.unitPricePaise) : 50_000_00;
+  assert(made.investedPaise === 50_000_00 && made.currentValuePaise === expectedValue, `Holding the payment: ${made.investedPaise}/${made.currentValuePaise}`);
   assert(made.purchaseDate === "2026-11-02", "Bought the day it was paid for.");
   const linked = await services.listTransactions({ from: "2026-11-02", to: "2026-11-02" });
   assert(linked.find((row) => row.id === first.transaction?.id)?.investmentId === made.id, "And the payment is linked to it.");
 
-  const more = await pay({ date: "2026-11-20", amountPaise: 5_000_00, investmentId: made.id });
+  const more = await pay({ date: "2026-11-20", amountPaise: 5_000_00, investmentId: made.id, investmentQuantity: 0.6 });
   assert((await holding(made.id)).investedPaise === 55_000_00, "A later payment into it adds on top.");
+  assert((await holding(made.id)).quantity === 7.1, `And its grams: ${(await holding(made.id)).quantity}`);
 
   const silver = await investmentKind("Silver");
   const silverFirst = await pay({ subcategoryId: silver.id, newInvestment: { name: `QA silver ${suffix}` } });
@@ -566,6 +582,178 @@ test("creates a holding from an investment transaction", async () => {
   await services.deleteInvestment(made.id);
   await services.deleteInvestment(silverMade.id);
   await services.deleteSubcategory(silver.id);
+});
+
+test("values gold by grams at the price of its purity", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  await services.updateInvestmentPrices({ gold: { "24k": 8_000_00, "22k": 7_300_00 } });
+  const make = (name: string, purity: "24k" | "22k", grams: number) =>
+    services.createInvestment({ type: "gold", name: `QA ${name} ${suffix}`, investedPaise: 10_000_00, shares: grams, purity });
+  const coin = await make("coin", "24k", 10);
+  const chain = await make("chain", "22k", 20);
+  const ring = await make("ring", "22k", 5.5);
+  assert(coin.currentValuePaise === 80_000_00 && coin.valuedAtPrice, `10 g of 24K at 8,000: ${coin.currentValuePaise}`);
+  assert(chain.currentValuePaise === 1_46_000_00, `20 g of 22K at 7,300: ${chain.currentValuePaise}`);
+  assert(ring.currentValuePaise === 40_150_00, `5.5 g of 22K at 7,300: ${ring.currentValuePaise}`);
+  assert(ring.quantity === 5.5 && ring.quantityUnit === "g" && ring.purity === "22k", "Grams and purity are shown.");
+  assert(ring.unitPricePaise === 7_300_00 && ring.priceAsOf === currentIsoDateForTests(), `Valued at the 22K price of today: ${ring.unitPricePaise} ${ring.priceAsOf}`);
+
+  const after = await services.updateInvestmentPrices({ gold: { "22k": 7_500_00 } });
+  const find = (id: string) => after.investments.find((item) => item.id === id);
+  assert(find(chain.id)?.currentValuePaise === 1_50_000_00, `A new 22K price revalues the chain: ${find(chain.id)?.currentValuePaise}`);
+  assert(find(ring.id)?.currentValuePaise === 41_250_00, `And the ring: ${find(ring.id)?.currentValuePaise}`);
+  assert(find(coin.id)?.currentValuePaise === 80_000_00, "And leaves 24K gold where it was.");
+  assert(after.goldPrices["22k"]?.pricePaise === 7_500_00 && after.goldPrices["24k"]?.pricePaise === 8_000_00, "Both prices are returned.");
+
+  // A price typed in the form while adding gold is the household's price from then on.
+  const bar = await services.createInvestment({ type: "gold", name: `QA bar ${suffix}`, investedPaise: 8_000_00, shares: 1, purity: "24k", unitPricePaise: 8_100_00 });
+  assert(bar.currentValuePaise === 8_100_00, `A gram at the price typed: ${bar.currentValuePaise}`);
+  assert((await holding(coin.id)).currentValuePaise === 81_000_00, "And every 24K holding moves with it.");
+  assert((await services.getGoldPrices())["24k"]?.pricePaise === 8_100_00, "Kept as the 24K price.");
+
+  await assertRejects("a gold price of nothing", async () => await services.updateInvestmentPrices({ gold: { "24k": 0 } }));
+  await assertRejects("no prices at all", async () => await services.updateInvestmentPrices({}));
+  for (const item of [coin, chain, ring, bar]) await services.deleteInvestment(item.id);
+});
+
+test("values a stock by its shares at its own price", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const infosys = await services.createInvestment({ type: "stocks", name: `QA Infosys ${suffix}`, investedPaise: 20_000_00, shares: 10, unitPricePaise: 2_500_00 });
+  const itc = await services.createInvestment({ type: "stocks", name: `QA ITC ${suffix}`, investedPaise: 1_600_00, shares: 4, unitPricePaise: 450_00 });
+  assert(infosys.currentValuePaise === 25_000_00 && infosys.quantityUnit === "shares", `10 shares at 2,500: ${infosys.currentValuePaise}`);
+  assert(infosys.gainPaise === 5_000_00, "Gain is the value at the price less what went in.");
+
+  const after = await services.updateInvestmentPrices({ stocks: [{ investmentId: infosys.id, pricePaise: 2_750_00 }] });
+  assert(after.investments.find((item) => item.id === infosys.id)?.currentValuePaise === 27_500_00, "A new price revalues that stock.");
+  assert(after.investments.find((item) => item.id === infosys.id)?.priceAsOf === currentIsoDateForTests(), "As of today.");
+  assert((await holding(itc.id)).currentValuePaise === 1_800_00, "And no other stock.");
+
+  const gold = await services.createInvestment({ type: "gold", name: `QA not a stock ${suffix}`, investedPaise: 1_00, shares: 1, purity: "24k" });
+  await assertRejects("a price per share for gold", async () =>
+    await services.updateInvestmentPrices({ stocks: [{ investmentId: gold.id, pricePaise: 100_00 }] })
+  );
+  assert((await holding(infosys.id)).currentValuePaise === 27_500_00, "A refused batch changes nothing.");
+  for (const item of [infosys, itc, gold]) await services.deleteInvestment(item.id);
+});
+
+test("adds a payment's grams or shares to its holding", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const account = await services.createAccount({ name: `QA Units ${suffix}`, type: "bank", startingBalancePaise: 10_00_000_00 });
+  const invest = await typeId("Investment");
+  const stocksSub = await subcategoryId("Investment", "Stocks");
+  const goldSub = await subcategoryId("Investment", "Gold");
+  const pay = (subcategory: string, investmentId: string, date: string, amountPaise: number, investmentQuantity?: number) =>
+    services.createTransaction({
+      date, accountId: account.id, method: "upi", typeId: invest, subcategoryId: subcategory,
+      amountPaise, direction: "outflow", kind: "investment", investmentId, investmentQuantity
+    });
+
+  const stock = await services.createInvestment({ type: "stocks", name: `QA TCS ${suffix}`, investedPaise: 20_000_00, shares: 10, unitPricePaise: 2_000_00 });
+  await figuresTypedOn(stock.id, "2026-09-30");
+  await dbModule.db.prepare("UPDATE investments SET price_as_of = ? WHERE id = ? AND user_id = ?").run("2026-10-01", stock.id, dbModule.currentUserId());
+
+  const bought = await pay(stocksSub, stock.id, "2026-10-10", 12_500_00, 5);
+  let now = await holding(stock.id);
+  assert(now.quantity === 15, `Five shares bought on top of ten: ${now.quantity}`);
+  assert(now.unitPricePaise === 2_500_00 && now.priceAsOf === "2026-10-10", `The newest purchase sets the price: ${now.unitPricePaise} ${now.priceAsOf}`);
+  assert(now.currentValuePaise === 37_500_00 && now.investedPaise === 32_500_00, `Fifteen at 2,500, from 32,500 put in: ${now.currentValuePaise}/${now.investedPaise}`);
+
+  const older = await pay(stocksSub, stock.id, "2026-10-05", 3_000_00, 1);
+  now = await holding(stock.id);
+  assert(now.quantity === 16 && now.unitPricePaise === 2_500_00, `An older purchase adds its share but not its price: ${now.quantity} ${now.unitPricePaise}`);
+  const before = await pay(stocksSub, stock.id, "2026-09-20", 2_000_00, 1);
+  assert((await holding(stock.id)).quantity === 16, "A purchase on or before the day the count was typed is already in it.");
+
+  const listed = await services.listTransactions({ from: "2026-10-10", to: "2026-10-10" });
+  assert(listed.find((row) => row.id === bought.transaction?.id)?.investmentQuantity === 5, "The payment shows what it bought.");
+  await services.updateTransaction(bought.transaction?.id ?? "", { note: "QA note" });
+  assert((await holding(stock.id)).quantity === 16, "Editing a note keeps the shares.");
+  await services.updateTransaction(bought.transaction?.id ?? "", { investmentQuantity: 6 });
+  assert((await holding(stock.id)).quantity === 17, "Correcting the count moves the holding.");
+  await services.updateTransaction(bought.transaction?.id ?? "", { subcategoryId: await subcategoryId("Investment", "Mutual Funds") });
+  assert((await holding(stock.id)).quantity === 11, `Refiled elsewhere, its shares leave too: ${(await holding(stock.id)).quantity}`);
+
+  await services.updateInvestmentPrices({ gold: { "22k": 7_000_00 } });
+  const chain = await services.createInvestment({ type: "gold", name: `QA chain ${suffix}`, investedPaise: 70_000_00, shares: 10, purity: "22k" });
+  await figuresTypedOn(chain.id, "2026-09-30");
+  const jeweller = await pay(goldSub, chain.id, "2026-10-12", 20_000_00, 2);
+  const grown = await holding(chain.id);
+  assert(grown.quantity === 12 && grown.currentValuePaise === 84_000_00, `Two grams more at 7,000: ${grown.quantity} ${grown.currentValuePaise}`);
+  assert((await services.getGoldPrices())["22k"]?.pricePaise === 7_000_00, "A jeweller's bill never sets the gold price.");
+
+  for (const row of [bought, older, before, jeweller]) await services.deleteTransaction(row.transaction?.id ?? "");
+  await services.deleteInvestment(stock.id);
+  await services.deleteInvestment(chain.id);
+});
+
+test("asks grams and shares for gold and stocks", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  await services.updateInvestmentPrices({ gold: { "24k": 8_000_00 } });
+  await assertRejectsWithMessage("gold with no grams", async () =>
+    await services.createInvestment({ type: "gold", name: `QA g ${suffix}`, investedPaise: 1_00, purity: "24k" }), "grams");
+  await assertRejectsWithMessage("gold with no purity", async () =>
+    await services.createInvestment({ type: "gold", name: `QA g ${suffix}`, investedPaise: 1_00, shares: 2 }), "24K or 22K");
+  await assertRejectsWithMessage("a stock with no shares", async () =>
+    await services.createInvestment({ type: "stocks", name: `QA s ${suffix}`, investedPaise: 1_00, unitPricePaise: 1_00 }), "shares");
+  await assertRejectsWithMessage("a stock with no price", async () =>
+    await services.createInvestment({ type: "stocks", name: `QA s ${suffix}`, investedPaise: 1_00, shares: 3 }), "price of one share");
+  await assertRejects("a purity on a stock", async () =>
+    await services.createInvestment({ type: "stocks", name: `QA s ${suffix}`, investedPaise: 1_00, shares: 3, unitPricePaise: 1_00, purity: "24k" }));
+  await assertRejects("a price per unit on land", async () =>
+    await services.createInvestment({ type: "land", name: `QA l ${suffix}`, investedPaise: 1_00, currentValuePaise: 1_00, unitPricePaise: 1_00 }));
+
+  // With no 22K price yet, a 22K holding has to bring one.
+  const kept = await dbModule.db.prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = 'gold_price_22k'").get(dbModule.currentUserId());
+  await dbModule.db.prepare("DELETE FROM user_settings WHERE user_id = ? AND key = 'gold_price_22k'").run(dbModule.currentUserId());
+  try {
+    await assertRejectsWithMessage("22K gold with no 22K price", async () =>
+      await services.createInvestment({ type: "gold", name: `QA g ${suffix}`, investedPaise: 1_00, shares: 2, purity: "22k" }), "22K");
+    const priced = await services.createInvestment({ type: "gold", name: `QA g22 ${suffix}`, investedPaise: 1_00, shares: 2, purity: "22k", unitPricePaise: 7_000_00 });
+    assert(priced.currentValuePaise === 14_000_00, "Bringing the price is enough.");
+    await services.deleteInvestment(priced.id);
+  } finally {
+    if (kept) {
+      await dbModule.db
+        .prepare("INSERT INTO user_settings (user_id, key, value) VALUES (?, 'gold_price_22k', ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value")
+        .run(dbModule.currentUserId(), (kept as { value: string }).value);
+    }
+  }
+
+  const account = await services.createAccount({ name: `QA Ask ${suffix}`, type: "bank", startingBalancePaise: 1_00_000_00 });
+  const coin = await services.createInvestment({ type: "gold", name: `QA coin ${suffix}`, investedPaise: 8_000_00, shares: 1, purity: "24k" });
+  const payment = {
+    date: "2026-11-02", accountId: account.id, method: "upi" as const, typeId: await typeId("Investment"),
+    subcategoryId: await subcategoryId("Investment", "Gold"), amountPaise: 8_000_00,
+    direction: "outflow" as const, kind: "investment" as const, investmentId: coin.id
+  };
+  await assertRejectsWithMessage("a gold payment with no grams", async () => await services.createTransaction(payment), "grams");
+  await assertRejects("grams with no holding", async () =>
+    await services.createTransaction({ ...payment, investmentId: undefined, investmentQuantity: 1 }));
+  const paid = await services.createTransaction({ ...payment, investmentQuantity: 1 });
+  // A payment from before grams were asked is still editable for its note.
+  await dbModule.db.prepare("UPDATE investment_payments SET quantity = NULL WHERE transaction_id = ? AND user_id = ?").run(paid.transaction?.id ?? "", dbModule.currentUserId());
+  await services.updateTransaction(paid.transaction?.id ?? "", { note: "QA old payment" });
+  await services.deleteTransaction(paid.transaction?.id ?? "");
+  await services.deleteInvestment(coin.id);
+});
+
+test("keeps a holding without a quantity at its typed value", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  await services.updateInvestmentPrices({ gold: { "24k": 8_000_00 } });
+  const old = await services.createInvestment({ type: "gold", name: `QA old gold ${suffix}`, investedPaise: 40_000_00, shares: 6, purity: "24k" });
+  // As it was before grams were asked: a value typed in, no grams, no purity.
+  await dbModule.db
+    .prepare("UPDATE investments SET shares = NULL, purity = NULL, quantity_as_of = NULL, current_value_paise = ? WHERE id = ? AND user_id = ?")
+    .run(55_000_00, old.id, dbModule.currentUserId());
+  const before = await holding(old.id);
+  assert(!before.valuedAtPrice && before.quantity === null, "With no grams it is not valued at a price.");
+  assert(before.currentValuePaise === 55_000_00, `It keeps the value typed in: ${before.currentValuePaise}`);
+
+  await assertRejectsWithMessage("an edit that does not give the grams", async () =>
+    await services.updateInvestment(old.id, { name: `QA old gold renamed ${suffix}` }), "grams");
+  const counted = await services.updateInvestment(old.id, { shares: 7, purity: "24k" });
+  assert(counted.valuedAtPrice && counted.quantity === 7 && counted.currentValuePaise === 56_000_00, `Given grams, it is valued at the price: ${counted.currentValuePaise}`);
+  await services.deleteInvestment(old.id);
 });
 
 test("keeps a SubType that a holding uses", async () => {
@@ -1970,10 +2158,12 @@ test("tracks investment holdings with computed gain and validation", async () =>
     type: "stocks",
     name: "QA Reliance",
     investedPaise: 1_00_000_00,
-    currentValuePaise: 1_35_000_00,
+    // 12.5 shares at 10,800 a share: worth 1,35,000.
+    unitPricePaise: 10_800_00,
     shares: 12.5,
     purchaseDate: "2026-03-15"
   });
+  assert(stock.currentValuePaise === 1_35_000_00 && stock.valuedAtPrice, `A stock is worth its shares at its price: ${stock.currentValuePaise}`);
   assert(stock.gainPaise === 35_000_00, "Gain should be current minus invested.");
   assert(stock.gainPercent === 35, "Gain percent should be computed.");
   assert(stock.typeLabel === "Stocks", "Type label should resolve from metadata.");
@@ -2014,13 +2204,14 @@ test("tracks investment holdings with computed gain and validation", async () =>
   const fdAfter = (await services.listInvestments()).find((item) => item.id === fd.id);
   assert(fdAfter?.payoutCreditedPaise === 10_000_00, `Two credits of 5,000 should read as 10,000 earned, got ${fdAfter?.payoutCreditedPaise}.`);
 
-  const updated = await services.updateInvestment(stock.id, { currentValuePaise: 90_000_00 });
-  assert(updated.gainPaise === -10_000_00, "Updating current value should recompute the gain.");
+  const updated = await services.updateInvestment(stock.id, { unitPricePaise: 7_200_00 });
+  assert(updated.gainPaise === -10_000_00, "Updating the price should recompute the value and the gain.");
   assert(updated.shares === 12.5, "Untouched shares should persist across an update.");
   assert(updated.purchaseDate === "2026-03-15", "Untouched purchase date should persist across an update.");
 
   const reshared = await services.updateInvestment(stock.id, { shares: 20, purchaseDate: "2026-04-01" });
   assert(reshared.shares === 20 && reshared.purchaseDate === "2026-04-01", "Shares and date should be updatable.");
+  assert(reshared.currentValuePaise === 20 * 7_200_00, `More shares at the same price are worth more: ${reshared.currentValuePaise}`);
 
   const list = await services.listInvestments();
   assert(list.length >= 2, "Investments should be listed.");
@@ -2325,14 +2516,18 @@ test("computes net worth, asset allocation, cashflow and runway", async () => {
     type: "stocks",
     name: `QA Wealth Stock ${suffix}`,
     investedPaise: 1_00_000_00,
-    currentValuePaise: 1_50_000_00
+    shares: 10,
+    unitPricePaise: 15_000_00
   });
-  await services.createInvestment({
+  const wealthGold = await services.createInvestment({
     type: "gold",
     name: `QA Wealth Gold ${suffix}`,
     investedPaise: 50_000_00,
-    currentValuePaise: 60_000_00
+    shares: 10,
+    purity: "22k",
+    unitPricePaise: 6_000_00
   });
+  assert(wealthGold.currentValuePaise === 60_000_00, `Ten grams at 6,000 a gram: ${wealthGold.currentValuePaise}`);
   await services.createInvestment({
     type: "fd",
     name: `QA Wealth FD ${suffix}`,
@@ -5705,14 +5900,21 @@ test("what an edit switches off stays off", async () => {
   // And a holding's small optional fields.
   const holding = await services.createInvestment({
     type: "stocks", name: `QA Clear Shares ${suffix}`, investedPaise: 10_000_00,
-    currentValuePaise: 11_000_00, shares: 10, purchaseDate: "2025-04-01", note: "a note"
+    unitPricePaise: 1_100_00, shares: 10, purchaseDate: "2025-04-01", note: "a note"
   });
-  await services.updateInvestment(holding.id, { type: "stocks", shares: null, purchaseDate: null, note: null });
+  await services.updateInvestment(holding.id, { type: "stocks", purchaseDate: null, note: null });
   const bare = (await services.listInvestments()).find((item) => item.id === holding.id);
   assert(
-    bare?.shares === null && bare?.purchaseDate === null && bare?.note === null,
-    "A holding's shares, date and note must all be clearable."
+    bare?.shares === 10 && bare?.purchaseDate === null && bare?.note === null,
+    "A holding's date and note must be clearable."
   );
+  // A stock is counted in shares, so its count is the one thing that cannot be switched off.
+  await assertRejects("a stock with its shares cleared", async () =>
+    await services.updateInvestment(holding.id, { type: "stocks", shares: null })
+  );
+  // Moved to a kind that has no units, it drops them.
+  const land = await services.updateInvestment(holding.id, { type: "land", shares: null, currentValuePaise: 11_000_00 });
+  assert(land.shares === null && land.unitPricePaise === null && land.currentValuePaise === 11_000_00, "A holding moved off stocks drops its shares and price.");
 });
 
 test("every query against a table that carries a person is scoped to that person", async () => {

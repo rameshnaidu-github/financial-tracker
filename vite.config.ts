@@ -29,8 +29,16 @@ export default defineConfig({
     rollupOptions: {
       output: {
         // Libraries and the icon set change rarely: separate chunks stay cached across app updates.
+        // three.js, GSAP and Lenis are only the landing page's, so they stay out of `vendor` and go
+        // with it: nobody signed in downloads them.
         manualChunks: (id) =>
-          id.includes("@phosphor-icons") ? "icons" : id.includes("node_modules") ? "vendor" : undefined
+          id.includes("@phosphor-icons")
+            ? "icons"
+            : /node_modules\/(\.pnpm\/)?(three|gsap|lenis)[@/]/.test(id)
+              ? "landing-libs"
+              : id.includes("node_modules")
+                ? "vendor"
+                : undefined
       }
     }
   }

@@ -46,7 +46,10 @@ import {
 } from "./ui-icons";
 import {
   createContext,
+  Fragment,
   FormEvent,
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useContext,
@@ -59,6 +62,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
+import { SignInForm } from "./sign-in-form";
 import { Api, withoutCleared } from "./api";
 import {
   MONTH_CHOICES,
@@ -113,6 +117,8 @@ import type {
   CategoryType,
   CreateTransactionPayload,
   Investment,
+  GoldPrices,
+  GoldPurity,
   InsurancePolicy,
   LentLoan,
   InvestmentType,
@@ -818,28 +824,6 @@ const TRANSACTION_PAGE_SIZE = 10;
  * `node server/account.ts create <email>`.
  */
 function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [passwordShown, setPasswordShown] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await Api.signIn(email.trim(), password);
-      onSignedIn();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not sign in.");
-      setPassword("");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="sign-in-page">
       {/* The month's own seal, at the size of the wall: the first thing the app shows you is
@@ -851,54 +835,18 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
         <RupeeMark />
         <h1>Financial Tracker</h1>
         <p className="sign-in-lead">Sign in to see your money.</p>
-        <form className="sign-in-form" onSubmit={submit}>
-          <label className="control-field">
-            <span className="control-label">Email</span>
-            <input
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              autoComplete="username"
-              required
-              autoFocus
-            />
-          </label>
-          <label className="control-field password-field">
-            <span className="control-label">Password</span>
-            <input
-              type={passwordShown ? "text" : "password"}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
-              required
-            />
-            {/* A button, not a checkbox: it does something rather than recording a preference, and
-                it must not submit the form it sits inside. aria-pressed carries the state to a
-                screen reader, which cannot see the icon change. */}
-            <button
-              type="button"
-              className="password-reveal"
-              onClick={() => setPasswordShown((shown) => !shown)}
-              aria-pressed={passwordShown}
-              aria-label={passwordShown ? "Hide password" : "Show password"}
-              title={passwordShown ? "Hide password" : "Show password"}
-            >
-              {passwordShown ? <EyeSlash size={18} /> : <Eye size={18} />}
-            </button>
-          </label>
-          {error && (
-            <p className="sign-in-error" role="alert">
-              {error}
-            </p>
-          )}
-          <button type="submit" className="primary-action sign-in-submit" disabled={busy || !email || !password}>
-            {busy ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
+        <SignInForm onSignedIn={onSignedIn} autoFocus />
       </div>
     </div>
   );
 }
+
+/*
+ * The landing page, for whoever is signed out. Its own chunk, with three.js, GSAP and Lenis in
+ * it, so nobody signed in ever downloads them. If the chunk cannot be fetched, the plain sign-in
+ * screen stands in: being able to sign in matters more than the note.
+ */
+const Landing = lazy(() => import("./landing/Landing").catch(() => ({ default: SignInScreen })));
 
 export default function App() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
@@ -1165,6 +1113,7 @@ export default function App() {
   const insurancePolicies = bootstrap?.insurancePolicies ?? [];
   const lentLoans = bootstrap?.lentLoans ?? [];
   const investments = bootstrap?.investments ?? [];
+  const goldPrices: GoldPrices = bootstrap?.goldPrices ?? { "24k": null, "22k": null };
   const vacations = bootstrap?.vacations ?? [];
   const categoryTypes = bootstrap?.categoryTypes ?? [];
   const categories = flattenSubcategories(categoryTypes);
@@ -1393,16 +1342,19 @@ export default function App() {
 
   if (signedIn === false) {
     // No film in front of the sign-in. It is a tour of somebody's money, shown to whoever opens
-    // the address; it belongs behind the password, not in front of it.
+    // the address; it belongs behind the password, not in front of it. The landing page shows
+    // the app's own note and a sample household instead, and nobody's real figures.
     return (
       <>
-        <SignInScreen
-          onSignedIn={() => {
-            setSignedIn(true);
-            setLoading(true);
-            setRefreshKey((key) => key + 1);
-          }}
-        />
+        <Suspense fallback={<div className="landing-boot" />}>
+          <Landing
+            onSignedIn={() => {
+              setSignedIn(true);
+              setLoading(true);
+              setRefreshKey((key) => key + 1);
+            }}
+          />
+        </Suspense>
       </>
     );
   }
@@ -1517,6 +1469,7 @@ export default function App() {
         return (
         <InvestmentsPage
                       investments={investments}
+                      goldPrices={goldPrices}
                       categoryTypes={categoryTypes}
                       accounts={activeAccounts}
                       grouping={holdingGrouping}
@@ -2650,7 +2603,10 @@ function TransactionEntryForm({
     vacationId: "",
     lentLoanId: "",
     newSubType: "",
-    newHolding: ""
+    newHolding: "",
+    /* What the payment bought, for gold (grams) and stocks (shares). */
+    units: "",
+    purity: "" as GoldPurity | ""
   });
 
   useEffect(() => {
@@ -2736,6 +2692,26 @@ function TransactionEntryForm({
   const holdingExample =
     (selectedSubcategory && NEW_HOLDING_EXAMPLE[builtInInvestmentType(selectedSubcategory) ?? ""]) ??
     `${typedKind || "Silver"} coins`;
+  /* Gold is bought by the gram and a stock by the share, so a payment into either says how many:
+     that is what the holding is valued on. The holding decides when there is one; a new holding
+     takes its kind from the SubType. */
+  const chosenHolding =
+    asksHolding && !makesHolding ? holdings.find((holding) => holding.id === holdingChoice) : undefined;
+  const unitKind = chosenHolding
+    ? chosenHolding.type
+    : asksHolding
+      ? builtInInvestmentType(selectedSubcategory ?? { id: "", name: form.newSubType })
+      : undefined;
+  const unitType: PricedType | null = unitKind === "gold" || unitKind === "stocks" ? unitKind : null;
+  const asksPurity = makesHolding && unitType === "gold";
+  const unitsBought = Number(form.units);
+  /* A stock bought on or after its price's day sets that price: what one share cost here. */
+  const pricePerShare =
+    unitType === "stocks" && unitsBought > 0 && Number.isInteger(unitsBought) && parseAmountToPaise(form.amount) > 0
+      ? Math.round(parseAmountToPaise(form.amount) / unitsBought)
+      : 0;
+  const setsStockPrice =
+    pricePerShare > 0 && (!chosenHolding?.priceAsOf || form.date >= chosenHolding.priceAsOf);
   const isSelfTransferSelected = form.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
   const lending = lendingMovement(form.subcategoryId);
   const isExpenseSelected = selectedBehavior === "expense";
@@ -2764,6 +2740,8 @@ function TransactionEntryForm({
       if (makesHolding && !form.newHolding.trim()) {
         throw new Error("Name the new holding, so the Investments page can show it.");
       }
+      if (asksPurity && !form.purity) throw new Error("Choose whether this gold is 24K or 22K.");
+      const units = unitType ? readUnits(form.units, unitType) : undefined;
       let subcategoryId = form.subcategoryId;
       if (subcategoryId === NEW_SUBTYPE && selectedType) {
         const name = form.newSubType.trim();
@@ -2811,7 +2789,10 @@ function TransactionEntryForm({
         subscriptionId:
           form.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? form.subscriptionId || undefined : undefined,
         investmentId: asksHolding && !makesHolding ? holdingChoice || undefined : undefined,
-        newInvestment: makesHolding ? { name: form.newHolding.trim() } : undefined,
+        newInvestment: makesHolding
+          ? { name: form.newHolding.trim(), purity: asksPurity && form.purity ? form.purity : undefined }
+          : undefined,
+        investmentQuantity: units,
         vacationId: behavior === "expense" ? form.vacationId || undefined : undefined,
         cardEmiPayments:
           behavior === "card_payment" && settleCardEmis && cardEmiAllocations.length
@@ -3048,6 +3029,44 @@ function TransactionEntryForm({
           <small className="field-hint">On the Investments page under {kindName}</small>
         </label>
       )}
+      {asksPurity && (
+        <fieldset className="purity-field">
+          <legend>Purity</legend>
+          <div className="segmented-control" role="radiogroup" aria-label="Purity">
+            {GOLD_PURITY_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={form.purity === option.id}
+                className={form.purity === option.id ? "active" : ""}
+                onClick={() => setForm({ ...form, purity: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      {unitType && (
+        <label>
+          {unitType === "gold" ? "Grams" : "Shares"}
+          <input
+            value={form.units}
+            onChange={(event) => setForm({ ...form, units: event.target.value })}
+            placeholder={unitType === "gold" ? "0.000" : "0"}
+            inputMode={unitType === "gold" ? "decimal" : "numeric"}
+            required
+          />
+          <small className="field-hint">
+            {unitType === "gold"
+              ? `Added to the grams ${chosenHolding ? `in ${chosenHolding.name}` : "of the new holding"}`
+              : setsStockPrice
+                ? `${formatINR(pricePerShare)} a share, ${chosenHolding ? `the new price of ${chosenHolding.name}` : "its starting price"}`
+                : `Added to the shares ${chosenHolding ? `in ${chosenHolding.name}` : "of the new holding"}`}
+          </small>
+        </label>
+      )}
       {isExpenseSelected && vacations.length > 0 && (
         <label className="vacation-check">
           <input
@@ -3230,6 +3249,8 @@ type TransactionEditDraft = {
   loanPaymentType: LoanPaymentType;
   subscriptionId: string;
   investmentId: string;
+  /** Grams or shares the payment bought, when it went into gold or a stock. */
+  units: string;
   vacationId: string;
   lentLoanId: string;
   /** For a card payment: how much of it settled EMI installments running on that card. */
@@ -3506,6 +3527,7 @@ function TransactionsPage({
         loanPaymentType: transaction.loanPaymentType ?? undefined,
         subscriptionId: transaction.subscriptionId ?? undefined,
         investmentId: transaction.investmentId ?? undefined,
+        investmentQuantity: transaction.investmentQuantity ?? undefined,
         vacationId: transaction.vacationId ?? undefined
       });
       await loadPage();
@@ -3642,6 +3664,15 @@ function TransactionsPage({
           : editDraft.subcategoryId === LENT_SUBCATEGORY_ID && original?.subcategoryId === LENT_SUBCATEGORY_ID
             ? editDraft.lentLoanId
             : "";
+      /* Optional here: a payment from before grams and shares were asked may not know them. */
+      const linked =
+        behavior === "investment" ? holdings.find((holding) => holding.id === editDraft.investmentId) : undefined;
+      const unitType = linked?.type === "gold" || linked?.type === "stocks" ? linked.type : null;
+      const investmentQuantity = unitType
+        ? editDraft.units.trim()
+          ? readUnits(editDraft.units, unitType)
+          : null
+        : undefined;
       await Api.updateTransaction(editDraft.id, {
         date: editDraft.date,
         accountId: editDraft.accountId,
@@ -3663,6 +3694,7 @@ function TransactionsPage({
         subscriptionId:
           editDraft.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? editDraft.subscriptionId : "",
         investmentId: behavior === "investment" ? editDraft.investmentId : "",
+        investmentQuantity,
         vacationId: behavior === "expense" ? editDraft.vacationId : ""
       });
       setEditDraft(null);
@@ -4558,6 +4590,9 @@ function TransactionEditRow({
     behavior === "investment" && draftSubcategory
       ? holdings.filter((holding) => holdingIsOfKind(holding, draftSubcategory))
       : [];
+  const linkedHolding = kindHoldings.find((holding) => holding.id === draft.investmentId);
+  const linkedUnitType: PricedType | null =
+    linkedHolding?.type === "gold" || linkedHolding?.type === "stocks" ? linkedHolding.type : null;
   const isExpenseSelected = behavior === "expense";
   const isSelfTransferSelected = draft.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
   const isLending = Boolean(lendingMovement(draft.subcategoryId));
@@ -4750,6 +4785,17 @@ function TransactionEditRow({
                 </option>
               ))}
             </select>
+          </label>
+        )}
+        {linkedUnitType && (
+          <label>
+            {linkedUnitType === "gold" ? "Grams" : "Shares"}
+            <input
+              value={draft.units}
+              onChange={(event) => onChange({ ...draft, units: event.target.value })}
+              placeholder="Not recorded"
+              inputMode={linkedUnitType === "gold" ? "decimal" : "numeric"}
+            />
           </label>
         )}
         {isExpenseSelected && vacations.length > 0 && (
@@ -7952,6 +7998,7 @@ function LoanCard({
 
 function InvestmentsPage({
   investments,
+  goldPrices,
   categoryTypes,
   accounts,
   grouping,
@@ -7960,6 +8007,8 @@ function InvestmentsPage({
   requestConfirm
 }: {
   investments: Investment[];
+  /** The household's price for a gram of 24K and of 22K gold. */
+  goldPrices: GoldPrices;
   /** Where the kinds of investment come from: the SubTypes under the Investment Type. */
   categoryTypes: CategoryType[];
   accounts: Account[];
@@ -7978,6 +8027,8 @@ function InvestmentsPage({
     .filter((subcategory) => !builtInInvestmentType(subcategory));
   const [editing, setEditing] = useState<Investment | null>(null);
   const [adding, setAdding] = useState(false);
+  /* Which prices are being updated, and the row to start on when a card asked for it. */
+  const [pricing, setPricing] = useState<{ type: PricedType; focus?: string } | null>(null);
   const [chartTypeId, setChartTypeId] = useState<string>("all");
   const totalInvested = investments.reduce((sum, item) => sum + item.investedPaise, 0);
   const totalCurrent = investments.reduce((sum, item) => sum + item.currentValuePaise, 0);
@@ -8057,8 +8108,10 @@ function InvestmentsPage({
                   type={group.type}
                   items={group.items}
                   grouping={grouping}
+                  goldPrices={goldPrices}
                   onEdit={setEditing}
                   onDelete={remove}
+                  onUpdatePrices={setPricing}
                 />
               ))}
             </div>
@@ -8101,6 +8154,7 @@ function InvestmentsPage({
         <FormDialog title="Add investment" onClose={() => setAdding(false)}>
         <InvestmentForm
           investment={null}
+          goldPrices={goldPrices}
           bankAccounts={bankAccounts}
           ownKinds={ownKinds}
           kindParent={kindParent}
@@ -8120,6 +8174,7 @@ function InvestmentsPage({
           <InvestmentForm
             key={editing.id}
             investment={editing}
+            goldPrices={goldPrices}
             bankAccounts={bankAccounts}
             ownKinds={ownKinds}
             kindParent={kindParent}
@@ -8134,7 +8189,250 @@ function InvestmentsPage({
         </FormDialog>
       )}
 
+      {pricing && (
+        <FormDialog title={pricing.type === "gold" ? "Gold prices" : "Stock prices"} onClose={() => setPricing(null)}>
+          <UpdatePricesForm
+            type={pricing.type}
+            focus={pricing.focus}
+            goldPrices={goldPrices}
+            investments={investments}
+            onCancel={() => setPricing(null)}
+            onSaved={async (message) => {
+              setPricing(null);
+              await refresh();
+              showNotice(message);
+            }}
+          />
+        </FormDialog>
+      )}
+    </div>
+  );
+}
 
+/*
+ * The prices gold and stocks are valued at. Gold has two for the household, a gram of 24K and of
+ * 22K; each stock has its own. Every row shows what the holdings it values come to at the price
+ * typed, so the owner sees the change before saving it.
+ */
+function UpdatePricesForm({
+  type,
+  focus,
+  goldPrices,
+  investments,
+  onCancel,
+  onSaved
+}: {
+  type: PricedType;
+  /** A purity or a stock holding's id: the row to put the cursor in. */
+  focus?: string;
+  goldPrices: GoldPrices;
+  investments: Investment[];
+  onCancel: () => void;
+  onSaved: (message: string) => Promise<void>;
+}) {
+  const stocks = investments
+    .filter((item) => item.type === "stocks")
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const rows: { id: string; label: string; meta: string; held: Investment[]; pricePaise: number | null; asOf: string | null }[] =
+    type === "gold"
+      ? GOLD_PURITY_OPTIONS.map((option) => {
+          const held = investments.filter((item) => item.type === "gold" && item.purity === option.id && item.valuedAtPrice);
+          const grams = held.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
+          return {
+            id: option.id,
+            label: `${option.label}, a gram`,
+            meta: held.length
+              ? `${formatUnits(Math.round(grams * 1000) / 1000, "g")} in ${held.length} holding${held.length === 1 ? "" : "s"}`
+              : `No ${option.label} gold yet`,
+            held,
+            pricePaise: goldPrices[option.id]?.pricePaise ?? null,
+            asOf: goldPrices[option.id]?.asOf ?? null
+          };
+        })
+      : stocks.map((item) => ({
+          id: item.id,
+          label: item.name,
+          meta: item.quantity != null ? formatUnits(item.quantity, "shares") : "Shares not recorded",
+          held: item.quantity != null ? [item] : [],
+          pricePaise: item.unitPricePaise,
+          asOf: item.priceAsOf
+        }));
+  const [inputs, setInputs] = useState<Record<string, string>>(() =>
+    Object.fromEntries(rows.map((row) => [row.id, row.pricePaise ? priceInputFromPaise(row.pricePaise) : ""]))
+  );
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  /* A card asked for one price: start there. A tick late, because the dialog takes the focus
+     itself when it opens, and keeps the opener so the focus goes back to it on closing. */
+  useEffect(() => {
+    if (!focus) return;
+    const timer = window.setTimeout(() => inputRefs.current[focus]?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [focus]);
+
+  function typedPaise(id: string) {
+    const normalized = (inputs[id] ?? "").replace(/[₹,\s]/g, "");
+    const value = Number(normalized);
+    return normalized && Number.isFinite(value) && value > 0 ? Math.round(value * 100) : null;
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    try {
+      const changed: { id: string; label: string; pricePaise: number }[] = [];
+      for (const row of rows) {
+        const text = (inputs[row.id] ?? "").trim();
+        if (!text) {
+          if (row.pricePaise) throw new Error(`Enter a price for ${type === "gold" ? row.label.split(",")[0] : row.label}.`);
+          continue;
+        }
+        const pricePaise = strictAmountToPaise(text, type === "gold" ? `${row.label.split(",")[0]} price` : row.label);
+        if (pricePaise <= 0) throw new Error(`Enter a price above zero for ${row.label.split(",")[0]}.`);
+        if (pricePaise !== row.pricePaise) changed.push({ id: row.id, label: row.label.split(",")[0], pricePaise });
+      }
+      if (changed.length === 0) {
+        onCancel();
+        return;
+      }
+      setSaving(true);
+      await Api.updateInvestmentPrices(
+        type === "gold"
+          ? { gold: Object.fromEntries(changed.map((row) => [row.id, row.pricePaise])) }
+          : { stocks: changed.map((row) => ({ investmentId: row.id, pricePaise: row.pricePaise })) }
+      );
+      await onSaved(
+        changed.length === 1
+          ? `${changed[0].label} is now ${formatINR(changed[0].pricePaise)} ${type === "gold" ? "a gram" : "a share"}.`
+          : type === "gold"
+            ? "Gold prices updated."
+            : `Prices updated for ${changed.length} companies.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update the prices.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="stack-form loan-form" onSubmit={submit}>
+      {rows.length === 0 && <p className="field-hint">No stocks yet.</p>}
+      <div className="price-rows">
+        {rows.map((row) => {
+          const typed = typedPaise(row.id);
+          const now = row.held.reduce((sum, item) => sum + item.currentValuePaise, 0);
+          const next = typed
+            ? row.held.reduce((sum, item) => sum + Math.round((item.quantity ?? 0) * typed), 0)
+            : now;
+          const moved = row.held.length > 0 && typed !== null && typed !== row.pricePaise;
+          return (
+            <div className="price-row" key={row.id}>
+              <div className="price-row-name">
+                <strong>{row.label}</strong>
+                <span>
+                  {row.meta}
+                  {row.asOf ? ` · set ${formatShortDate(row.asOf)}` : ""}
+                </span>
+              </div>
+              <label className="price-row-input">
+                <span className="visually-hidden">
+                  {type === "gold" ? `Price of ${row.label}` : `Price per share of ${row.label}`}
+                </span>
+                <input
+                  value={inputs[row.id] ?? ""}
+                  onChange={(event) => setInputs({ ...inputs, [row.id]: event.target.value })}
+                  placeholder="₹0"
+                  inputMode="decimal"
+                  ref={(input) => {
+                    inputRefs.current[row.id] = input;
+                  }}
+                />
+              </label>
+              <div className={`price-row-value${moved ? " moved" : ""}`} aria-live="polite">
+                {row.held.length === 0 ? (
+                  <span>—</span>
+                ) : moved ? (
+                  <>
+                    <span className="price-row-was">was {formatINR(now)}</span>
+                    <strong>{formatINR(next)}</strong>
+                  </>
+                ) : (
+                  <strong>{formatINR(now)}</strong>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="field-hint">
+        {type === "gold"
+          ? "Each price values every holding of that purity. Purchases never change it."
+          : "A purchase with a share count also sets its stock's price."}
+      </p>
+      {error && <p className="form-error">{error}</p>}
+      <div className="loan-form-actions">
+        <button type="button" className="secondary-action" onClick={onCancel} disabled={saving}>
+          Cancel
+        </button>
+        <button className="primary-action" disabled={saving || rows.length === 0}>
+          <Check size={18} />
+          {saving ? "Saving..." : "Save prices"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** The prices a group is valued at, under its heading: gold's two, or how fresh the stock prices are. */
+function PriceStrip({
+  type,
+  items,
+  goldPrices,
+  onUpdate
+}: {
+  type: PricedType;
+  items: Investment[];
+  goldPrices: GoldPrices;
+  onUpdate: () => void;
+}) {
+  let parts: React.ReactNode[];
+  if (type === "gold") {
+    const set = GOLD_PURITY_OPTIONS.filter((option) => goldPrices[option.id]);
+    const days = [...new Set(set.map((option) => goldPrices[option.id]!.asOf))];
+    parts = set.map((option) => (
+      <span key={option.id}>
+        {option.label} <strong>{formatINR(goldPrices[option.id]!.pricePaise)}</strong> a gram
+        {days.length > 1 ? ` (${formatShortDate(goldPrices[option.id]!.asOf)})` : ""}
+      </span>
+    ));
+    if (set.length === 0) parts = [<span key="none">No gold prices yet</span>];
+    else if (days.length === 1) parts.push(<span key="day">Set {formatShortDate(days[0])}</span>);
+  } else {
+    const days = items.map((item) => item.priceAsOf).filter((day): day is string => Boolean(day)).sort();
+    parts = [
+      <span key="days">
+        {days.length === 0
+          ? "No prices yet"
+          : days[0] === days[days.length - 1]
+            ? `Prices set ${formatShortDate(days[0])}`
+            : `Prices set ${formatShortDate(days[0])} to ${formatShortDate(days[days.length - 1])}`}
+      </span>
+    ];
+  }
+  return (
+    <div className="price-strip">
+      <p>
+        {parts.map((part, index) => (
+          <Fragment key={index}>
+            {index > 0 && <span className="price-strip-dot" aria-hidden="true">·</span>}
+            {part}
+          </Fragment>
+        ))}
+      </p>
+      <button type="button" className="text-action" onClick={onUpdate}>
+        Update prices
+      </button>
     </div>
   );
 }
@@ -8142,15 +8440,19 @@ function InvestmentsPage({
 function InvestmentCard({
   investment,
   onEdit,
-  onDelete
+  onDelete,
+  onUpdatePrice
 }: {
   investment: Investment;
   onEdit: (investment: Investment) => void;
   onDelete: (investment: Investment) => void;
+  onUpdatePrice: (pricing: { type: PricedType; focus?: string }) => void;
 }) {
   const tone = gainToneClass(investment.gainPaise);
   const positive = investment.gainPaise > 0;
   const pays = isPayoutInvestmentType(investment.type);
+  const unitType: PricedType | null =
+    investment.type === "gold" || investment.type === "stocks" ? investment.type : null;
   return (
     <article className="loan-card investment-card">
       <div className="loan-card-header">
@@ -8162,9 +8464,7 @@ function InvestmentCard({
             <strong>{investment.name}</strong>
             <span>
               {investment.typeLabel}
-              {investment.type === "stocks" && investment.shares != null
-                ? ` · ${investment.shares} shares`
-                : ""}
+              {investment.type === "gold" && investment.purity ? ` · ${investment.purity.toUpperCase()}` : ""}
             </span>
           </div>
         </div>
@@ -8194,6 +8494,37 @@ function InvestmentCard({
           </strong>
         </div>
       </div>
+
+      {unitType &&
+        (investment.valuedAtPrice && investment.quantity != null && investment.unitPricePaise != null ? (
+          /* What the value is made of, and the way to change the part that moves. */
+          <p className="investment-price-line">
+            <span>
+              {formatUnits(investment.quantity, investment.quantityUnit ?? (unitType === "gold" ? "g" : "shares"))} at{" "}
+              {formatINR(investment.unitPricePaise)} {unitType === "gold" ? "a gram" : "a share"}
+              {unitType === "stocks" && investment.priceAsOf ? ` · ${formatShortDate(investment.priceAsOf)}` : ""}
+            </span>
+            <button
+              type="button"
+              className="text-action"
+              onClick={() => onUpdatePrice({ type: unitType, focus: unitType === "gold" ? investment.purity ?? undefined : investment.id })}
+            >
+              Update price
+            </button>
+          </p>
+        ) : (
+          /* From before grams and shares were asked: it keeps the value typed for it until it has them. */
+          <p className="investment-price-line">
+            <span>
+              {unitType === "gold"
+                ? "Add its grams to value this at the gold price"
+                : "Add its shares to value this at its price"}
+            </span>
+            <button type="button" className="text-action" onClick={() => onEdit(investment)}>
+              {unitType === "gold" ? "Add grams" : "Add shares"}
+            </button>
+          </p>
+        ))}
 
       {investment.payoutCreditCount > 0 && (
         /* What this holding has actually paid back, and where it went. The gain above is exactly
@@ -8228,7 +8559,9 @@ function InvestmentCard({
 
       {investment.sipsSinceCount > 0 && (
         <p className="investment-sip-note">
-          Includes {formatINR(investment.sipsSincePaise)} from {investment.sipsSinceCount} SIP
+          {/* A purchase of gold or shares is a payment, not a SIP: only a fund runs SIPs. */}
+          Includes {formatINR(investment.sipsSincePaise)} from {investment.sipsSinceCount}{" "}
+          {investment.type === "mutual_funds" ? "SIP" : "payment"}
           {investment.sipsSinceCount === 1 ? "" : "s"} logged since {formatDateWithYear(investment.investedAsOf)}.
         </p>
       )}
@@ -8259,15 +8592,20 @@ function InvestmentGroup({
   type,
   items,
   grouping,
+  goldPrices,
   onEdit,
-  onDelete
+  onDelete,
+  onUpdatePrices
 }: {
   type: { id: string; label: string; icon: string; color: string };
   items: Investment[];
   grouping: HoldingGrouping;
+  goldPrices: GoldPrices;
   onEdit: (investment: Investment) => void;
   onDelete: (investment: Investment) => void;
+  onUpdatePrices: (pricing: { type: PricedType; focus?: string }) => void;
 }) {
+  const priced: PricedType | null = type.id === "gold" || type.id === "stocks" ? type.id : null;
   const [expanded, setExpanded] = useState(false);
   const invested = items.reduce((sum, item) => sum + item.investedPaise, 0);
   const current = items.reduce((sum, item) => sum + item.currentValuePaise, 0);
@@ -8310,6 +8648,10 @@ function InvestmentGroup({
         </div>
         <ChevronDown className={`investment-group-chevron ${expanded ? "expanded" : ""}`} size={20} />
       </button>
+      {/* Outside the heading's button, so updating a price does not also open the group. */}
+      {priced && (
+        <PriceStrip type={priced} items={items} goldPrices={goldPrices} onUpdate={() => onUpdatePrices({ type: priced })} />
+      )}
 
       {expanded &&
         groupHoldingsByPeriod(items, grouping).map((period) => (
@@ -8324,7 +8666,13 @@ function InvestmentGroup({
                 an account, a loan or a trip. */}
             <div className="budget-grid accounts-grid">
               {period.items.map((investment) => (
-                <InvestmentCard key={investment.id} investment={investment} onEdit={onEdit} onDelete={onDelete} />
+                <InvestmentCard
+                  key={investment.id}
+                  investment={investment}
+                  onEdit={onEdit}
+                  onDelete={onDelete}
+                  onUpdatePrice={onUpdatePrices}
+                />
               ))}
             </div>
           </div>
@@ -8344,6 +8692,7 @@ const OWN_KIND = "kind:";
 
 function InvestmentForm({
   investment,
+  goldPrices,
   bankAccounts,
   ownKinds,
   kindParent,
@@ -8352,6 +8701,7 @@ function InvestmentForm({
   onCancel
 }: {
   investment: Investment | null;
+  goldPrices: GoldPrices;
   bankAccounts: Account[];
   /** The kinds the owner has named: SubTypes under Investment that are not a built-in kind. */
   ownKinds: Subcategory[];
@@ -8378,9 +8728,19 @@ function InvestmentForm({
   const [currentValue, setCurrentValue] = useState(
     investment ? amountInputFromPaise(investment.currentValuePaise) : ""
   );
-  const [sharesInput, setSharesInput] = useState(
-    investment?.shares != null ? String(investment.shares) : ""
-  );
+  /* Grams for gold, shares for a stock: the count held now, payments since included, the way the
+     money is shown. An old holding never asked for it starts empty and is asked now. */
+  const heldUnits = investment?.quantity ?? investment?.shares ?? null;
+  const [sharesInput, setSharesInput] = useState(heldUnits != null ? String(heldUnits) : "");
+  /* Gold has no purity until it is chosen: it is always asked, never assumed. */
+  const [purity, setPurity] = useState<GoldPurity | null>(investment?.purity ?? null);
+  const startingPrice =
+    investment?.type === "stocks"
+      ? investment.unitPricePaise
+      : investment?.purity
+        ? goldPrices[investment.purity]?.pricePaise ?? null
+        : null;
+  const [priceInput, setPriceInput] = useState(startingPrice != null ? priceInputFromPaise(startingPrice) : "");
   const [purchaseDate, setPurchaseDate] = useState(investment?.purchaseDate ?? todayISO());
   const [payoutFrequency, setPayoutFrequency] = useState<PayoutFrequency>(
     investment?.payoutFrequency ?? "monthly"
@@ -8407,6 +8767,18 @@ function InvestmentForm({
   const pays = isPayoutInvestmentType(type);
   // A fund can be bought in one go or a little each month. Only the second needs a schedule.
   const isSip = type === "mutual_funds" && sipMode === "sip";
+  // Gold by the gram and a stock by the share, each worth its units at a price.
+  const priced = type === "gold" || type === "stocks";
+  const units = Number(sharesInput);
+  const unitPricePaise = parseAmountToPaise(priceInput);
+  const householdGoldPrice = type === "gold" && purity ? goldPrices[purity]?.pricePaise ?? null : null;
+
+  /* Each purity has its own price, so choosing one brings that price in. */
+  function choosePurity(next: GoldPurity) {
+    setPurity(next);
+    const price = goldPrices[next]?.pricePaise;
+    setPriceInput(price != null ? priceInputFromPaise(price) : "");
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -8447,8 +8819,24 @@ function InvestmentForm({
         setKind(`${OWN_KIND}${subcategoryId}`);
         setNewKind("");
       }
-      const shares =
-        type === "stocks" && sharesInput.trim() !== "" ? Number(sharesInput) : undefined;
+      /* Gold and stocks are counted, always: grams to a milligram, whole shares, and a price for
+         one of them. Nothing else carries a count. */
+      let shares: number | undefined;
+      if (priced) {
+        const what = type === "gold" ? "grams" : "shares";
+        if (type === "gold" && !purity) throw new Error("Choose whether this gold is 24K or 22K.");
+        if (!sharesInput.trim() || !Number.isFinite(units) || units <= 0) {
+          throw new Error(`Enter how many ${what} this holding has.`);
+        }
+        if (type === "stocks" && !Number.isInteger(units)) throw new Error("Enter a whole number of shares.");
+        if (type === "gold" && Math.abs(units * 1000 - Math.round(units * 1000)) > 1e-6) {
+          throw new Error("Enter the grams with at most three decimals.");
+        }
+        if (strictAmountToPaise(priceInput, type === "gold" ? "Price per gram" : "Price per share") <= 0) {
+          throw new Error(type === "gold" ? "Enter today's price for a gram." : "Enter the price of one share.");
+        }
+        shares = units;
+      }
       if (pays && !payoutAccountId) {
         setError("Choose the bank this is credited to.");
         setSaving(false);
@@ -8476,8 +8864,11 @@ function InvestmentForm({
         investedPaise: strictAmountToPaise(invested, "Invested"),
         // A paying holding's current value is its principal plus what it has credited, which the
         // server works out from the credits themselves; sending a figure would only fight it.
-        currentValuePaise: pays ? undefined : strictAmountToPaise(currentValue, "Current value"),
+        currentValuePaise: pays || priced ? undefined : strictAmountToPaise(currentValue, "Current value"),
         shares: shares ?? off,
+        purity: type === "gold" ? purity ?? undefined : undefined,
+        // A stock's own price; for gold, the price of a gram of this purity for every holding of it.
+        unitPricePaise: priced ? unitPricePaise : undefined,
         purchaseDate: purchaseDate || off,
         payoutFrequency: pays ? payoutFrequency : off,
         payoutAmountPaise: pays ? parseAmountToPaise(payoutAmount) : off,
@@ -8546,15 +8937,85 @@ function InvestmentForm({
           <small className="field-hint">A group of its own here, and a SubType under Investment for payments into it</small>
         </label>
       )}
+      {type === "gold" && (
+        <fieldset className="purity-field">
+          <legend>Purity</legend>
+          <div className="segmented-control" role="radiogroup" aria-label="Purity">
+            {GOLD_PURITY_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={purity === option.id}
+                className={purity === option.id ? "active" : ""}
+                onClick={() => choosePurity(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+      )}
       <label>
         Name
-        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Reliance, HDFC Flexicap, Plot in Mysore..." required />
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={
+            type === "gold"
+              ? "Coin, necklace, bangles..."
+              : type === "stocks"
+                ? "The company, like Infosys"
+                : "Reliance, HDFC Flexicap, Plot in Mysore..."
+          }
+          required
+        />
       </label>
       <label>
         Amount invested
         <input value={invested} onChange={(event) => setInvested(event.target.value)} placeholder="₹0" inputMode="decimal" required />
       </label>
-      {!pays && (
+      {priced && (
+        <>
+          <div className="form-pair">
+            <label>
+              {type === "gold" ? "Grams" : "Shares"}
+              <input
+                value={sharesInput}
+                onChange={(event) => setSharesInput(event.target.value)}
+                placeholder={type === "gold" ? "0.000" : "0"}
+                inputMode={type === "gold" ? "decimal" : "numeric"}
+                required
+              />
+            </label>
+            <label>
+              {type === "gold" ? `Price per gram${purity ? ` (${purity.toUpperCase()})` : ""}` : "Price per share"}
+              <input
+                value={priceInput}
+                onChange={(event) => setPriceInput(event.target.value)}
+                placeholder="₹0"
+                inputMode="decimal"
+                // Not marked required: with no purity chosen it is empty, and the browser's own
+                // "fill out this field" would point at the price instead of the choice that fills it.
+                aria-required="true"
+              />
+            </label>
+          </div>
+          <UnitValue
+            units={units}
+            unit={type === "gold" ? "g" : "shares"}
+            unitPricePaise={unitPricePaise}
+            note={
+              type === "gold" && purity && householdGoldPrice !== null && unitPricePaise > 0 && unitPricePaise !== householdGoldPrice
+                ? `Saving makes this the ${purity.toUpperCase()} price, and revalues all your ${purity.toUpperCase()} gold.`
+                : type === "gold" && purity && householdGoldPrice === null
+                  ? `This becomes the ${purity.toUpperCase()} price for all your ${purity.toUpperCase()} gold.`
+                  : null
+            }
+          />
+        </>
+      )}
+      {!pays && !priced && (
         <label>
           Current value
           <input value={currentValue} onChange={(event) => setCurrentValue(event.target.value)} placeholder="₹0" inputMode="decimal" required />
@@ -8687,20 +9148,6 @@ function InvestmentForm({
           </p>
         </>
       )}
-      {type === "stocks" && (
-        <label>
-          Number of shares (optional)
-          <input
-            value={sharesInput}
-            onChange={(event) => setSharesInput(event.target.value)}
-            placeholder="e.g. 10.5"
-            type="number"
-            min="0"
-            step="any"
-            inputMode="decimal"
-          />
-        </label>
-      )}
       {!pays && (
         <label>
           Date invested
@@ -8726,6 +9173,69 @@ function InvestmentForm({
         </button>
       </div>
     </form>
+  );
+}
+
+type PricedType = "gold" | "stocks";
+
+/** Grams or shares as typed, checked the way the server will: positive, whole shares, grams to a milligram. */
+function readUnits(text: string, type: PricedType) {
+  const units = Number(text.trim());
+  if (!text.trim() || !Number.isFinite(units) || units <= 0) {
+    throw new Error(type === "gold" ? "Enter how many grams this bought." : "Enter how many shares this bought.");
+  }
+  if (type === "stocks" && !Number.isInteger(units)) throw new Error("Enter a whole number of shares.");
+  if (type === "gold" && Math.abs(units * 1000 - Math.round(units * 1000)) > 1e-6) {
+    throw new Error("Enter the grams with at most three decimals.");
+  }
+  return units;
+}
+
+const GOLD_PURITY_OPTIONS: { id: GoldPurity; label: string }[] = [
+  { id: "24k", label: "24K" },
+  { id: "22k", label: "22K" }
+];
+
+/** A price for a field: whole rupees without a trailing .00, paise when there are any. */
+function priceInputFromPaise(paise: number) {
+  return paise % 100 === 0 ? String(paise / 100) : (paise / 100).toFixed(2);
+}
+
+/** A count of units as the app writes it: grams to three places at most, shares as typed. */
+function formatUnits(units: number, unit: "g" | "shares") {
+  const figure = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(units);
+  return unit === "g" ? `${figure} g` : `${figure} ${units === 1 ? "share" : "shares"}`;
+}
+
+/**
+ * What a gold or stock holding is worth, worked out as the owner types: the units at the price.
+ * Read-only, because it is not a figure anyone keeps up to date any more.
+ */
+function UnitValue({
+  units,
+  unit,
+  unitPricePaise,
+  note
+}: {
+  units: number;
+  unit: "g" | "shares";
+  unitPricePaise: number;
+  note: string | null;
+}) {
+  const known = Number.isFinite(units) && units > 0 && unitPricePaise > 0;
+  return (
+    <div className="unit-value" aria-live="polite">
+      <div className="unit-value-row">
+        <span>Current value</span>
+        <strong>{known ? formatINR(Math.round(units * unitPricePaise)) : "—"}</strong>
+      </div>
+      <p className="field-hint">
+        {known
+          ? `${formatUnits(units, unit)} at ${formatINR(unitPricePaise)} ${unit === "g" ? "a gram" : "a share"}`
+          : `Worked out from the ${unit === "g" ? "grams" : "shares"} and the price`}
+      </p>
+      {note && <p className="field-hint unit-value-note">{note}</p>}
+    </div>
   );
 }
 
@@ -12551,6 +13061,7 @@ function draftFromTransaction(
     loanPaymentType: transaction.loanPaymentType ?? "emi",
     subscriptionId: transaction.subscriptionId ?? "",
     investmentId: transaction.investmentId ?? "",
+    units: transaction.investmentQuantity == null ? "" : String(transaction.investmentQuantity),
     vacationId: transaction.vacationId ?? "",
     lentLoanId: transaction.lentLoanId ?? "",
     cardEmiPaise: transaction.cardEmiPaise

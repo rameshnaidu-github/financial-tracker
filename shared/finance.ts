@@ -851,13 +851,40 @@ export const updateBudgetLineSchema = z
 export const investmentTypeSchema = z.enum(INVESTMENT_TYPE_IDS);
 export const payoutFrequencySchema = z.enum(PAYOUT_FREQUENCY_IDS);
 
+/** Holdings counted in units and valued at a price per unit: gold by the gram, stocks by the share. */
+export const PRICED_INVESTMENT_TYPES = ["gold", "stocks"] as const;
+export type PricedInvestmentType = (typeof PRICED_INVESTMENT_TYPES)[number];
+export function isPricedInvestmentType(type: string | null | undefined): type is PricedInvestmentType {
+  return (PRICED_INVESTMENT_TYPES as readonly string[]).includes(type ?? "");
+}
+export const GOLD_PURITIES = [
+  { id: "24k", label: "24K" },
+  { id: "22k", label: "22K" }
+] as const;
+export type GoldPurity = (typeof GOLD_PURITIES)[number]["id"];
+export const goldPuritySchema = z.enum(["24k", "22k"]);
+/** Grams or shares: positive, and no finer than a milligram. */
+const quantitySchema = z
+  .number()
+  .positive()
+  .max(1e9)
+  .refine((value) => Math.abs(value * 1000 - Math.round(value * 1000)) < 1e-6, "Use at most three decimals.");
+
 const investmentObjectSchema = z.object({
   type: investmentTypeSchema,
   name: z.string().trim().min(1).max(90),
   investedPaise: paiseSchema,
   // A paying holding derives this from its credits, so the form never asks for it.
   currentValuePaise: paiseSchema.optional(),
+  /** How many units: grams for gold, shares for stocks. */
   shares: z.number().nonnegative().optional(),
+  /** Gold only: which of the household's two gold prices values it. */
+  purity: goldPuritySchema.optional(),
+  /**
+   * The price of one unit, as of today: a stock's own price per share, or for gold the household's
+   * price per gram of this holding's purity, which every holding of that purity is valued at.
+   */
+  unitPricePaise: positivePaiseSchema.optional(),
   purchaseDate: dateSchema.optional(),
   note: optionalTextSchema,
   payoutFrequency: payoutFrequencySchema.optional(),
@@ -972,14 +999,52 @@ export const createInvestmentSchema = investmentObjectSchema.superRefine((value,
       message: "A holding has to stop paying after the day the money went in, not before it."
     });
   }
-  if (!isPayoutInvestmentType(value.type) && value.currentValuePaise === undefined) {
+  // Gold and stocks are worth their units at a price, which the server works out.
+  if (!isPayoutInvestmentType(value.type) && !isPricedInvestmentType(value.type) && value.currentValuePaise === undefined) {
     ctx.addIssue({
       code: "custom",
       path: ["currentValuePaise"],
       message: "Enter what this holding is worth now."
     });
   }
+  checkUnitFields(value, ctx, true);
 });
+
+/**
+ * Gold is counted in grams and is 24K or 22K; a stock is counted in shares. A holding of any other
+ * kind has neither a purity nor a price per unit. On an edit only what was sent is checked: the
+ * merged holding is checked again by the server.
+ */
+function checkUnitFields(
+  value: { type?: string; shares?: number | null; purity?: string | null; unitPricePaise?: number | null },
+  ctx: z.RefinementCtx,
+  creating: boolean
+) {
+  // "other" with a SubType may turn out to be gold once the server reads the SubType, so it is
+  // left to the server, which checks the holding as it will be saved.
+  if (value.type === undefined || value.type === "other") return;
+  if (isPricedInvestmentType(value.type)) {
+    const unit = value.type === "gold" ? "grams" : "shares";
+    if ((creating || value.shares !== undefined) && !(typeof value.shares === "number" && value.shares > 0)) {
+      ctx.addIssue({ code: "custom", path: ["shares"], message: `Enter how many ${unit} this holding has.` });
+    } else if (typeof value.shares === "number" && !quantitySchema.safeParse(value.shares).success) {
+      ctx.addIssue({ code: "custom", path: ["shares"], message: `Enter the ${unit} with at most three decimals.` });
+    }
+    if (value.type === "gold" && creating && !value.purity) {
+      ctx.addIssue({ code: "custom", path: ["purity"], message: "Choose whether this gold is 24K or 22K." });
+    }
+    if (value.type === "stocks" && value.purity) {
+      ctx.addIssue({ code: "custom", path: ["purity"], message: "Only gold has a purity." });
+    }
+    return;
+  }
+  if (value.purity) {
+    ctx.addIssue({ code: "custom", path: ["purity"], message: "Only gold has a purity." });
+  }
+  if (value.unitPricePaise !== undefined && value.unitPricePaise !== null) {
+    ctx.addIssue({ code: "custom", path: ["unitPricePaise"], message: "Only gold and stocks are valued at a price per unit." });
+  }
+}
 
 /**
  * Everything the investment form can switch off: the small optional fields, the whole payout
@@ -1001,8 +1066,28 @@ export const updateInvestmentSchema = investmentObjectSchema
     sipDay: clearable(z.number().int().min(1).max(31)),
     sipAccountId: clearable(idSchema)
   })
-  .superRefine((value, ctx) => checkSipFields(value, ctx))
+  .superRefine((value, ctx) => {
+    checkSipFields(value, ctx);
+    checkUnitFields(value, ctx, false);
+  })
   .refine((value) => Object.keys(value).length > 0, "No investment changes provided.");
+
+/**
+ * New prices from the Investments page: either gold price per gram, and any stock's price per
+ * share. Each one revalues every holding it applies to.
+ */
+export const updateInvestmentPricesSchema = z
+  .object({
+    gold: z
+      .object({ "24k": positivePaiseSchema.optional(), "22k": positivePaiseSchema.optional() })
+      .optional(),
+    stocks: z.array(z.object({ investmentId: idSchema, pricePaise: positivePaiseSchema })).max(500).optional()
+  })
+  .refine(
+    (value) => Boolean(value.gold?.["24k"] || value.gold?.["22k"] || value.stocks?.length),
+    "No prices were given."
+  );
+export type UpdateInvestmentPricesInput = z.input<typeof updateInvestmentPricesSchema>;
 
 export const createVacationSchema = z.object({
   name: z.string().trim().min(1).max(90),
@@ -1107,7 +1192,11 @@ const transactionObjectSchema = z.object({
     subscriptionId: optionalIdSchema.optional(),
     investmentId: optionalIdSchema.optional(),
     /** A holding to create and link in the same save, of the kind the SubType stands for. */
-    newInvestment: z.object({ name: z.string().trim().min(1).max(90) }).optional(),
+    newInvestment: z
+      .object({ name: z.string().trim().min(1).max(90), purity: goldPuritySchema.optional() })
+      .optional(),
+    /** The grams or shares this payment bought, for a gold or stock holding. */
+    investmentQuantity: quantitySchema.optional(),
     vacationId: optionalIdSchema.optional(),
     /** The lent loan a repayment comes off, or the one a lending was written for. */
     lentLoanId: optionalIdSchema.optional(),
@@ -1230,6 +1319,13 @@ export const createTransactionSchema = transactionObjectSchema.superRefine((valu
         message: "A holding is linked through an Investment SubType. Choose one."
       });
     }
+    if (value.investmentQuantity !== undefined && !value.investmentId && !value.newInvestment) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["investmentQuantity"],
+        message: "Grams or shares go with a holding. Choose one."
+      });
+    }
     if (value.investmentId && value.newInvestment) {
       ctx.addIssue({
         code: "custom",
@@ -1276,6 +1372,7 @@ export const updateTransactionSchema = transactionObjectSchema.partial().extend(
   loanId: clearableIdSchema,
   subscriptionId: clearableIdSchema,
   investmentId: clearableIdSchema,
+  investmentQuantity: clearable(quantitySchema),
   vacationId: clearableIdSchema,
   lentLoanId: clearableIdSchema
 }).refine(
