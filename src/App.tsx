@@ -48,6 +48,8 @@ import {
   createContext,
   Fragment,
   FormEvent,
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useContext,
@@ -60,6 +62,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
+import { SignInForm } from "./sign-in-form";
 import { Api, withoutCleared } from "./api";
 import {
   MONTH_CHOICES,
@@ -821,28 +824,6 @@ const TRANSACTION_PAGE_SIZE = 10;
  * `node server/account.ts create <email>`.
  */
 function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [passwordShown, setPasswordShown] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await Api.signIn(email.trim(), password);
-      onSignedIn();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not sign in.");
-      setPassword("");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="sign-in-page">
       {/* The month's own seal, at the size of the wall: the first thing the app shows you is
@@ -854,54 +835,18 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
         <RupeeMark />
         <h1>Financial Tracker</h1>
         <p className="sign-in-lead">Sign in to see your money.</p>
-        <form className="sign-in-form" onSubmit={submit}>
-          <label className="control-field">
-            <span className="control-label">Email</span>
-            <input
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              autoComplete="username"
-              required
-              autoFocus
-            />
-          </label>
-          <label className="control-field password-field">
-            <span className="control-label">Password</span>
-            <input
-              type={passwordShown ? "text" : "password"}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
-              required
-            />
-            {/* A button, not a checkbox: it does something rather than recording a preference, and
-                it must not submit the form it sits inside. aria-pressed carries the state to a
-                screen reader, which cannot see the icon change. */}
-            <button
-              type="button"
-              className="password-reveal"
-              onClick={() => setPasswordShown((shown) => !shown)}
-              aria-pressed={passwordShown}
-              aria-label={passwordShown ? "Hide password" : "Show password"}
-              title={passwordShown ? "Hide password" : "Show password"}
-            >
-              {passwordShown ? <EyeSlash size={18} /> : <Eye size={18} />}
-            </button>
-          </label>
-          {error && (
-            <p className="sign-in-error" role="alert">
-              {error}
-            </p>
-          )}
-          <button type="submit" className="primary-action sign-in-submit" disabled={busy || !email || !password}>
-            {busy ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
+        <SignInForm onSignedIn={onSignedIn} autoFocus />
       </div>
     </div>
   );
 }
+
+/*
+ * The landing page, for whoever is signed out. Its own chunk, with three.js, GSAP and Lenis in
+ * it, so nobody signed in ever downloads them. If the chunk cannot be fetched, the plain sign-in
+ * screen stands in: being able to sign in matters more than the note.
+ */
+const Landing = lazy(() => import("./landing/Landing").catch(() => ({ default: SignInScreen })));
 
 export default function App() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
@@ -1397,16 +1342,19 @@ export default function App() {
 
   if (signedIn === false) {
     // No film in front of the sign-in. It is a tour of somebody's money, shown to whoever opens
-    // the address; it belongs behind the password, not in front of it.
+    // the address; it belongs behind the password, not in front of it. The landing page shows
+    // the app's own note and a sample household instead, and nobody's real figures.
     return (
       <>
-        <SignInScreen
-          onSignedIn={() => {
-            setSignedIn(true);
-            setLoading(true);
-            setRefreshKey((key) => key + 1);
-          }}
-        />
+        <Suspense fallback={<div className="landing-boot" />}>
+          <Landing
+            onSignedIn={() => {
+              setSignedIn(true);
+              setLoading(true);
+              setRefreshKey((key) => key + 1);
+            }}
+          />
+        </Suspense>
       </>
     );
   }
