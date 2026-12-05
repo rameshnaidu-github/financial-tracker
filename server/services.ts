@@ -38,6 +38,8 @@ import {
   createInsurancePolicySchema,
   updateInsurancePolicySchema,
   createBudgetLineSchema,
+  saveMonthPlanSchema,
+  type SaveMonthPlanInput,
   createBatchSchema,
   createCategoryTypeSchema,
   createInvestmentSchema,
@@ -4479,6 +4481,258 @@ export async function deleteBudgetLine(id: string) {
   return { ok: true };
 }
 
+export type MonthPlanCommitment = {
+  kind: "emi" | "autopay" | "premium";
+  id: string;
+  name: string;
+  amountPaise: number;
+};
+
+/** Each step of the month plan: what was planned for it, and what the ledger says so far. */
+export type MonthPlanStep = { plannedPaise: number; actualPaise: number };
+
+export type MonthPlan = {
+  month: string;
+  /** Whether the month is over, under way or still to come; the page words "so far" from it. */
+  timing: "past" | "current" | "future";
+  /** What the person typed for this month, null where they left the suggestion in place. */
+  saved: { expectedIncomePaise: number | null; savingsTargetPaise: number | null };
+  /**
+   * What is used where nothing is saved: the latest earlier month's plan, carried forward, and
+   * failing that last month's inflow as the salary. `incomeFrom` names which, for the page to say.
+   */
+  suggestion: {
+    incomePaise: number;
+    incomeFrom: { kind: "plan" | "income"; month: string };
+    savingsTargetPaise: number | null;
+    savingsTargetFrom: string | null;
+  };
+  income: MonthPlanStep;
+  committed: MonthPlanStep & { items: MonthPlanCommitment[] };
+  budgeted: MonthPlanStep & { lineCount: number };
+  savings: MonthPlanStep & { sipPlannedPaise: number; investedPaise: number };
+  free: MonthPlanStep;
+};
+
+/** Budget lines on these SubTypes are left out of the plan: Committed counts them from their schedules. */
+const SCHEDULED_SUBCATEGORY_IDS = new Set([AUTOPAY_SUBCATEGORY_ID, INSURANCE_SUBCATEGORY_ID]);
+
+/**
+ * The month plan: salary, less what is committed, less what is budgeted, less what is to be saved
+ * and invested, leaves what can be spent freely.
+ *
+ * Only the salary and the savings target are stored. Every other figure is read from the same
+ * places the rest of the application reads it -- the planned side from the schedules and the
+ * budget lines, the actual side from the monthly report -- so the plan cannot disagree with
+ * Reports or Budget Planner about anything they both show.
+ *
+ * The actual side is built so that it adds up: income less committed, budgeted and free spending
+ * is exactly money kept plus money invested. Free spending is therefore everything else that left
+ * -- unbudgeted SubTypes, uncategorised spending, transfers to other people -- rather than a list
+ * that could miss a kind and quietly leave a gap.
+ */
+export async function getMonthPlan(month = currentMonth(), today = currentIsoDate()): Promise<MonthPlan> {
+  const safeMonth = /^\d{4}-\d{2}$/.test(month) ? month : currentMonth();
+  const start = `${safeMonth}-01`;
+  const end = monthEndDate(safeMonth);
+  const timing = today > end ? "past" : today < start ? "future" : "current";
+
+  type PlanRow = { month: string; expected_income_paise: number | null; savings_target_paise: number | null };
+  const planRows = asRecords<PlanRow>(
+    await db
+      .prepare(
+        `SELECT month, expected_income_paise, savings_target_paise FROM month_plans
+         WHERE user_id = ? AND month <= ? ORDER BY month DESC`
+      )
+      .all(currentUserId(), safeMonth)
+  );
+  const stored = planRows.find((row) => row.month === safeMonth);
+  const saved = {
+    expectedIncomePaise: stored?.expected_income_paise ?? null,
+    savingsTargetPaise: stored?.savings_target_paise ?? null
+  };
+  // A plan carries forward: the latest earlier month that set a figure supplies it here.
+  const earlier = planRows.filter((row) => row.month < safeMonth);
+  const carriedIncome = earlier.find((row) => row.expected_income_paise !== null);
+  const carriedTarget = earlier.find((row) => row.savings_target_paise !== null);
+
+  const [report, previousReport] = await Promise.all([
+    getMonthlyReport(undefined, safeMonth),
+    getMonthlyReport(undefined, addMonths(safeMonth, -1))
+  ]);
+  /* The budget lines with the behaviour of what each one budgets, read directly rather than
+     through getBudgetPlan: the plan needs only amounts and actuals, not the projection history
+     that makes that call heavy, and Budget Planner has already asked for it once. */
+  const budgetRows = asRecords<{
+    scope_type: BudgetScopeType;
+    scope_id: string;
+    subcategory_id: string | null;
+    type_id: string;
+    behavior: string;
+    amount_paise: number;
+  }>(
+    await db
+      .prepare(
+        `SELECT b.scope_type,
+                COALESCE(b.scope_type_id, b.scope_subcategory_id) AS scope_id,
+                b.scope_subcategory_id AS subcategory_id,
+                COALESCE(b.scope_type_id, s.type_id) AS type_id,
+                COALESCE(t.behavior, st.behavior) AS behavior,
+                b.amount_paise
+         FROM budget_lines b
+         LEFT JOIN category_types t ON t.id = b.scope_type_id AND t.user_id = b.user_id
+         LEFT JOIN subcategories s ON s.id = b.scope_subcategory_id AND s.user_id = b.user_id
+         LEFT JOIN category_types st ON st.id = s.type_id AND st.user_id = b.user_id
+         WHERE b.user_id = ? AND b.month = ?`
+      )
+      .all(currentUserId(), safeMonth)
+  );
+  const budgetActuals = await budgetActualMaps(report);
+
+  // Planned: what the schedules say falls due in this month.
+  const dayBefore = previousDay(start);
+  const items: MonthPlanCommitment[] = [];
+  const loans = [...(await listLoans(false, "loan")), ...(await listLoans(false, "card-emi"))];
+  for (const loan of loans) {
+    /* Running in this month: started by then, and either still owed or paid off by an EMI that
+       fell in it. A future month also stops at the last EMI. */
+    const running =
+      loan.monthlyEmiPaise > 0 &&
+      loan.startMonth <= safeMonth &&
+      (loan.outstandingPaise > 0 || (loan.lastEmiPaidOn ?? "") >= start) &&
+      (timing !== "future" || !loan.closureMonth || loan.closureMonth >= safeMonth);
+    if (running) items.push({ kind: "emi", id: loan.id, name: loan.name, amountPaise: loan.monthlyEmiPaise });
+  }
+  for (const subscription of await listAutopaySubscriptions(false)) {
+    const due = scheduledDueDates(
+      { ...subscription, debitedThrough: null },
+      dayBefore,
+      end
+    );
+    for (let index = 0; index < due.length; index += 1) {
+      items.push({ kind: "autopay", id: subscription.id, name: subscription.name, amountPaise: subscription.amountPaise });
+    }
+  }
+  for (const policy of await listInsurancePolicies()) {
+    const due = scheduledDueDates(
+      {
+        id: policy.id,
+        name: policy.name,
+        amountPaise: policy.premiumPaise,
+        startDate: policy.startDate,
+        endDate: policy.endDate,
+        cadence: policy.cadence,
+        accountId: policy.accountId,
+        debitedThrough: null
+      },
+      dayBefore,
+      end
+    );
+    for (let index = 0; index < due.length; index += 1) {
+      items.push({ kind: "premium", id: policy.id, name: policy.name, amountPaise: policy.premiumPaise });
+    }
+  }
+  // The same funds the SIP run takes from: an instalment with a bank to come out of.
+  const sipRows = asRecords<InvestmentRow>(
+    await db
+      .prepare(
+        `SELECT ${INVESTMENT_COLUMNS} FROM investments
+         WHERE user_id = ? AND sip_amount_paise IS NOT NULL AND sip_account_id IS NOT NULL`
+      )
+      .all(currentUserId())
+  );
+  const sipPlannedPaise = sipRows.reduce(
+    (sum, row) => sum + sipDueDates(row, dayBefore, end).length * (row.sip_amount_paise ?? 0),
+    0
+  );
+
+  /* Budget lines on expense SubTypes only. A line on AutoPay or Insurance is already in Committed
+     from its schedule, and a line on a loan or investment Type is in Committed or Saved. */
+  const counted = budgetRows.filter(
+    (line) =>
+      line.behavior === "expense" && !(line.subcategory_id && SCHEDULED_SUBCATEGORY_IDS.has(line.subcategory_id))
+  );
+  const scheduledSpendIn = (typeId: string) =>
+    report.types
+      .filter((type) => type.typeId === typeId)
+      .flatMap((type) => type.subcategories)
+      .filter((sub) => SCHEDULED_SUBCATEGORY_IDS.has(sub.subcategoryId))
+      .reduce((sum, sub) => sum + sub.amountPaise, 0);
+  const budgetedActualPaise = counted.reduce(
+    (sum, line) =>
+      sum +
+      scopeActual(budgetActuals, line.scope_type, line.scope_id) -
+      (line.scope_type === "type" ? scheduledSpendIn(line.type_id) : 0),
+    0
+  );
+
+  // Actual: the monthly report, the figures Reports and the Overview show.
+  const byBehavior = (behavior: string) =>
+    report.types.filter((type) => type.behavior === behavior).reduce((sum, type) => sum + type.amountPaise, 0);
+  const bySubcategory = (subcategoryId: string) =>
+    report.types
+      .filter((type) => type.behavior === "expense")
+      .flatMap((type) => type.subcategories)
+      .filter((sub) => sub.subcategoryId === subcategoryId)
+      .reduce((sum, sub) => sum + sub.amountPaise, 0);
+  const investedPaise = byBehavior("investment");
+  const committedActualPaise =
+    byBehavior("loan") + bySubcategory(AUTOPAY_SUBCATEGORY_ID) + bySubcategory(INSURANCE_SUBCATEGORY_ID);
+  const incomeActualPaise = report.totalInflowPaise;
+  const outflowPaise = report.totalOutflowPaise;
+
+  const suggestion: MonthPlan["suggestion"] = {
+    incomePaise: carriedIncome?.expected_income_paise ?? previousReport.totalInflowPaise,
+    incomeFrom: carriedIncome
+      ? { kind: "plan", month: carriedIncome.month }
+      : { kind: "income", month: addMonths(safeMonth, -1) },
+    savingsTargetPaise: carriedTarget?.savings_target_paise ?? null,
+    savingsTargetFrom: carriedTarget?.month ?? null
+  };
+  const incomePlannedPaise = saved.expectedIncomePaise ?? suggestion.incomePaise;
+  const savingsTargetPaise = saved.savingsTargetPaise ?? suggestion.savingsTargetPaise;
+  const committedPlannedPaise = items.reduce((sum, item) => sum + item.amountPaise, 0);
+  const budgetedPlannedPaise = counted.reduce((sum, line) => sum + line.amount_paise, 0);
+  // SIPs go out whatever the target says, so the step is never planned below them.
+  const savingsPlannedPaise = Math.max(savingsTargetPaise ?? 0, sipPlannedPaise);
+
+  return {
+    month: safeMonth,
+    timing,
+    saved,
+    suggestion,
+    income: { plannedPaise: incomePlannedPaise, actualPaise: incomeActualPaise },
+    committed: { plannedPaise: committedPlannedPaise, actualPaise: committedActualPaise, items },
+    budgeted: { plannedPaise: budgetedPlannedPaise, actualPaise: budgetedActualPaise, lineCount: counted.length },
+    savings: {
+      plannedPaise: savingsPlannedPaise,
+      actualPaise: incomeActualPaise - outflowPaise + investedPaise,
+      sipPlannedPaise,
+      investedPaise
+    },
+    free: {
+      plannedPaise: incomePlannedPaise - committedPlannedPaise - budgetedPlannedPaise - savingsPlannedPaise,
+      actualPaise: outflowPaise - committedActualPaise - investedPaise - budgetedActualPaise
+    }
+  };
+}
+
+/** Sets the month plan's salary and savings target; null puts one back to its suggestion. */
+export async function saveMonthPlan(input: SaveMonthPlanInput): Promise<MonthPlan> {
+  const parsed = saveMonthPlanSchema.parse(input);
+  await db
+    .prepare(
+      `INSERT INTO month_plans (user_id, month, expected_income_paise, savings_target_paise)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (user_id, month) DO UPDATE SET
+         expected_income_paise = excluded.expected_income_paise,
+         savings_target_paise = excluded.savings_target_paise,
+         updated_at = to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS')`
+    )
+    .run(currentUserId(), parsed.month, parsed.expectedIncomePaise, parsed.savingsTargetPaise);
+  return getMonthPlan(parsed.month);
+}
+
 export type TrendMode = "month" | "year" | "week";
 
 export type TrendPoint = {
@@ -6117,8 +6371,12 @@ async function mapLoan(row: LoanRow): Promise<LoanSummary> {
       )
       .get(row.id, currentUserId(), currentMonth()))
   ).count > 0;
-  const closureMonth =
-    monthsLeft > 0 ? addMonths(currentMonth(), (paidThisMonth ? 1 : 0) + monthsLeft - 1) : null;
+  /* The first EMI still to come: this month, or next if this month's is already recorded -- or,
+     for a loan that has not started yet, its own first month. Counting from today alone put the
+     closure of a loan starting in 2029 in 2028, before its first payment. */
+  const nextEmiMonth = addMonths(currentMonth(), paidThisMonth ? 1 : 0);
+  const firstRemainingMonth = row.start_month > nextEmiMonth ? row.start_month : nextEmiMonth;
+  const closureMonth = monthsLeft > 0 ? addMonths(firstRemainingMonth, monthsLeft - 1) : null;
   const lastEmi = asRecord<{ last: string | null }>(
     (await db
       .prepare(

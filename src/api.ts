@@ -8,6 +8,7 @@ import type {
   Bootstrap,
   BudgetLine,
   BudgetPlan,
+  MonthPlan,
   CategoryType,
   CreateTransactionPayload,
   InsurancePolicy,
@@ -406,6 +407,9 @@ export const Api = {
     if (month) params.set("month", month);
     return api<BudgetPlan>(`/api/budgets?${params}`);
   },
+  monthPlan: (month: string) => api<MonthPlan>(`/api/month-plan?${new URLSearchParams({ month })}`),
+  saveMonthPlan: (body: { month: string; expectedIncomePaise: number | null; savingsTargetPaise: number | null }) =>
+    api<MonthPlan>("/api/month-plan", { method: "PUT", body }),
   createBudgetLine: (body: { month: string; scopeType: "type" | "subcategory"; scopeId: string; amountPaise: number }) =>
     api<BudgetLine>("/api/budgets", { method: "POST", body }),
   copyPreviousBudget: (month: string) =>

@@ -142,7 +142,16 @@ import type {
   BudgetTrendPoint,
   UserProfile,
   WealthSummary,
+  MonthPlan,
 } from "./types";
+import {
+  actualHeading,
+  budgetedNote,
+  committedSummary,
+  freeNote,
+  incomeNote,
+  savingsNote
+} from "./month-plan.ts";
 import { attentionItems, cardUsagePercent, type AttentionItem } from "./attention.ts";
 import {
   PAYMENT_CADENCES,
@@ -6177,6 +6186,285 @@ export function budgetCardRate(line: BudgetLine, daysLeft: number): string {
   return `${formatINRWhole(Math.round(line.remainingPaise / daysLeft))} a day`;
 }
 
+/**
+ * The month plan: salary, less what is committed, less what is budgeted, less what is to be saved
+ * and invested, leaves what can be spent freely. Each step shows its plan beside what the ledger
+ * says so far. Only the salary and the savings target are typed; the rest comes from the
+ * schedules and the budget lines below, so this cannot disagree with them.
+ */
+function MonthPlanPanel({
+  plan,
+  error,
+  onRetry,
+  onEdit
+}: {
+  plan: MonthPlan | null;
+  error: string;
+  onRetry: () => void;
+  onEdit: () => void;
+}) {
+  if (error) {
+    return (
+      <section className="month-plan" aria-label="Month plan">
+        <div className="month-plan-error">
+          <span>{error}</span>
+          <button type="button" className="secondary-action" onClick={onRetry}>
+            <RotateCcw size={17} />
+            Retry
+          </button>
+        </div>
+      </section>
+    );
+  }
+  if (!plan) return <PanelLoader label="Loading month plan" />;
+
+  const showActual = plan.timing !== "future";
+  const over = plan.free.plannedPaise < 0;
+  const rows: Array<{
+    key: string;
+    sign: string;
+    label: string;
+    note: React.ReactNode;
+    planned: number;
+    actual: number;
+    actualWord: string;
+    detail?: boolean;
+    simpleOnly?: boolean;
+  }> = [
+    {
+      key: "income",
+      sign: "",
+      label: "Salary expected",
+      note: incomeNote(plan),
+      planned: plan.income.plannedPaise,
+      actual: plan.income.actualPaise,
+      actualWord: "received"
+    },
+    {
+      key: "committed",
+      sign: "−",
+      label: "Committed",
+      note: plan.committed.items.length ? (
+        <details className="month-plan-items">
+          <summary>
+            {committedSummary(plan.committed.items)}
+            <ChevronDown size={14} aria-hidden="true" />
+          </summary>
+          <ul>
+            {plan.committed.items.map((item, index) => (
+              <li key={`${item.id}-${index}`}>
+                <span>{item.name}</span>
+                <span>{formatINRWhole(item.amountPaise)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : (
+        committedSummary(plan.committed.items)
+      ),
+      planned: plan.committed.plannedPaise,
+      actual: plan.committed.actualPaise,
+      actualWord: "paid",
+      detail: true
+    },
+    {
+      key: "budgeted",
+      sign: "−",
+      label: "Budgeted spending",
+      note: budgetedNote(plan),
+      planned: plan.budgeted.plannedPaise,
+      actual: plan.budgeted.actualPaise,
+      actualWord: "spent",
+      detail: true
+    },
+    {
+      /* Simple mode hides the two steps above, which would leave a sum that does not add up on
+         screen. This line stands in for both there, and only there. */
+      key: "spending",
+      sign: "−",
+      label: "EMIs, bills and budgets",
+      note: "Committed and budgeted spending",
+      planned: plan.committed.plannedPaise + plan.budgeted.plannedPaise,
+      actual: plan.committed.actualPaise + plan.budgeted.actualPaise,
+      actualWord: "spent",
+      simpleOnly: true
+    },
+    {
+      key: "savings",
+      sign: "−",
+      label: "Saved and invested",
+      note: savingsNote(plan),
+      planned: plan.savings.plannedPaise,
+      /* Until the month is over, money not yet spent is not money saved, so only what has
+         actually been invested counts as done. A finished month shows both. */
+      actual: plan.timing === "past" ? plan.savings.actualPaise : plan.savings.investedPaise,
+      actualWord:
+        plan.timing !== "past" ? "invested" : plan.savings.actualPaise < 0 ? "short" : "kept and invested"
+    }
+  ];
+
+  return (
+    <section className="month-plan" aria-labelledby="month-plan-title">
+      <header className="month-plan-head">
+        <div>
+          <h2 id="month-plan-title">Month plan</h2>
+          <p>{formatMonth(plan.month)}</p>
+        </div>
+        <button type="button" className="secondary-action" onClick={onEdit}>
+          <Pencil size={17} />
+          Edit plan
+        </button>
+      </header>
+      <div className={`month-plan-table ${showActual ? "" : "is-future"}`} role="table" aria-label={`Month plan for ${formatMonth(plan.month)}`}>
+        <div className="month-plan-row month-plan-columns" role="row">
+          <span role="columnheader" className="month-plan-step-head">Step</span>
+          <span role="columnheader">Planned</span>
+          {showActual && <span role="columnheader">{actualHeading(plan.timing)}</span>}
+        </div>
+        {rows.map((row) => (
+          <div
+            key={row.key}
+            className={`month-plan-row ${row.detail ? "is-detail" : ""} ${row.simpleOnly ? "is-simple-only" : ""}`}
+            role="row"
+          >
+            <div className="month-plan-step" role="rowheader">
+              <span className="month-plan-sign" aria-hidden="true">{row.sign}</span>
+              <div>
+                <strong>{row.label}</strong>
+                <span className="month-plan-note">{row.note}</span>
+              </div>
+            </div>
+            <span className="month-plan-figure" role="cell">{formatINRWhole(row.planned)}</span>
+            {showActual && (
+              <span className="month-plan-figure is-actual" role="cell">
+                {formatINRWhole(Math.abs(row.actual))}
+                <small>{row.actualWord}</small>
+              </span>
+            )}
+          </div>
+        ))}
+        <div className={`month-plan-row month-plan-total ${over ? "is-over" : ""}`} role="row">
+          <div className="month-plan-step" role="rowheader">
+            <span className="month-plan-sign" aria-hidden="true">=</span>
+            <div>
+              <strong>Left to spend freely</strong>
+              <span className="month-plan-note">{freeNote(plan)}</span>
+            </div>
+          </div>
+          <span className="month-plan-figure" role="cell">
+            {over ? `Over by ${formatINRWhole(-plan.free.plannedPaise)}` : formatINRWhole(plan.free.plannedPaise)}
+          </span>
+          {showActual && (
+            <span className="month-plan-figure is-actual" role="cell">
+              {formatINRWhole(plan.free.actualPaise)}
+              <small>spent</small>
+            </span>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The two figures a person sets. Empty means "use the suggestion", which the field names, so
+ * clearing a figure is as plain as typing one.
+ */
+function MonthPlanEditDialog({
+  plan,
+  saving,
+  onSave,
+  onClose
+}: {
+  plan: MonthPlan;
+  saving: boolean;
+  onSave: (expectedIncomePaise: number | null, savingsTargetPaise: number | null) => void;
+  onClose: () => void;
+}) {
+  const [income, setIncome] = useState(
+    plan.saved.expectedIncomePaise === null ? "" : budgetAmountInput(plan.saved.expectedIncomePaise)
+  );
+  const [target, setTarget] = useState(
+    plan.saved.savingsTargetPaise === null ? "" : budgetAmountInput(plan.saved.savingsTargetPaise)
+  );
+  const [problem, setProblem] = useState("");
+  const month = formatMonth(plan.month);
+  const incomeFrom = plan.suggestion.incomeFrom;
+  const incomeSource =
+    incomeFrom.kind === "plan" ? `${formatMonth(incomeFrom.month)}'s plan` : `${formatMonth(incomeFrom.month)}'s income`;
+
+  // The share of the salary the typed target comes to, as it is typed.
+  const share = (() => {
+    try {
+      const salary = income.trim() ? strictAmountToPaise(income, "Salary") : plan.suggestion.incomePaise;
+      const saving = target.trim() ? strictAmountToPaise(target, "Target") : null;
+      return saving !== null && salary > 0 ? Math.round((saving / salary) * 100) : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const incomePaise = income.trim() ? strictAmountToPaise(income, "Salary expected") : null;
+      const targetPaise = target.trim() ? strictAmountToPaise(target, "Save and invest") : null;
+      setProblem("");
+      onSave(incomePaise, targetPaise);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : "Check the amounts.");
+    }
+  }
+
+  return (
+    <FormDialog title={`Plan for ${month}`} onClose={onClose}>
+      <form className="stack-form" onSubmit={submit}>
+        <label>
+          Salary expected
+          <input
+            autoFocus
+            inputMode="decimal"
+            value={income}
+            onChange={(event) => setIncome(event.target.value)}
+            placeholder={budgetAmountInput(plan.suggestion.incomePaise)}
+          />
+          <small className="field-hint">
+            {plan.suggestion.incomePaise > 0
+              ? `Leave empty to use ${incomeSource}, ${formatINRWhole(plan.suggestion.incomePaise)}.`
+              : `Nothing came in during ${formatMonth(incomeFrom.month)}, so there is nothing to suggest.`}
+          </small>
+        </label>
+        <label>
+          Save and invest
+          <input
+            inputMode="decimal"
+            value={target}
+            onChange={(event) => setTarget(event.target.value)}
+            placeholder={
+              plan.suggestion.savingsTargetPaise === null ? "30000" : budgetAmountInput(plan.suggestion.savingsTargetPaise)
+            }
+          />
+          <small className="field-hint">
+            {share !== null ? `${share}% of the salary. ` : ""}
+            {plan.savings.sipPlannedPaise > 0
+              ? `Includes your SIPs, ${formatINRWhole(plan.savings.sipPlannedPaise)} this month.`
+              : "Money kept in the bank and money invested both count."}
+          </small>
+        </label>
+        {problem && <p className="form-error" role="alert">{problem}</p>}
+        <div className="loan-form-actions">
+          <button type="button" className="secondary-action" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          <button className="primary-action" type="submit" disabled={saving}>
+            Save plan
+          </button>
+        </div>
+      </form>
+    </FormDialog>
+  );
+}
+
 export function BudgetPlanBody({
   plan,
   saving,
@@ -6342,6 +6630,9 @@ function BudgetPlannerPage({
   const [editingId, setEditingId] = useState("");
   const [adding, setAdding] = useState(false);
   const [editAmount, setEditAmount] = useState("");
+  const [monthPlan, setMonthPlan] = useState<MonthPlan | null>(null);
+  const [monthPlanError, setMonthPlanError] = useState("");
+  const [editingMonthPlan, setEditingMonthPlan] = useState(false);
 
   // Budgets are planned per Expense SubType only (no whole-Type budgets).
   const selectedScope = useMemo(
@@ -6356,15 +6647,41 @@ function BudgetPlannerPage({
     [plan]
   );
 
+  /* The month plan reads the budget lines, so it is loaded again whenever they are. It is
+     loaded on its own all the same: a fault in it should not take the budgets down with it. */
+  const loadMonthPlan = useCallback(async () => {
+    setMonthPlanError("");
+    try {
+      setMonthPlan(await Api.monthPlan(month));
+    } catch (err) {
+      setMonthPlanError(err instanceof Error ? err.message : "Could not load the month plan.");
+    }
+  }, [month]);
+
   const loadPlan = useCallback(async () => {
     setPlan(null);
+    setMonthPlan(null);
     setError("");
+    void loadMonthPlan();
     try {
       setPlan(await Api.budgetPlan(month));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load budget plan.");
     }
-  }, [month]);
+  }, [month, loadMonthPlan]);
+
+  async function saveMonthPlan(expectedIncomePaise: number | null, savingsTargetPaise: number | null) {
+    setSaving(true);
+    try {
+      setMonthPlan(await Api.saveMonthPlan({ month, expectedIncomePaise, savingsTargetPaise }));
+      setEditingMonthPlan(false);
+      showNotice("Month plan saved.");
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not save the month plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   useEffect(() => {
     void loadPlan();
@@ -6519,6 +6836,22 @@ function BudgetPlannerPage({
           </>
         }
       />
+
+      <MonthPlanPanel
+        plan={monthPlan}
+        error={monthPlanError}
+        onRetry={() => void loadMonthPlan()}
+        onEdit={() => setEditingMonthPlan(true)}
+      />
+
+      {editingMonthPlan && monthPlan && (
+        <MonthPlanEditDialog
+          plan={monthPlan}
+          saving={saving}
+          onSave={(income, target) => void saveMonthPlan(income, target)}
+          onClose={() => setEditingMonthPlan(false)}
+        />
+      )}
 
       {error ? (
         <div className="stacked-empty-state">
@@ -11362,6 +11695,11 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
       "On track means spending is comfortably within budget. Watch means you're getting close. Likely to exceed means the month-end projection lands over the budget. Over budget means you've already spent more than the budgeted amount. The projection is what you've spent so far plus what that line usually adds in the rest of the month (from recent months that used it), so rent paid early isn't doubled. Without two months of history it follows your pace, and in the first days of a month it just shows what you've spent."
   },
   {
+    question: "How does the Month plan in Budget Planner work?",
+    answer:
+      "It starts from the salary you expect and takes away three things to show what is left to spend freely. Committed is every EMI, AutoPay and insurance premium that falls due in the month, from their own schedules. Budgeted spending is the total of the month's budget lines, leaving out any line on AutoPay or Insurance because Committed already counts those. Saved and invested is your target, and it is never planned below the SIP instalments due that month. You only set two figures, the salary and the target. A month you haven't set uses the last month you did, or else last month's income as the salary. Beside each step is what actually happened, taken from the same figures as Reports. Until a month is over, Saved and invested counts only what you have invested, because money not yet spent isn't saved yet. Once it is over, it is Reports' Savings plus what you invested. The spending side of Left to spend freely is everything else that went out: SubTypes with no budget line, uncategorised spending and transfers to other people."
+  },
+  {
     question: "Are my investment values updated automatically?",
     answer:
       "Market prices aren't fetched: stocks, mutual funds, gold, land, property and PF values are entered by you. Two things do move on their own. A fund bought as a SIP takes its monthly instalment from the bank you chose and adds it to that fund. And every investment payment you record is filed against a holding of its kind (or a new one made from the form), and added to it if it's dated after you last typed that holding's figures — earlier ones are assumed to be included already, so nothing is counted twice. When you enter a new value from your statement, that becomes the new starting point. Each investment kind, including any you add yourself like Silver, is a dropdown showing its total invested, current value and net gain; open it to see every holding, grouped by the year or month you invested if you've chosen that in Profile."
@@ -11384,7 +11722,7 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
   {
     question: "How are loan interest, months left and the closure month worked out?",
     answer:
-      "Each EMI you link to a loan is split the way banks do on a reducing balance: this month's interest is the outstanding × annual rate ÷ 12, and the rest of the EMI repays principal, which lowers next month's interest. Prepayments go fully to principal. 'Months left' is how many EMIs it takes to clear today's outstanding at your EMI and rate, and the closure month counts those forward from this month (or next month, if this month's EMI is already recorded). For the time before you started recording EMIs here, the gap between the loan's original principal and the outstanding you entered says how much had already been repaid; the app walks the loan's own schedule until it has repaid that much, and the interest those instalments carried is the interest paid. So a loan you enter with nothing yet repaid shows no interest paid, and one you enter years in shows the interest those years really cost. 'Principal paid' is simply the original principal less what is still outstanding. Your final EMI can be a normal EMI even if it's a little more than the payoff shown; it closes the loan. Archiving a loan hides it from the tracker, but anything still owed keeps counting in your net worth."
+      "Each EMI you link to a loan is split the way banks do on a reducing balance: this month's interest is the outstanding × annual rate ÷ 12, and the rest of the EMI repays principal, which lowers next month's interest. Prepayments go fully to principal. 'Months left' is how many EMIs it takes to clear today's outstanding at your EMI and rate, and the closure month counts those forward from this month (or next month, if this month's EMI is already recorded), or from the loan's start month if it hasn't started yet. For the time before you started recording EMIs here, the gap between the loan's original principal and the outstanding you entered says how much had already been repaid; the app walks the loan's own schedule until it has repaid that much, and the interest those instalments carried is the interest paid. So a loan you enter with nothing yet repaid shows no interest paid, and one you enter years in shows the interest those years really cost. 'Principal paid' is simply the original principal less what is still outstanding. Your final EMI can be a normal EMI even if it's a little more than the payoff shown; it closes the loan. Archiving a loan hides it from the tracker, but anything still owed keeps counting in your net worth."
   },
   {
     question: "How are backups made?",

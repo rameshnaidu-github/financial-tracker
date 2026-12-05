@@ -752,6 +752,23 @@ ALTER TABLE investment_payments ADD COLUMN IF NOT EXISTS quantity REAL;
 ALTER TABLE investment_payments DROP CONSTRAINT IF EXISTS investment_payments_quantity_check;
 ALTER TABLE investment_payments ADD CONSTRAINT investment_payments_quantity_check CHECK (quantity > 0);
 
+-- The month plan at the top of Budget Planner: the two figures a person sets for a month, the
+-- salary they expect and what they mean to save and invest. Everything else the plan shows is
+-- worked out from the ledger when it is asked for, so there is nothing else here to drift out of
+-- step with the other pages. Either figure may be empty, which means "use the suggestion".
+CREATE TABLE IF NOT EXISTS month_plans (
+  user_id TEXT NOT NULL,
+  month TEXT NOT NULL CHECK (month ~ '^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'),
+  expected_income_paise BIGINT CHECK (expected_income_paise >= 0),
+  savings_target_paise BIGINT CHECK (savings_target_paise >= 0),
+  created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  PRIMARY KEY (user_id, month)
+);
+ALTER TABLE month_plans DROP CONSTRAINT IF EXISTS fk_month_plans_user;
+ALTER TABLE month_plans ADD CONSTRAINT fk_month_plans_user
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+
 -- Deny by default to anyone who does not bypass row level security.
 --
 -- The application reaches this database over a Postgres connection as a role that bypasses
@@ -760,8 +777,8 @@ ALTER TABLE investment_payments ADD CONSTRAINT investment_payments_quantity_chec
 -- it could read and write everything here. Measured before this was added -- that key returned
 -- the owner's transactions and email over the open internet.
 --
--- No policies, deliberately. A policy is a rule for granting access to some rows; there is
--- nobody here who should reach these tables that way at all.
+-- No policy here grants the REST endpoint's roles anything; there is nobody who should reach
+-- these tables that way at all. The policies at the end of this file are for finance_app alone.
 ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE autopay_payments ENABLE ROW LEVEL SECURITY;
@@ -778,6 +795,7 @@ ALTER TABLE investment_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE investments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE loan_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE loans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE month_plans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE net_worth_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE schema_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
@@ -789,3 +807,64 @@ ALTER TABLE user_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE vacation_expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE vacations ENABLE ROW LEVEL SECURITY;
+
+-- The policies for finance_app, the role row-level security applies to.
+--
+-- They were first written straight into the hosted database (migration rls_app_role_and_policies),
+-- and every table added after that arrived with RLS on and no policy: insurance, money lent, the
+-- sign-in failures. Here they are applied with the schema, so a new table gets its policy the day
+-- it ships. Only where finance_app exists -- an in-process database has no such role, and nothing
+-- connects to it that row-level security would apply to.
+--
+-- "Nobody identified yet" is tested as an empty setting, not a NULL one. A setting made LOCAL to
+-- a transaction reads back as '' once that transaction ends, not as NULL, and a pooled
+-- connection has almost always served an earlier request. The first policies tested IS NULL,
+-- which would have refused every sign-in on a reused connection.
+DO $policies$
+DECLARE
+  t text;
+  unidentified constant text := $u$COALESCE(current_setting('app.user_id', true), '') = ''$u$;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'finance_app') THEN
+    RETURN;
+  END IF;
+
+  -- Every table that carries a person and has no policy of its own yet: only that person's rows.
+  FOR t IN
+    SELECT c.relname
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+    WHERE c.relkind = 'r'
+      AND c.relname <> 'sessions'
+      AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'user_id' AND NOT a.attisdropped)
+      AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
+  LOOP
+    EXECUTE format(
+      'CREATE POLICY app_owns_row ON public.%I FOR ALL TO finance_app '
+      || 'USING (user_id = current_setting(''app.user_id'', true)) '
+      || 'WITH CHECK (user_id = current_setting(''app.user_id'', true))', t);
+  END LOOP;
+
+  -- The authentication surface: reached before anybody is known, so unscoped only then.
+  DROP POLICY IF EXISTS app_sessions ON public.sessions;
+  EXECUTE 'CREATE POLICY app_sessions ON public.sessions FOR ALL TO finance_app USING ('
+    || unidentified || ' OR user_id = current_setting(''app.user_id'', true)) WITH CHECK ('
+    || unidentified || ' OR user_id = current_setting(''app.user_id'', true))';
+  DROP POLICY IF EXISTS app_users ON public.users;
+  EXECUTE 'CREATE POLICY app_users ON public.users FOR ALL TO finance_app USING ('
+    || unidentified || ' OR id = current_setting(''app.user_id'', true)) WITH CHECK ('
+    || unidentified || ' OR id = current_setting(''app.user_id'', true))';
+
+  -- Failed sign-ins belong to no person and are only ever counted during sign-in itself, so a
+  -- signed-in request cannot read which addresses have been tried.
+  DROP POLICY IF EXISTS app_sign_in ON public.sign_in_failures;
+  EXECUTE 'CREATE POLICY app_sign_in ON public.sign_in_failures FOR ALL TO finance_app USING ('
+    || unidentified || ') WITH CHECK (' || unidentified || ')';
+
+  -- Facts about the installation rather than a person.
+  DROP POLICY IF EXISTS app_global ON public.app_settings;
+  CREATE POLICY app_global ON public.app_settings FOR ALL TO finance_app USING (true) WITH CHECK (true);
+  DROP POLICY IF EXISTS app_global ON public.schema_state;
+  CREATE POLICY app_global ON public.schema_state FOR ALL TO finance_app USING (true) WITH CHECK (true);
+END
+$policies$;
