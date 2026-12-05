@@ -10,6 +10,9 @@ import { ArrowDownRight as PhArrowDownRight } from "@phosphor-icons/react/dist/c
 import { ArrowUpRight as PhArrowUpRight } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
 import { ArrowsDownUp } from "@phosphor-icons/react/dist/csr/ArrowsDownUp";
 import { Bank } from "@phosphor-icons/react/dist/csr/Bank";
+import { Backspace as PhBackspace } from "@phosphor-icons/react/dist/csr/Backspace";
+import { Calculator as PhCalculator } from "@phosphor-icons/react/dist/csr/Calculator";
+import { Copy as PhCopy } from "@phosphor-icons/react/dist/csr/Copy";
 import { CalendarBlank } from "@phosphor-icons/react/dist/csr/CalendarBlank";
 import { CalendarCheck } from "@phosphor-icons/react/dist/csr/CalendarCheck";
 import { CaretDown } from "@phosphor-icons/react/dist/csr/CaretDown";
@@ -111,3 +114,6 @@ export const UserCircle = wrap(PhUserCircle, "UserCircle");
 export const Utensils = wrap(ForkKnife, "Utensils");
 export const WalletCards = wrap(Wallet, "WalletCards");
 export const X = wrap(PhX, "X");
+export const Backspace = wrap(PhBackspace, "Backspace");
+export const Calculator = wrap(PhCalculator, "Calculator");
+export const Copy = wrap(PhCopy, "Copy");

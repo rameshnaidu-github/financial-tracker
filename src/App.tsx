@@ -153,6 +153,7 @@ import {
   savingsNote
 } from "./month-plan.ts";
 import { attentionItems, cardUsagePercent, type AttentionItem } from "./attention.ts";
+import { TopbarCalculator } from "./topbar-calculator";
 import {
   PAYMENT_CADENCES,
   cadenceLabel,
@@ -380,7 +381,7 @@ export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (
   const wrap = useRef<HTMLDivElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const listId = useId();
-  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  const [at, setAt] = useState<{ top: number; left: number } | null>(null);
 
   /*
    * Where the panel goes, measured from the button rather than positioned against it.
@@ -402,7 +403,12 @@ export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (
       const button = wrap.current?.querySelector("button");
       if (!button) return;
       const rect = button.getBoundingClientRect();
-      setAt({ top: Math.round(rect.bottom + 8), right: Math.round(window.innerWidth - rect.right) });
+      // Right edge under the button's right edge, but never past either side of the screen. On a
+      // phone the bell sits near the left of the bar, and a panel anchored by its right edge ran
+      // 250px off the screen there. 380 is the panel's width in the stylesheet.
+      const width = Math.min(380, window.innerWidth - 32);
+      const left = Math.min(Math.max(16, rect.right - width), window.innerWidth - width - 16);
+      setAt({ top: Math.round(rect.bottom + 8), left: Math.round(left) });
     };
     place();
     window.addEventListener("resize", place);
@@ -454,7 +460,7 @@ export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (
           role="group"
           aria-label="Needs attention"
           ref={panel}
-          style={{ top: at.top, right: at.right }}
+          style={{ top: at.top, left: at.left }}
         >
           {count === 0 ? (
             <p className="attention-empty">Nothing needs attention.</p>
@@ -1697,6 +1703,8 @@ export default function App() {
             )}
 
             <AttentionMenu items={attention} onGo={(page) => navigate(page)} />
+
+            <TopbarCalculator />
 
             <button
               type="button"
@@ -11685,6 +11693,11 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
     question: "What do the budget labels mean: On track, Watch, Likely to exceed, Over budget?",
     answer:
       "On track means spending is comfortably within budget. Watch means you're getting close. Likely to exceed means the month-end projection lands over the budget. Over budget means you've already spent more than the budgeted amount. The projection is what you've spent so far plus what that line usually adds in the rest of the month (from recent months that used it), so rent paid early isn't doubled. Without two months of history it follows your pace, and in the first days of a month it just shows what you've spent."
+  },
+  {
+    question: "How does the calculator in the top bar work?",
+    answer:
+      "Type a sum into it or use its keys, and the answer appears in rupees as you go. Multiplying and dividing come before adding and subtracting, and brackets come first. Per cent works as on a pocket calculator: 28000 + 10% adds ten per cent of 28000, and 2500 × 18% is eighteen per cent of 2500. Copy puts the plain number, like 30800, on the clipboard to paste into any amount field. The sum stays while the app is open, so you can close the calculator, look something up and come back to it; nothing is saved."
   },
   {
     question: "How does the Month plan in Budget Planner work?",

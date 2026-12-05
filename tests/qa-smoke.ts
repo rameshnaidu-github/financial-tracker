@@ -29,6 +29,7 @@ import {
 import { WHATS_NEW } from "../src/whats-new.ts";
 import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { committedSummary, freeNote, incomeNote, savingsNote } from "../src/month-plan.ts";
+import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import type { ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
@@ -4111,6 +4112,53 @@ test("a loan that has not started yet closes counting from its first month, not 
   const now = (await services.listLoans(false, "loan")).find((item) => item.id === running.id);
   const expected = addMonthsForTests(`${thisMonth}-01`, (now?.monthsLeft ?? 0) - 1).slice(0, 7);
   assert(now?.closureMonth === expected, `A loan starting this month closes in ${expected}, got ${now?.closureMonth}.`);
+});
+
+test("the calculator does arithmetic in the usual order, never runs what is typed, and copies a plain amount", () => {
+  const value = (text: string) => {
+    const result = calculate(text);
+    assert(result.ok, `"${text}" should have an answer, got ${JSON.stringify(result)}.`);
+    return result.value;
+  };
+  const reason = (text: string) => {
+    const result = calculate(text);
+    return result.ok ? "ok" : result.reason;
+  };
+
+  // Precedence, brackets, a leading minus, and both the keypad's symbols and the keyboard's.
+  assert(value("28000 + 4000 × 3") === 40000, "× comes before +.");
+  assert(value("(28000 + 4000) * 3") === 96000, "Brackets come first.");
+  assert(value("-500 + 2000") === 1500, "A leading minus is a negative number.");
+  assert(value("1200 ÷ 4 − 100") === 200, "÷ and − from the keypad.");
+  assert(value("10 / 4 - 1 x 2") === 0.5, "/, - and x from the keyboard.");
+  assert(value("0.1 + 0.2") === 0.3, "Binary fractions are rounded away, so 0.1 + 0.2 is 0.3.");
+  assert(value("₹1,45,000 - 12,574") === 132426, "A pasted rupee figure with Indian grouping reads as its number.");
+
+  // Per cent as on a pocket calculator.
+  assert(value("28000 + 10%") === 30800, "28000 + 10% adds ten per cent of 28000.");
+  assert(value("28000 - 18%") === 22960, "28000 − 18% takes eighteen per cent off.");
+  assert(value("2500 × 18%") === 450, "2500 × 18% is eighteen per cent of 2500.");
+  assert(value("10%") === 0.1, "A percentage on its own is a fraction.");
+
+  // A sum still being typed answers as far as it goes.
+  assert(value("28000 +") === 28000, "A trailing operator is ignored while typing.");
+  assert(value("(12 × (3 + 2") === 60, "Open brackets are closed while typing.");
+
+  // What it cannot answer, it says why -- and it is never evaluated as code.
+  assert(reason("") === "empty" && reason("   ") === "empty", "An empty box is empty, not wrong.");
+  assert(reason("5 ÷ 0") === "divide-by-zero", "Dividing by zero is refused by name.");
+  assert(reason("5 ÷ (2 - 2)") === "divide-by-zero", "So is dividing by a bracket that comes to zero.");
+  assert(reason("1.2.3") === "invalid" && reason("5 )") === "invalid" && reason("2 × × 3") === "invalid", "Malformed sums are refused.");
+  assert(reason("alert(1)") === "invalid" && reason("process.exit()") === "invalid", "Letters are refused, not run.");
+  assert(reason("99999999 × 99999999") === "too-large", "An answer beyond exact rupees is refused.");
+  assert(calculatorProblem(calculate("5 ÷ 0")) === "Can't divide by zero", "The refusal is worded.");
+  assert(calculatorProblem(calculate("")) === "", "An empty box explains nothing.");
+
+  // The copied figure is what an amount field takes: digits and at most two decimals.
+  assert(plainAmount(40000) === "40000", "A whole answer copies without decimals.");
+  assert(plainAmount(1234.5) === "1234.5" && plainAmount(1234.05) === "1234.05", "Paise copy as one or two decimals.");
+  assert(plainAmount(10 / 3) === "3.33", "An answer is copied to the paisa.");
+  assert(plainAmount(-250) === "-250", "A negative answer keeps its sign.");
 });
 
 test("the month plan's notes say where each figure came from", () => {
