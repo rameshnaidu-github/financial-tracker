@@ -28,7 +28,8 @@ export const WHATS_NEW: NewsEntry[] = [
       "In Simple mode on a phone, the Month plan comes down to four lines: the salary, your EMIs, bills and budgets together, saved and invested, and what is left to spend freely."
     ],
     fixed: [
-      "A loan that starts in a later month shows its closure counted from its first EMI. It used to count from today, so a loan starting in February 2029 could show a closure month before it had even begun."
+      "A loan that starts in a later month shows its closure counted from its first EMI. It used to count from today, so a loan starting in February 2029 could show a closure month before it had even begun.",
+      "Same as last month in Budget Planner now appears only while some of last month's budget lines are missing. Once a month has them all, the row goes away instead of showing a greyed-out Nothing to copy."
     ]
   },
   {
