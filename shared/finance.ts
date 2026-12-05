@@ -848,6 +848,14 @@ export const updateBudgetLineSchema = z
   })
   .refine((value) => Object.keys(value).length > 0, "No budget changes provided.");
 
+/** The month plan's two figures. Null clears one back to its suggestion. */
+export const saveMonthPlanSchema = z.object({
+  month: monthSchema,
+  expectedIncomePaise: paiseSchema.nullable(),
+  savingsTargetPaise: paiseSchema.nullable()
+});
+export type SaveMonthPlanInput = z.infer<typeof saveMonthPlanSchema>;
+
 export const investmentTypeSchema = z.enum(INVESTMENT_TYPE_IDS);
 export const payoutFrequencySchema = z.enum(PAYOUT_FREQUENCY_IDS);
 

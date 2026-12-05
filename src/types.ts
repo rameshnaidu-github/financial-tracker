@@ -539,6 +539,34 @@ export type BudgetLine = BudgetScope & {
   updatedAt: string;
 };
 
+/** One step of the month plan: what was planned for it and what the ledger shows so far. */
+export type MonthPlanStep = { plannedPaise: number; actualPaise: number };
+
+export type MonthPlanCommitment = {
+  kind: "emi" | "autopay" | "premium";
+  id: string;
+  name: string;
+  amountPaise: number;
+};
+
+/** The month plan at the top of Budget Planner; the server's MonthPlan, field for field. */
+export type MonthPlan = {
+  month: string;
+  timing: "past" | "current" | "future";
+  saved: { expectedIncomePaise: number | null; savingsTargetPaise: number | null };
+  suggestion: {
+    incomePaise: number;
+    incomeFrom: { kind: "plan" | "income"; month: string };
+    savingsTargetPaise: number | null;
+    savingsTargetFrom: string | null;
+  };
+  income: MonthPlanStep;
+  committed: MonthPlanStep & { items: MonthPlanCommitment[] };
+  budgeted: MonthPlanStep & { lineCount: number };
+  savings: MonthPlanStep & { sipPlannedPaise: number; investedPaise: number };
+  free: MonthPlanStep;
+};
+
 export type BudgetPlan = {
   month: string;
   previousMonth: string;

@@ -57,6 +57,8 @@ import {
   exportTransactionsCsv,
   getBackupStatus,
   getBudgetPlan,
+  getMonthPlan,
+  saveMonthPlan,
   getCurrentBatch,
   getMonthlyReport,
   getOverview,
@@ -708,6 +710,13 @@ app.delete("/api/budgets/:id", async (request) => {
   const params = request.params as { id: string };
   return deleteBudgetLine(params.id);
 });
+
+app.get("/api/month-plan", async (request) => {
+  const query = request.query as { month?: string };
+  return getMonthPlan(query.month);
+});
+
+app.put("/api/month-plan", async (request) => saveMonthPlan(request.body as never));
 
 app.get("/api/investments", async () => listInvestments());
 

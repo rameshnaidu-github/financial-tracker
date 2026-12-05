@@ -345,6 +345,16 @@ function splitStatements(sql: string): string[] {
       }
       continue;
     }
+    // A dollar-quoted body ($$ ... $$ or $tag$ ... $tag$) is one string to the splitter: the
+    // policy block at the end of the schema is a DO block full of semicolons.
+    const tag = c === "$" ? /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 64))?.[0] : undefined;
+    if (tag) {
+      const close = sql.indexOf(tag, i + tag.length);
+      const end = close === -1 ? sql.length : close + tag.length;
+      current += sql.slice(i, end);
+      i = end - 1;
+      continue;
+    }
     if (c === "-" && sql[i + 1] === "-") {
       while (i < sql.length && sql[i] !== "\n") { current += sql[i]; i += 1; }
       current += "\n";
