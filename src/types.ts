@@ -1,3 +1,4 @@
+import type { CustomField } from "../shared/finance.ts";
 export type AccountType = "bank" | "credit_card" | "food_card";
 export type Direction = "inflow" | "outflow";
 export type LoanPaymentType = "emi" | "prepayment";
@@ -41,6 +42,8 @@ export type Account = {
   /** For a credit card: the date of the latest bill payment into it. */
   lastPaymentOn: string | null;
   isArchived: boolean;
+  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 export type Category = {
@@ -151,6 +154,8 @@ export type Vacation = {
   breakdown: VacationSubtypeBreakdown[];
   createdAt: string;
   updatedAt: string;
+  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 export type AutopaySubscription = {
@@ -204,6 +209,8 @@ export type Loan = {
   isArchived: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 export type Bootstrap = {
@@ -260,6 +267,8 @@ export type InsurancePolicy = {
   /** The account it is taken from. Without one it only reminds. */
   accountId: string | null;
   accountName: string | null;
+  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 export type UserProfile = {
@@ -456,6 +465,8 @@ export type Investment = {
   netWorthValuePaise: number;
   createdAt: string;
   updatedAt: string;
+  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 export type TrendMode = "month" | "year" | "week";

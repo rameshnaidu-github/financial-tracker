@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   -- nobody is warned against a figure they never chose.
   minimum_balance_paise BIGINT NOT NULL DEFAULT 0 CHECK (minimum_balance_paise >= 0),
   user_id TEXT NOT NULL DEFAULT '',
+  -- Fields the person added themselves, as a JSON list. See customFieldSchema.
+  custom_fields TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (id, user_id)
 );
 
@@ -123,6 +125,8 @@ CREATE TABLE IF NOT EXISTS insurance_policies (
   debited_through TEXT,
   created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  -- Fields the person added themselves, as a JSON list. See customFieldSchema.
+  custom_fields TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (id, user_id)
 );
 
@@ -226,6 +230,8 @@ CREATE TABLE IF NOT EXISTS investments (
   sip_account_id TEXT,
   sip_through TEXT,
   user_id TEXT NOT NULL DEFAULT '',
+  -- Fields the person added themselves, as a JSON list. See customFieldSchema.
+  custom_fields TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (id, user_id)
 );
 
@@ -264,6 +270,8 @@ CREATE TABLE IF NOT EXISTS loans (
   is_archived BIGINT NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  -- Fields the person added themselves, as a JSON list. See customFieldSchema.
+  custom_fields TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (id, user_id)
 );
 
@@ -378,6 +386,8 @@ CREATE TABLE IF NOT EXISTS vacations (
   created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   user_id TEXT NOT NULL DEFAULT '',
+  -- Fields the person added themselves, as a JSON list. See customFieldSchema.
+  custom_fields TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (id, user_id)
 );
 
@@ -621,6 +631,13 @@ ALTER TABLE autopay_subscriptions DROP CONSTRAINT IF EXISTS fk_autopay_subscript
 ALTER TABLE autopay_subscriptions ADD CONSTRAINT fk_autopay_subscriptions_account
   FOREIGN KEY (account_id, user_id) REFERENCES accounts(id, user_id) ON DELETE RESTRICT;
 CREATE INDEX IF NOT EXISTS idx_autopay_subscriptions_account ON autopay_subscriptions(account_id);
+
+-- The fields a person adds to a record themselves, on a database that predates them.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE insurance_policies ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE loans ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE vacations ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
 
 -- ---------------------------------------------------------------------------------------------
 -- A cadence, and an end date where there used to be a count of months.
