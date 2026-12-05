@@ -21,6 +21,17 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-05",
+    added: [
+      "Budget Planner opens on a Month plan: the salary you expect, less what is committed, less your budgets, less what you mean to save and invest, leaves what you can spend freely. Committed lists every EMI, AutoPay and premium due that month, worked out from their schedules, and SIPs count towards saving.",
+      "Each step of the Month plan shows what has actually happened beside it, so you can see during the month whether the plan is holding. Edit plan sets the salary and the savings target; a month you have not planned carries on from the last one you did.",
+      "In Simple mode on a phone, the Month plan comes down to four lines: the salary, your EMIs, bills and budgets together, saved and invested, and what is left to spend freely."
+    ],
+    fixed: [
+      "A loan that starts in a later month shows its closure counted from its first EMI. It used to count from today, so a loan starting in February 2029 could show a closure month before it had even begun."
+    ]
+  },
+  {
     date: "2026-12-04",
     added: [
       "Gold is counted in grams and stocks in shares, each valued at a price you set. Add investment asks a gold holding's purity, grams and price per gram, or a stock's shares and price per share, and works out the value as you type. On Investments, Update prices changes them in one go and shows each new value before you save.",

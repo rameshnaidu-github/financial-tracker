@@ -985,7 +985,59 @@
     padding: 8px 0;
   }
 
+  /* The month plan on a phone: what happened sits under what was planned, in one column. */
+  .month-plan-head {
+    padding: 12px 12px 8px 16px;
+  }
+
+  .month-plan-columns {
+    display: none !important;
+  }
+
+  .month-plan-row,
+  .month-plan-table.is-future .month-plan-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "step planned"
+      "step actual";
+    align-items: start;
+    padding: 12px 12px 12px 16px;
+  }
+
+  .month-plan-row .month-plan-step {
+    grid-area: step;
+  }
+
+  .month-plan-row .month-plan-figure {
+    grid-area: planned;
+  }
+
+  .month-plan-row .month-plan-figure.is-actual {
+    grid-area: actual;
+    align-self: start;
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .month-plan-row .month-plan-figure.is-actual small {
+    display: inline;
+    margin-left: 4px;
+  }
+
+  .month-plan-total::before {
+    right: 12px;
+    left: 16px;
+  }
+
   /* ---------- Simple mode: the same page, saying less ---------- */
+
+  [data-simple-mode="on"] .month-plan-row.is-detail {
+    display: none;
+  }
+
+  [data-simple-mode="on"] .month-plan-row.is-simple-only {
+    display: grid;
+  }
 
   [data-simple-mode="on"] .summary-change,
   [data-simple-mode="on"] .mix-switch,

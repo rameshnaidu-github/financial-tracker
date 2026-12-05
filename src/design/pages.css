@@ -821,6 +821,193 @@
   width: 92px;
 }
 
+/* The month plan: five steps down a ruled sheet, the sum under a teal thread. */
+
+.month-plan {
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background-color: var(--card);
+  overflow: hidden;
+}
+
+.month-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 16px 12px 24px;
+}
+
+.month-plan-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+.month-plan-head p {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.month-plan-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 148px 148px;
+  gap: 4px 16px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 14px 16px 14px 24px;
+}
+
+.month-plan-row.is-simple-only {
+  display: none;
+}
+
+.month-plan-table.is-future .month-plan-row {
+  grid-template-columns: minmax(0, 1fr) 148px;
+}
+
+.month-plan-columns {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.month-plan-columns > span:not(.month-plan-step-head) {
+  text-align: right;
+}
+
+.month-plan-step {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.month-plan-sign {
+  color: var(--text-3);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-plan-step strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 450;
+  line-height: 22px;
+}
+
+.month-plan-note {
+  display: block;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.month-plan-figure {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  line-height: 22px;
+  text-align: right;
+}
+
+.month-plan-figure.is-actual {
+  color: var(--text-2);
+}
+
+.month-plan-figure small {
+  display: block;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.month-plan-items summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  cursor: pointer;
+  list-style: none;
+}
+
+.month-plan-items summary::-webkit-details-marker {
+  display: none;
+}
+
+.month-plan-items summary svg {
+  transition: transform var(--fast) var(--ease);
+}
+
+.month-plan-items[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.month-plan-items summary:focus-visible {
+  border-radius: var(--r-tag);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.month-plan-items ul {
+  display: grid;
+  gap: 2px;
+  max-width: 360px;
+  margin: 6px 0 2px;
+  padding: 0;
+  list-style: none;
+}
+
+.month-plan-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.month-plan-total {
+  position: relative;
+  border-top: 0;
+  padding-top: 18px;
+  padding-bottom: 18px;
+}
+
+.month-plan-total::before {
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 24px;
+  height: 2px;
+  background: var(--thread-h);
+  content: "";
+}
+
+.month-plan-total .month-plan-figure:not(.is-actual) {
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 28px;
+}
+
+.month-plan-total.is-over .month-plan-figure:not(.is-actual) {
+  color: var(--warning);
+  font-size: 18px;
+}
+
+.month-plan-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 16px 16px 24px;
+  color: var(--text-2);
+}
+
 .budget-copy-row {
   display: flex;
   align-items: center;
