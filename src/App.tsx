@@ -5925,10 +5925,10 @@ export function budgetAmountInput(paise: number) {
 /**
  * Last month, offered rather than recounted.
  *
- * Shown on every month, not only an empty one: the common case is a month part-planned, where
- * the rest of last month's plan is exactly what is missing. The button states the count and the
- * month so pressing it holds no surprise, and when there is nothing to copy it says so instead
- * of disappearing -- a control that vanishes teaches nothing about why.
+ * Shown on any month still missing some of last month's lines, not only an empty one: the common
+ * case is a month part-planned, where the rest of last month's plan is exactly what is missing.
+ * The button states the count and the month so pressing it holds no surprise. Once this month
+ * carries every line last month had, the row goes: there is nothing to do, so nothing to show.
  */
 export function CopyLastMonthRow({
   previousPlan,
@@ -5939,32 +5939,24 @@ export function CopyLastMonthRow({
   busy: boolean;
   onCopy: () => void;
 }) {
-  // Last month had no plan either, so there is nothing to offer and nothing to explain.
-  if (previousPlan.lineCount === 0) {
+  // Last month had no plan, or this month already has all of it: nothing to offer.
+  if (previousPlan.lineCount === 0 || previousPlan.missingCount === 0) {
     return null;
   }
   const { missingCount, lineCount, missingAmountPaise, month } = previousPlan;
-  const settled = missingCount === 0;
   return (
-    <div className={`budget-copy-row ${settled ? "is-settled" : ""}`}>
+    <div className="budget-copy-row">
       <div className="budget-copy-copy">
         <strong>Same as last month</strong>
         <span>
-          {settled
-            ? `This month already carries every line ${formatMonth(month)} had.`
-            : `${missingCount} of ${formatMonth(month)}'s ${lineCount} line${lineCount === 1 ? "" : "s"} ${
-                missingCount === 1 ? "is" : "are"
-              } not set here yet, worth ${formatINR(missingAmountPaise)}.`}
+          {`${missingCount} of ${formatMonth(month)}'s ${lineCount} line${lineCount === 1 ? "" : "s"} ${
+            missingCount === 1 ? "is" : "are"
+          } not set here yet, worth ${formatINR(missingAmountPaise)}.`}
         </span>
       </div>
-      <button
-        type="button"
-        className="secondary-action budget-copy-button"
-        onClick={onCopy}
-        disabled={busy || settled}
-      >
+      <button type="button" className="secondary-action budget-copy-button" onClick={onCopy} disabled={busy}>
         <RotateCcw size={17} />
-        {settled ? "Nothing to copy" : `Copy ${missingCount} line${missingCount === 1 ? "" : "s"}`}
+        {`Copy ${missingCount} line${missingCount === 1 ? "" : "s"}`}
       </button>
     </div>
   );
