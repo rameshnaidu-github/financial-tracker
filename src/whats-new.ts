@@ -23,9 +23,6 @@ export const WHATS_NEW: NewsEntry[] = [
   {
     date: "2026-12-05",
     added: [
-      "Budget Planner opens on a Month plan: the salary you expect, less what is committed, less your budgets, less what you mean to save and invest, leaves what you can spend freely. Committed lists every EMI, AutoPay and premium due that month, worked out from their schedules, and SIPs count towards saving.",
-      "Each step of the Month plan shows what has actually happened beside it, so you can see during the month whether the plan is holding. Edit plan sets the salary and the savings target; a month you have not planned carries on from the last one you did.",
-      "In Simple mode on a phone, the Month plan comes down to four lines: the salary, your EMIs, bills and budgets together, saved and invested, and what is left to spend freely.",
       "A calculator in the top bar, beside the theme switch. Type a sum or use its keys: it answers in rupees as you go, takes brackets and per cent (28000 + 10% adds ten per cent), and Copy puts the plain number on the clipboard for any amount field. The sum stays there while the app is open."
     ],
     fixed: [

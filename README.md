@@ -33,10 +33,6 @@ is decided by a single environment variable, `DATABASE_URL`.
 
 ### Planning
 
-- **Month plan**, at the top of Budget Planner: the salary you expect, less EMIs, AutoPay and premiums due that
-  month (from their schedules), less your budgets, less what you mean to save and invest, leaves what you can
-  spend freely. Each step shows what actually happened beside it. You set only the salary and the savings
-  target, and a month you haven't planned carries on from the last one you did.
 - **Budget Planner**: monthly budgets per SubType with usage, a month-end projection and early warnings. A new
   month can copy last month's plan in one press; the offer shows only while some of last month's lines are missing.
 - **Reports**: inflow, outflow and savings, an outflow mix, per-Type breakdowns, week-, month- and year-on-year

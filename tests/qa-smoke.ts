@@ -28,7 +28,6 @@ import {
 } from "../src/navigation.ts";
 import { WHATS_NEW } from "../src/whats-new.ts";
 import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
-import { committedSummary, freeNote, incomeNote, savingsNote } from "../src/month-plan.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import type { ReportType } from "../src/types.ts";
 
@@ -4161,187 +4160,6 @@ test("the calculator does arithmetic in the usual order, never runs what is type
   assert(plainAmount(-250) === "-250", "A negative answer keeps its sign.");
 });
 
-test("the month plan's notes say where each figure came from", () => {
-  const plan = (over: Record<string, unknown> = {}) => ({
-    month: "2026-12",
-    timing: "current" as const,
-    saved: { expectedIncomePaise: null, savingsTargetPaise: null },
-    suggestion: { incomePaise: 1_20_000_00, incomeFrom: { kind: "income" as const, month: "2026-11" }, savingsTargetPaise: null, savingsTargetFrom: null },
-    income: { plannedPaise: 1_20_000_00, actualPaise: 0 },
-    committed: { plannedPaise: 0, actualPaise: 0, items: [] },
-    budgeted: { plannedPaise: 0, actualPaise: 0, lineCount: 0 },
-    savings: { plannedPaise: 0, actualPaise: 0, sipPlannedPaise: 0, investedPaise: 0 },
-    free: { plannedPaise: 1_20_000_00, actualPaise: 20_000_00 },
-    ...over
-  });
-
-  assert(
-    committedSummary([
-      { kind: "premium", id: "p", name: "Policy", amountPaise: 1 },
-      { kind: "emi", id: "a", name: "Car", amountPaise: 1 },
-      { kind: "emi", id: "b", name: "Home", amountPaise: 1 }
-    ]) === "2 EMIs, 1 premium",
-    "Commitments are counted by kind, EMIs first, naming only what is there."
-  );
-  assert(committedSummary([]) === "Nothing falls due", "An empty month says so.");
-  assert(incomeNote(plan()) === "What came in during November 2026", `Got ${incomeNote(plan())}.`);
-  assert(
-    incomeNote(plan({ suggestion: { incomePaise: 0, incomeFrom: { kind: "income", month: "2026-11" }, savingsTargetPaise: null, savingsTargetFrom: null } })) ===
-      "Nothing came in during November 2026. Set it with Edit plan",
-    "No income to suggest asks for one, naming the month."
-  );
-  assert(
-    incomeNote(plan({ suggestion: { incomePaise: 1, incomeFrom: { kind: "plan", month: "2026-10" }, savingsTargetPaise: null, savingsTargetFrom: null } })) === "Carried from October 2026",
-    "A carried salary names the month it came from."
-  );
-  assert(savingsNote(plan()) === "No target set", `Got ${savingsNote(plan())}.`);
-  const withTarget = plan({
-    saved: { expectedIncomePaise: null, savingsTargetPaise: 30_000_00 },
-    savings: { plannedPaise: 30_000_00, actualPaise: 0, sipPlannedPaise: 10_000_00, investedPaise: 0 }
-  });
-  assert(savingsNote(withTarget) === "25% of salary · SIPs ₹10,000", `Got ${savingsNote(withTarget)}.`);
-  assert(freeNote(plan()) === "₹1,00,000 of it still free", `Got ${freeNote(plan())}.`);
-  assert(
-    freeNote(plan({ free: { plannedPaise: -5_000_00, actualPaise: 0 } })) === "The plan is over the salary by ₹5,000",
-    "A plan bigger than the salary says by how much."
-  );
-});
-
-test("the month plan adds up, agrees with Reports and counts AutoPay and Insurance once", async () => {
-  const suffix = randomUUID().slice(0, 6);
-  // A month nothing else in the suite touches, so every figure below is exact.
-  const month = `${new Date().getFullYear() - 41}-03`;
-  const previous = `${new Date().getFullYear() - 41}-02`;
-  const bank = await services.createAccount({ name: `QA Plan Bank ${suffix}`, type: "bank", startingBalancePaise: 10_00_000_00 });
-  const fund = await services.createInvestment({ type: "mutual_funds", name: `QA plan fund ${suffix}`, investedPaise: 0, currentValuePaise: 0 });
-  await figuresTypedOn(fund.id, `${previous}-01`);
-  const move = async (date: string, typeName: string, subName: string, amountPaise: number, extra = {}) => {
-    const kind = typeName === "Income" ? "income" : typeName === "Investment" ? "investment" : "expense";
-    await services.createTransaction({
-      date,
-      accountId: bank.id,
-      method: "upi",
-      typeId: await typeId(typeName),
-      subcategoryId: await subcategoryId(typeName, subName),
-      amountPaise,
-      direction: kind === "income" ? "inflow" : "outflow",
-      kind,
-      ...extra
-    });
-  };
-  await move(`${previous}-01`, "Income", "Salary", 90_000_00);
-  await move(`${month}-01`, "Income", "Salary", 1_00_000_00);
-  await move(`${month}-04`, "Expense", "Groceries", 9_000_00);
-  await move(`${month}-05`, "Expense", "Transport", 2_000_00);
-  await move(`${month}-06`, "Expense", "Insurance", 1_500_00);
-  await move(`${month}-07`, "Investment", "Mutual Funds", 10_000_00, { investmentId: fund.id });
-  await services.createBudgetLine({ month, scopeType: "subcategory", scopeId: await subcategoryId("Expense", "Groceries"), amountPaise: 12_000_00 });
-  // Already in Committed from the policy schedule; budgeting it as well must not count it twice.
-  await services.createBudgetLine({ month, scopeType: "subcategory", scopeId: await subcategoryId("Expense", "Insurance"), amountPaise: 5_000_00 });
-
-  const plan = await services.getMonthPlan(month);
-  const report = await services.getMonthlyReport(undefined, month);
-
-  assert(plan.timing === "past", `A month forty years back is over, got ${plan.timing}.`);
-  assert(plan.income.actualPaise === report.totalInflowPaise && plan.income.actualPaise === 1_00_000_00, "Income received is Reports' inflow.");
-  assert(plan.suggestion.incomeFrom.kind === "income" && plan.suggestion.incomePaise === 90_000_00, `With nothing set, the salary is last month's inflow, got ${JSON.stringify(plan.suggestion)}.`);
-  assert(plan.income.plannedPaise === 90_000_00, "The suggestion is what the plan uses.");
-  assert(plan.budgeted.plannedPaise === 12_000_00 && plan.budgeted.lineCount === 1, `Only the Groceries line is budgeted spending, got ${JSON.stringify(plan.budgeted)}.`);
-  assert(plan.budgeted.actualPaise === 9_000_00, "Spent on budgeted lines is Groceries alone.");
-  assert(plan.committed.actualPaise === 1_500_00, `The premium is committed, once, got ${plan.committed.actualPaise}.`);
-  assert(plan.free.actualPaise === 2_000_00, `Transport had no budget, so it was spent freely, got ${plan.free.actualPaise}.`);
-  assert(plan.savings.investedPaise === 10_000_00, "The fund payment was invested.");
-  assert(
-    plan.savings.actualPaise === report.totalInflowPaise - report.totalOutflowPaise + 10_000_00 && plan.savings.actualPaise === 87_500_00,
-    `Saved and invested is Reports' savings plus what was invested, got ${plan.savings.actualPaise}.`
-  );
-  assert(
-    plan.income.actualPaise - plan.committed.actualPaise - plan.budgeted.actualPaise - plan.free.actualPaise === plan.savings.actualPaise,
-    "The actual side adds up: income less committed, budgeted and free spending is what was saved and invested."
-  );
-  assert(
-    plan.free.plannedPaise === plan.income.plannedPaise - plan.committed.plannedPaise - plan.budgeted.plannedPaise - plan.savings.plannedPaise,
-    "The planned side adds up too."
-  );
-});
-
-test("a month plan's salary and target carry forward, and clearing one goes back to the suggestion", async () => {
-  const year = new Date().getFullYear() - 42;
-  const first = `${year}-05`;
-  const second = `${year}-06`;
-  const third = `${year}-07`;
-  await services.saveMonthPlan({ month: first, expectedIncomePaise: 1_20_000_00, savingsTargetPaise: 30_000_00 });
-
-  const carried = await services.getMonthPlan(third);
-  assert(carried.saved.expectedIncomePaise === null && carried.saved.savingsTargetPaise === null, "Nothing is stored for a month not yet planned.");
-  assert(
-    carried.suggestion.incomeFrom.kind === "plan" && carried.suggestion.incomeFrom.month === first && carried.income.plannedPaise === 1_20_000_00,
-    `The salary carries forward from the last month planned, got ${JSON.stringify(carried.suggestion)}.`
-  );
-  assert(carried.suggestion.savingsTargetFrom === first && carried.savings.plannedPaise >= 30_000_00, "So does the target.");
-
-  const changed = await services.saveMonthPlan({ month: second, expectedIncomePaise: 1_30_000_00, savingsTargetPaise: null });
-  assert(changed.income.plannedPaise === 1_30_000_00 && changed.saved.expectedIncomePaise === 1_30_000_00, "A month's own salary wins.");
-  assert(changed.suggestion.savingsTargetPaise === 30_000_00, "A target left empty still carries forward.");
-  assert((await services.getMonthPlan(third)).income.plannedPaise === 1_30_000_00, "The nearest earlier plan is the one carried.");
-
-  const cleared = await services.saveMonthPlan({ month: second, expectedIncomePaise: null, savingsTargetPaise: null });
-  assert(cleared.income.plannedPaise === 1_20_000_00, "Clearing the salary goes back to the suggestion.");
-
-  await assertRejects("a negative salary", async () => await services.saveMonthPlan({ month: first, expectedIncomePaise: -1, savingsTargetPaise: null }));
-  await assertRejects("a month that is not a month", async () => await services.saveMonthPlan({ month: "2026-13", expectedIncomePaise: 1, savingsTargetPaise: null } as never));
-});
-
-test("a month plan commits the EMIs, AutoPay, premiums and SIPs that fall due in it", async () => {
-  const suffix = randomUUID().slice(0, 6);
-  const year = new Date().getFullYear() + 3;
-  const month = `${year}-02`;
-  const next = `${year}-03`;
-  const loan = await services.createLoan({
-    name: `QA plan loan ${suffix}`,
-    subcategoryId: await subcategoryId("Loan", "Personal"),
-    principalAmountPaise: 5_00_000_00,
-    startingOutstandingPaise: 5_00_000_00,
-    startMonth: month,
-    annualInterestRateBps: 1000,
-    tenureMonths: 24,
-    monthlyEmiPaise: 23_072_00
-  });
-  const monthly = await services.createAutopaySubscription({
-    name: `QA plan monthly ${suffix}`, amountPaise: 649_00, startDate: `${month}-05`, endDate: `${year + 1}-02-05`, cadence: "monthly"
-  });
-  const yearly = await services.createAutopaySubscription({
-    name: `QA plan yearly ${suffix}`, amountPaise: 1_499_00, startDate: `${month}-10`, endDate: `${year + 2}-02-10`, cadence: "yearly"
-  });
-  const policy = await services.createInsurancePolicy({
-    kind: "health", name: `QA plan policy ${suffix}`, policyNumber: `P-${suffix}`, startDate: `${month}-15`, endDate: `${year + 1}-02-15`, cadence: "yearly", premiumPaise: 18_000_00
-  });
-
-  const mine = (plan: Awaited<ReturnType<typeof services.getMonthPlan>>) =>
-    plan.committed.items.filter((item) => [loan.id, monthly.id, yearly.id, policy.id].includes(item.id));
-  const february = await services.getMonthPlan(month);
-  assert(february.timing === "future", "A month three years on is still to come.");
-  const names = mine(february).map((item) => `${item.kind}:${item.amountPaise}`).sort().join(",");
-  assert(names === "autopay:149900,autopay:64900,emi:2307200,premium:1800000", `February holds all four, got ${names}.`);
-
-  const march = mine(await services.getMonthPlan(next)).map((item) => item.kind).sort().join(",");
-  assert(march === "autopay,emi", `March holds only the EMI and the monthly AutoPay, got ${march}.`);
-
-  // A SIP is planned into Saved and invested, never below what the instalments come to.
-  const bank = await services.createAccount({ name: `QA Plan SIP Bank ${suffix}`, type: "bank", startingBalancePaise: 1_00_000_00 });
-  const today = currentIsoDateForTests();
-  await services.createInvestment({
-    type: "mutual_funds", name: `QA plan SIP ${suffix}`, investedPaise: 0, currentValuePaise: 0, purchaseDate: today,
-    sipAmountPaise: 2_500_00, sipDay: Number(today.slice(8, 10)) === 10 ? 11 : 10, sipAccountId: bank.id
-  });
-  const withSip = await services.getMonthPlan(month);
-  assert(
-    withSip.savings.sipPlannedPaise - february.savings.sipPlannedPaise === 2_500_00,
-    `One instalment of the new SIP falls in February, got ${withSip.savings.sipPlannedPaise - february.savings.sipPlannedPaise}.`
-  );
-  assert(withSip.savings.plannedPaise >= withSip.savings.sipPlannedPaise, "Saved and invested is never planned below the SIPs.");
-});
-
 test("a budget line blocked by an overlap is not counted as missing", async () => {
   // Last month budgeted a whole Type; this month budgets one SubType of it. The scopes differ,
   // so a set comparison would call the Type line missing -- but copying it is forbidden.
@@ -5057,10 +4875,6 @@ async function plantSecondPerson() {
 
   (await db.prepare("INSERT INTO user_settings (user_id, key, value) VALUES (?, 'profile_name', 'Someone Else')").run(other));
 
-  (await db.prepare(
-    "INSERT INTO month_plans (user_id, month, expected_income_paise, savings_target_paise) VALUES (?, ?, 8888800, 9999900)"
-  ).run(other, month));
-
   return { other, rows, month };
 }
 
@@ -5113,7 +4927,6 @@ test("nothing in the app shows a second person's rows", async () => {
       ["wealth", await services.getWealthSummary()],
       ["upcoming", await services.getUpcomingPayments()],
       ["budgets", await services.getBudgetPlan(month)],
-      ["month plan", await services.getMonthPlan(month)],
       ["one transaction", await services.getTransaction(rows.transaction)],
       ["their batch", await services.getCurrentBatch("2009-01-01", "2009-01-07")]
     ];
@@ -5143,7 +4956,7 @@ test("nothing in the app changes a second person's rows", async () => {
     for (const table of [
       "accounts", "category_types", "subcategories", "entry_batches", "transactions",
       "transaction_splits", "loans", "loan_payments", "autopay_subscriptions", "investments",
-      "vacations", "budget_lines", "user_settings", "month_plans"
+      "vacations", "budget_lines", "user_settings"
     ]) {
       total += ((await dbModule.db
         .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`)
@@ -5186,15 +4999,6 @@ test("nothing in the app changes a second person's rows", async () => {
       (await dbModule.db.prepare("SELECT name FROM accounts WHERE id = ?").get(rows.account)) as { name?: string } | undefined
     )?.name;
     assert(stillNamed === "Someone Else Bank", `Their account was renamed to ${JSON.stringify(stillNamed)}.`);
-
-    // Saving a plan for the same month writes this person's own row and leaves theirs alone.
-    const month = (await dbModule.db.prepare("SELECT month FROM month_plans WHERE user_id = ?").get(other)) as { month: string };
-    await services.saveMonthPlan({ month: month.month, expectedIncomePaise: 1, savingsTargetPaise: 1 });
-    const theirs = (await dbModule.db
-      .prepare("SELECT expected_income_paise AS income, savings_target_paise AS target FROM month_plans WHERE user_id = ?")
-      .get(other)) as { income: number; target: number };
-    assert(Number(theirs.income) === 8888800 && Number(theirs.target) === 9999900, `Their month plan changed: ${JSON.stringify(theirs)}.`);
-    await dbModule.db.prepare("DELETE FROM month_plans WHERE user_id = ? AND month = ?").run(dbModule.currentUserId(), month.month);
   } finally {
     await removeSecondPerson(other);
   }
@@ -5240,31 +5044,32 @@ test("finance_app sees only its own person's rows on every table, the newer ones
       const theirs = async (table: string) =>
         Number(((await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).get(other)) as { n: number }).n);
       const counts: Record<string, number> = {};
-      for (const table of ["month_plans", "lent_loans", "insurance_policies", "budget_lines", "accounts"]) counts[table] = await theirs(table);
+      for (const table of ["lent_loans", "insurance_policies", "budget_lines", "accounts"]) counts[table] = await theirs(table);
       counts.failures = Number(((await db.prepare("SELECT COUNT(*) AS n FROM sign_in_failures").get()) as { n: number }).n);
       counts.otherUser = Number(((await db.prepare("SELECT COUNT(*) AS n FROM users WHERE id = ?").get(other)) as { n: number }).n);
       // The positive control: with no policy at all these would also read zero, so the person's
       // own rows have to be there for the zeros above to mean anything.
       const mine = Number(((await db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE user_id = ?").get(me)) as { n: number }).n);
-      await db.prepare("INSERT INTO month_plans (user_id, month, expected_income_paise) VALUES (?, '1999-02', 1)").run(me);
-      const myPlan = Number(((await db.prepare("SELECT COUNT(*) AS n FROM month_plans WHERE user_id = ? AND month = '1999-02'").get(me)) as { n: number }).n);
+      const myLoanId = randomUUID();
+      await db.prepare("INSERT INTO lent_loans (id, user_id, name, amount_paise, lent_on) VALUES (?, ?, 'My Own Lent', 100, '1999-02-01')").run(myLoanId, me);
+      const myLoan = Number(((await db.prepare("SELECT COUNT(*) AS n FROM lent_loans WHERE id = ? AND user_id = ?").get(myLoanId, me)) as { n: number }).n);
       let wroteForThem = true;
       try {
-        await db.prepare("INSERT INTO month_plans (user_id, month, expected_income_paise) VALUES (?, '1999-01', 1)").run(other);
+        await db.prepare("INSERT INTO lent_loans (id, user_id, name, amount_paise, lent_on) VALUES (?, ?, 'Not Mine Lent', 100, '1999-01-01')").run(randomUUID(), other);
       } catch {
         wroteForThem = false;
       }
-      throw Object.assign(new Error("rollback"), { counts, wroteForThem, mine, myPlan });
-    }).catch((error: { counts?: Record<string, number>; wroteForThem?: boolean; mine?: number; myPlan?: number }) => {
+      throw Object.assign(new Error("rollback"), { counts, wroteForThem, mine, myLoan });
+    }).catch((error: { counts?: Record<string, number>; wroteForThem?: boolean; mine?: number; myLoan?: number }) => {
       if (!error.counts) throw error;
       return error;
     });
     for (const [table, count] of Object.entries(seen.counts ?? {})) {
       assert(count === 0, `Signed in as someone else, finance_app could see ${count} of the other person's ${table} rows.`);
     }
-    assert(seen.wroteForThem === false, "finance_app could write a month plan under the other person's name.");
+    assert(seen.wroteForThem === false, "finance_app could record a loan under the other person's name.");
     assert((seen.mine ?? 0) > 0, "finance_app, signed in, has to see its own person's accounts.");
-    assert(seen.myPlan === 1, "finance_app, signed in, has to be able to save its own person's month plan.");
+    assert(seen.myLoan === 1, "finance_app, signed in, has to be able to record its own person's loan.");
 
     // Before anybody is known -- the sign-in handshake, on a connection an earlier request used.
     const handshake = await db.transaction(async () => {
@@ -5272,15 +5077,15 @@ test("finance_app sees only its own person's rows on every table, the newer ones
       await db.prepare("SELECT set_config('app.user_id', '', true)").get();
       const failures = Number(((await db.prepare("SELECT COUNT(*) AS n FROM sign_in_failures").get()) as { n: number }).n);
       const people = Number(((await db.prepare("SELECT COUNT(*) AS n FROM users").get()) as { n: number }).n);
-      const plans = Number(((await db.prepare("SELECT COUNT(*) AS n FROM month_plans").get()) as { n: number }).n);
-      throw Object.assign(new Error("rollback"), { failures, people, plans });
-    }).catch((error: { failures?: number; people?: number; plans?: number }) => {
+      const lent = Number(((await db.prepare("SELECT COUNT(*) AS n FROM lent_loans").get()) as { n: number }).n);
+      throw Object.assign(new Error("rollback"), { failures, people, lent });
+    }).catch((error: { failures?: number; people?: number; lent?: number }) => {
       if (error.failures === undefined) throw error;
       return error;
     });
     assert((handshake.failures ?? 0) > 0, "Sign-in, before anyone is known, has to be able to count failed attempts.");
     assert((handshake.people ?? 0) > 1, "Sign-in has to be able to look an email up before anyone is known.");
-    assert(handshake.plans === 0, "Nobody's money is readable before anybody is known.");
+    assert(handshake.lent === 0, "Nobody's money is readable before anybody is known.");
   } finally {
     await db.prepare("DELETE FROM sign_in_failures WHERE email = 'someone@example.test'").run();
     await removeSecondPerson(other);

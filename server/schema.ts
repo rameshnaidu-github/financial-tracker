@@ -756,23 +756,6 @@ ALTER TABLE investment_payments ADD COLUMN IF NOT EXISTS quantity REAL;
 ALTER TABLE investment_payments DROP CONSTRAINT IF EXISTS investment_payments_quantity_check;
 ALTER TABLE investment_payments ADD CONSTRAINT investment_payments_quantity_check CHECK (quantity > 0);
 
--- The month plan at the top of Budget Planner: the two figures a person sets for a month, the
--- salary they expect and what they mean to save and invest. Everything else the plan shows is
--- worked out from the ledger when it is asked for, so there is nothing else here to drift out of
--- step with the other pages. Either figure may be empty, which means "use the suggestion".
-CREATE TABLE IF NOT EXISTS month_plans (
-  user_id TEXT NOT NULL,
-  month TEXT NOT NULL CHECK (month ~ '^[0-9][0-9][0-9][0-9]-[0-9][0-9]$'),
-  expected_income_paise BIGINT CHECK (expected_income_paise >= 0),
-  savings_target_paise BIGINT CHECK (savings_target_paise >= 0),
-  created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
-  updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
-  PRIMARY KEY (user_id, month)
-);
-ALTER TABLE month_plans DROP CONSTRAINT IF EXISTS fk_month_plans_user;
-ALTER TABLE month_plans ADD CONSTRAINT fk_month_plans_user
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
-
 -- Deny by default to anyone who does not bypass row level security.
 --
 -- The application reaches this database over a Postgres connection as a role that bypasses
@@ -799,7 +782,6 @@ ALTER TABLE investment_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE investments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE loan_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE loans ENABLE ROW LEVEL SECURITY;
-ALTER TABLE month_plans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE net_worth_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE schema_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
