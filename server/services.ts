@@ -84,6 +84,7 @@ import {
   type UpdateTransactionInput,
   type UpdateVacationInput
 } from "../shared/finance.ts";
+import { parseStoredCustomFields, type CustomField } from "../shared/finance.ts";
 import { asRecord, asRecords, currentUserId, db, isPerPersonSetting, setOwnerEmail, transaction } from "./db.ts";
 import { ensureBackupDir, pruneBackupFiles } from "./backup-files.ts";
 import { verifyPassword } from "./auth.ts";
@@ -99,6 +100,7 @@ export type AccountRow = {
   is_archived: number;
   created_at: string;
   updated_at: string;
+  custom_fields: string;
 };
 
 export type AccountSummary = {
@@ -119,7 +121,8 @@ export type AccountSummary = {
   paymentDueDay: number | null;
   /** For a credit card: the date of the latest bill payment into it. Null for anything else. */
   lastPaymentOn: string | null;
-  isArchived: boolean;
+  isArchived: boolean;  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 export type CategoryRow = {
@@ -271,6 +274,7 @@ export type LoanRow = {
   is_archived: number;
   created_at: string;
   updated_at: string;
+  custom_fields: string;
 };
 
 export type LoanPaymentRow = {
@@ -318,7 +322,8 @@ export type LoanSummary = {
   lastEmiPaidOn: string | null;
   isArchived: boolean;
   createdAt: string;
-  updatedAt: string;
+  updatedAt: string;  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 type BudgetLineRow = {
@@ -537,6 +542,24 @@ export async function updateProfile(input: UpdateProfileInput): Promise<UserProf
 }
 
 /**
+ * Writes the fields a person added to a record, when the request carried them.
+ *
+ * Absent leaves them as they were -- an edit that only renames a loan does not have to know its
+ * fields -- and an empty list clears them. The table name comes from this closed list, never from
+ * a request, so it is safe to place in the statement.
+ */
+async function saveCustomFields(
+  table: "accounts" | "insurance_policies" | "investments" | "loans" | "vacations",
+  id: string,
+  fields: CustomField[] | undefined
+) {
+  if (fields === undefined) return;
+  await db
+    .prepare(`UPDATE ${table} SET custom_fields = ? WHERE id = ? AND user_id = ?`)
+    .run(JSON.stringify(fields), id, currentUserId());
+}
+
+/**
  * Loans, or the EMIs that sit on a credit card -- one table, told apart by whether a card is set.
  *
  * `kind` is not optional by accident. A caller that forgets it would get both kinds mixed into
@@ -549,7 +572,7 @@ export async function listLoans(includeArchived = false, kind: "loan" | "card-em
       .prepare(
         `SELECT id, name, subcategory_id, principal_amount_paise, starting_outstanding_paise,
                 start_month, annual_interest_rate_bps, tenure_months, monthly_emi_paise, emi_due_day,
-                account_id, is_archived, created_at, updated_at
+                account_id, is_archived, created_at, updated_at, custom_fields
          FROM loans
          WHERE user_id = ?${includeArchived ? "" : " AND is_archived = 0"}${cardFilter}
          -- The name column is CITEXT, which Postgres applies to the ordering as well as to
@@ -627,6 +650,7 @@ export async function createLoan(input: CreateLoanInput): Promise<LoanSummary> {
     currentUserId()
   ));
 
+  await saveCustomFields("loans", id, parsed.customFields);
   return requireLoanSummary(id);
 }
 
@@ -699,6 +723,7 @@ export async function updateLoan(id: string, input: UpdateLoanInput): Promise<Lo
     }
 
     await refreshLoanPayments(id);
+    await saveCustomFields("loans", id, patch.customFields);
   });
   return requireLoanSummary(id);
 }
@@ -1131,6 +1156,7 @@ export type InsurancePolicyRow = {
   debited_through: string | null;
   created_at: string;
   updated_at: string;
+  custom_fields: string;
 };
 
 export type InsurancePolicySummary = {
@@ -1146,11 +1172,12 @@ export type InsurancePolicySummary = {
   paymentCount: number;
   status: "active" | "expired";
   accountId: string | null;
-  accountName: string | null;
+  accountName: string | null;  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 const INSURANCE_COLUMNS = `id, kind, name, policy_number, start_date, end_date, cadence,
-                           premium_paise, account_id, debited_through, created_at, updated_at`;
+                           premium_paise, account_id, debited_through, created_at, updated_at, custom_fields`;
 
 function insurancePlan(row: InsurancePolicyRow): ScheduledDebit {
   return {
@@ -1187,7 +1214,8 @@ async function mapInsurancePolicy(row: InsurancePolicyRow): Promise<InsurancePol
        find out about at a hospital desk. */
     status: currentIsoDate() >= row.end_date ? "expired" : "active",
     accountId: row.account_id,
-    accountName: account?.name ?? null
+    accountName: account?.name ?? null,
+    customFields: parseStoredCustomFields(row.custom_fields)
   };
 }
 
@@ -1235,6 +1263,7 @@ export async function createInsurancePolicy(input: CreateInsurancePolicyInput): 
     parsed.accountId ? previousDay(laterOf(parsed.startDate, currentIsoDate())) : null,
     currentUserId()
   ));
+  await saveCustomFields("insurance_policies", id, parsed.customFields);
   if (parsed.accountId) await catchUpInsuranceDebits();
   return requireInsuranceSummary(id);
 }
@@ -1284,6 +1313,7 @@ export async function updateInsurancePolicy(
     merged.cadence, merged.premiumPaise, merged.accountId ?? null, debitedThrough,
     id, currentUserId()
   ));
+  await saveCustomFields("insurance_policies", id, patch.customFields);
   if (merged.accountId) await catchUpInsuranceDebits();
   return requireInsuranceSummary(id);
 }
@@ -1418,6 +1448,7 @@ type InvestmentRow = {
   note: string | null;
   created_at: string;
   updated_at: string;
+  custom_fields: string;
   invested_as_of: string | null;
   value_as_of: string | null;
   payout_frequency: PayoutFrequency | null;
@@ -1500,14 +1531,15 @@ export type InvestmentSummary = {
    */
   netWorthValuePaise: number;
   createdAt: string;
-  updatedAt: string;
+  updatedAt: string;  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 const INVESTMENT_COLUMNS =
   "id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, created_at, updated_at, " +
   "invested_as_of, value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, " +
   "payout_through, payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, " +
-  "quantity_as_of, purity, unit_price_paise, price_as_of";
+  "quantity_as_of, purity, unit_price_paise, price_as_of, custom_fields";
 
 export async function listInvestments(): Promise<InvestmentSummary[]> {
   const rows = asRecords<InvestmentRow>(
@@ -1727,6 +1759,7 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     await requireDebitAccount(parsed.sipAccountId as string);
     await catchUpSipInstalments();
   }
+  await saveCustomFields("investments", id, parsed.customFields);
   return requireInvestmentSummary(id);
 }
 
@@ -1843,6 +1876,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
   if (merged.sipAmountPaise && merged.sipAccountId) {
     await catchUpSipInstalments();
   }
+  await saveCustomFields("investments", id, patch.customFields);
   return requireInvestmentSummary(id);
 }
 
@@ -2310,7 +2344,8 @@ async function mapInvestment(row: InvestmentRow, goldPrices?: GoldPrices): Promi
     nextPayoutDate: isPayoutInvestment(row) ? nextPayoutDueDate(row) : null,
     netWorthValuePaise: isPayoutInvestment(row) ? investedPaise : currentValuePaise,
     createdAt: row.created_at,
-    updatedAt: row.updated_at
+    updatedAt: row.updated_at,
+    customFields: parseStoredCustomFields(row.custom_fields)
   };
 }
 
@@ -2324,6 +2359,7 @@ type VacationRow = {
   is_archived: number;
   created_at: string;
   updated_at: string;
+  custom_fields: string;
 };
 
 export type VacationSubtypeBreakdown = {
@@ -2347,7 +2383,8 @@ export type VacationSummary = {
   remainingPaise: number | null;
   breakdown: VacationSubtypeBreakdown[];
   createdAt: string;
-  updatedAt: string;
+  updatedAt: string;  /** Fields the person added themselves, in the order they added them. */
+  customFields: CustomField[];
 };
 
 type VacationSpend = { total: number; count: number; breakdown: VacationSubtypeBreakdown[] };
@@ -2444,7 +2481,8 @@ function mapVacation(row: VacationRow, spend?: VacationSpend): VacationSummary {
     remainingPaise: row.budget_paise === null ? null : row.budget_paise - total,
     breakdown: spend?.breakdown ?? [],
     createdAt: row.created_at,
-    updatedAt: row.updated_at
+    updatedAt: row.updated_at,
+    customFields: parseStoredCustomFields(row.custom_fields)
   };
 }
 
@@ -2452,7 +2490,7 @@ export async function listVacations(includeArchived = true): Promise<VacationSum
   const rows = asRecords<VacationRow>(
     (await db
       .prepare(
-        `SELECT id, name, start_date, end_date, budget_paise, note, is_archived, created_at, updated_at
+        `SELECT id, name, start_date, end_date, budget_paise, note, is_archived, created_at, updated_at, custom_fields
          FROM vacations
          WHERE user_id = ?${includeArchived ? "" : " AND is_archived = 0"}
          ORDER BY created_at DESC, id`
@@ -2467,7 +2505,7 @@ async function requireVacationRow(id: string) {
   const row = asRecord<VacationRow | undefined>(
     (await db
       .prepare(
-        `SELECT id, name, start_date, end_date, budget_paise, note, is_archived, created_at, updated_at
+        `SELECT id, name, start_date, end_date, budget_paise, note, is_archived, created_at, updated_at, custom_fields
          FROM vacations WHERE id = ? AND user_id = ?`
       )
       .get(id, currentUserId()))
@@ -2500,6 +2538,7 @@ export async function createVacation(input: CreateVacationInput): Promise<Vacati
     parsed.note ?? null,
     currentUserId()
   ));
+  await saveCustomFields("vacations", id, parsed.customFields);
   return requireVacationSummary(id);
 }
 
@@ -2536,6 +2575,7 @@ export async function updateVacation(id: string, input: UpdateVacationInput): Pr
     id,
     currentUserId()
   ));
+  await saveCustomFields("vacations", id, patch.customFields);
   return requireVacationSummary(id);
 }
 
@@ -2963,7 +3003,7 @@ export async function listAccounts(includeArchived = true): Promise<AccountSumma
     (await db
       .prepare(
         `SELECT id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day, minimum_balance_paise,
-                is_archived, created_at, updated_at
+                is_archived, created_at, updated_at, custom_fields
          FROM accounts
          WHERE user_id = ?${includeArchived ? "" : " AND is_archived = 0"}
          ORDER BY is_archived, type, name`
@@ -3004,6 +3044,7 @@ export async function createAccount(input: CreateAccountInput) {
     currentUserId()
   ));
 
+  await saveCustomFields("accounts", id, parsed.customFields);
   return getAccount(id);
 }
 
@@ -3046,6 +3087,7 @@ export async function updateAccount(id: string, input: UpdateAccountInput) {
      WHERE id = ? AND user_id = ?`
   ).run(name, startingBalance, creditLimit, paymentDueDay, minimumBalance, isArchived, id, currentUserId()));
 
+  await saveCustomFields("accounts", id, parsed.customFields);
   return getAccount(id);
 }
 
@@ -5989,7 +6031,7 @@ async function requireLoanRow(id: string) {
       .prepare(
         `SELECT id, name, subcategory_id, principal_amount_paise, starting_outstanding_paise,
                 start_month, annual_interest_rate_bps, tenure_months, monthly_emi_paise, emi_due_day,
-                account_id, is_archived, created_at, updated_at
+                account_id, is_archived, created_at, updated_at, custom_fields
          FROM loans
          WHERE id = ? AND user_id = ?`
       )
@@ -6163,7 +6205,8 @@ async function mapLoan(row: LoanRow): Promise<LoanSummary> {
     lastEmiPaidOn: lastEmi.last ?? null,
     isArchived: Boolean(row.is_archived),
     createdAt: row.created_at,
-    updatedAt: row.updated_at
+    updatedAt: row.updated_at,
+    customFields: parseStoredCustomFields(row.custom_fields)
   };
 }
 
@@ -6745,7 +6788,7 @@ async function getAccountRow(id: string) {
     (await db
       .prepare(
         `SELECT id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day, minimum_balance_paise,
-                is_archived, created_at, updated_at
+                is_archived, created_at, updated_at, custom_fields
          FROM accounts
          WHERE id = ? AND user_id = ?`
       )
@@ -7232,7 +7275,7 @@ async function buildImportContext(): Promise<ImportContext> {
     (await db
       .prepare(
         `SELECT id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day, minimum_balance_paise,
-                is_archived, created_at, updated_at
+                is_archived, created_at, updated_at, custom_fields
          FROM accounts
          WHERE is_archived = 0 AND user_id = ?`
       )
@@ -7311,7 +7354,8 @@ async function ensureImportAccount(
     payment_due_day: null,
     is_archived: 0,
     created_at: now,
-    updated_at: now
+    updated_at: now,
+    custom_fields: "[]"
   };
   context.accountsByName.set(key, account);
   context.plannedAccounts.push(account);
@@ -7713,7 +7757,8 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
       availableLimitPaise: Math.min(Math.max(creditLimit - outstanding, 0), creditLimit),
       paymentDueDay: account.payment_due_day ?? null,
       lastPaymentOn: lastPayment.last ?? null,
-      isArchived: Boolean(account.is_archived)
+      isArchived: Boolean(account.is_archived),
+      customFields: parseStoredCustomFields(account.custom_fields)
     };
   }
 
@@ -7751,7 +7796,8 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
     availableLimitPaise: null,
     paymentDueDay: account.payment_due_day ?? null,
     lastPaymentOn: null,
-    isArchived: Boolean(account.is_archived)
+    isArchived: Boolean(account.is_archived),
+    customFields: parseStoredCustomFields(account.custom_fields)
   };
 }
 

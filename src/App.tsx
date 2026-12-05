@@ -145,6 +145,8 @@ import type {
 } from "./types";
 import { attentionItems, cardUsagePercent, type AttentionItem } from "./attention.ts";
 import { TopbarCalculator } from "./topbar-calculator";
+import { CustomFieldsEditor, CustomFieldsView } from "./custom-fields-editor";
+import { fromDraftFields, toDraftFields, type DraftField } from "./custom-fields.ts";
 import {
   PAYMENT_CADENCES,
   cadenceLabel,
@@ -178,7 +180,8 @@ import {
   ICON_OPTIONS,
   builtInInvestmentType,
   holdingIsOfKind,
-  COLOR_OPTIONS
+  COLOR_OPTIONS,
+  type CustomField
 } from "../shared/finance";
 
 // System Type that ties a refund to the purchase it came from (see shared/finance.ts).
@@ -1267,6 +1270,14 @@ export default function App() {
     uncategorizedCount: shellOverview?.summary.uncategorizedCount ?? 0,
     cardAlertPercent,
     insuranceReminderDays,
+    remindable: [
+      ...insurancePolicies.map((record) => ({ ...record, page: "insurance" as const })),
+      ...activeAccounts.map((record) => ({ ...record, page: "accounts" as const })),
+      ...loans.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "loans" as const })),
+      ...cardEmis.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "cardEmis" as const })),
+      ...investments.map((record) => ({ ...record, page: "investments" as const })),
+      ...vacations.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "vacations" as const }))
+    ],
     today: todayISO()
   });
 
@@ -6821,7 +6832,25 @@ export function AccountCard({
   onStartEdit: () => void;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const standing = accountStanding(account, alertPercent);
+  /* The fields the owner added: folded away like the spending history, and only there at all
+     when the account has some. An IFSC code is looked up, not glanced at. */
+  const details =
+    account.customFields.length > 0 ? (
+      <div className="card-history-fold">
+        <button
+          type="button"
+          className="card-history-toggle"
+          aria-expanded={detailsOpen}
+          onClick={() => setDetailsOpen((open) => !open)}
+        >
+          {detailsOpen ? "Hide details" : `Details · ${account.customFields.length}`}
+          <ChevronDown size={16} className={detailsOpen ? "is-open" : undefined} />
+        </button>
+        {detailsOpen && <CustomFieldsView fields={account.customFields} formatDate={formatDateWithYear} />}
+      </div>
+    ) : null;
 
   if (account.type !== "credit_card") {
     const balance = balanceHeadline(account.balancePaise);
@@ -6851,6 +6880,7 @@ export function AccountCard({
           <span>{balance.word}</span>
         </p>
         <p className="bank-account-note">{minimum > 0 ? `${formatINRWhole(minimum)} minimum` : "No minimum set"}</p>
+        {details}
       </article>
     );
   }
@@ -6901,6 +6931,7 @@ export function AccountCard({
         </button>
         {historyOpen && <CardSpendChart accountId={account.id} accountName={account.name} />}
       </div>
+      {details}
     </article>
   );
 }
@@ -7182,6 +7213,7 @@ function AccountsPage({
       {adding && (
         <FormDialog title="New account" onClose={() => setAdding(false)}>
           <AccountForm
+            otherFields={accounts.map((record) => record.customFields)}
             onCancel={() => setAdding(false)}
             onCreated={async () => {
               setAdding(false);
@@ -7196,6 +7228,7 @@ function AccountsPage({
         <AccountEditDialog
           account={editingAccount}
           isDefault={editingAccount.id === defaultAccountId}
+          otherFields={accounts.filter((record) => record.id !== editingAccount.id).map((record) => record.customFields)}
           onClose={() => setEditingId("")}
           onSaved={async (message) => {
             setEditingId("");
@@ -7427,6 +7460,7 @@ function LoansPage({
             loan={null}
             loanType={loanType}
             cards={cards}
+            otherFields={loans.map((record) => record.customFields)}
             onCancel={() => setAdding(false)}
             onSaved={async (message) => {
               setAdding(false);
@@ -7479,6 +7513,7 @@ function LoansPage({
               loan={editingLoan}
               loanType={loanType}
               cards={cards}
+              otherFields={loans.filter((record) => record.id !== editingLoan.id).map((record) => record.customFields)}
               onCancel={() => setEditingLoan(null)}
               onSaved={async (message) => {
                 setEditingLoan(null);
@@ -7501,6 +7536,7 @@ function LoanForm({
   loan,
   loanType,
   cards,
+  otherFields,
   onSaved,
   onCancel
 }: {
@@ -7508,6 +7544,7 @@ function LoanForm({
   loanType: CategoryType;
   /** Present on the EMI page: the credit cards an EMI may sit on. Absent on the Loans page. */
   cards?: Account[];
+  otherFields: CustomField[][];
   onSaved: (message: string) => Promise<void>;
   onCancel?: () => void;
 }) {
@@ -7524,6 +7561,7 @@ function LoanForm({
   const [tenureMonths, setTenureMonths] = useState(loan ? String(loan.tenureMonths) : "");
   const [monthlyEmi, setMonthlyEmi] = useState(loan ? amountInputFromPaise(loan.monthlyEmiPaise) : "");
   const [emiDueDay, setEmiDueDay] = useState(loan?.emiDueDay ? String(loan.emiDueDay) : "");
+  const [fields, setFields] = useState<DraftField[]>(() => toDraftFields(loan?.customFields));
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -7546,6 +7584,8 @@ function LoanForm({
     setError("");
 
     try {
+      // Read first: a field that cannot be saved should stop the form before a new loan type is made.
+      const customFields = fromDraftFields(fields);
       let subcategoryId = subcategoryChoice;
       if (subcategoryChoice === "__custom__") {
         if (!customSubType.trim()) {
@@ -7574,7 +7614,8 @@ function LoanForm({
         // Only the EMI form sends a card. The Loans form omits it entirely, which is what keeps
         // an ordinary loan out of the EMI list.
         // An EMI's card: sent as null when the dropdown is empty, which detaches it.
-        ...(isCardEmi ? { accountId: accountId || (loan ? null : undefined) } : {})
+        ...(isCardEmi ? { accountId: accountId || (loan ? null : undefined) } : {}),
+        customFields
       };
 
       if (loan) {
@@ -7592,6 +7633,7 @@ function LoanForm({
         setTenureMonths("");
         setMonthlyEmi("");
         setEmiDueDay("");
+        setFields([]);
         await onSaved(isCardEmi ? "EMI added." : "Loan added.");
       }
     } catch (err) {
@@ -7729,6 +7771,7 @@ function LoanForm({
           </span>
         )}
       </label>
+      <CustomFieldsEditor kind={isCardEmi ? "emi" : "loan"} value={fields} onChange={setFields} otherRecords={otherFields} />
       {error && <p className="form-error">{error}</p>}
       <div className="loan-form-actions">
         {onCancel && (
@@ -8008,6 +8051,8 @@ function LoanCard({
         </div>
       </div>
 
+      <CustomFieldsView fields={loan.customFields} formatDate={formatDateWithYear} />
+
       <div className="loan-actions">
         <button className="secondary-action" onClick={() => onEdit(loan)}>
           <Pencil size={16} />
@@ -8196,6 +8241,7 @@ function InvestmentsPage({
           ownKinds={ownKinds}
           kindParent={kindParent}
           refresh={refresh}
+          otherFields={investments.map((record) => record.customFields)}
           onCancel={() => setAdding(false)}
           onSaved={async (message) => {
             setAdding(false);
@@ -8215,6 +8261,7 @@ function InvestmentsPage({
             bankAccounts={bankAccounts}
             ownKinds={ownKinds}
             kindParent={kindParent}
+            otherFields={investments.filter((record) => record.id !== editing.id).map((record) => record.customFields)}
             refresh={refresh}
             onCancel={() => setEditing(null)}
             onSaved={async (message) => {
@@ -8609,6 +8656,8 @@ function InvestmentCard({
 
       {investment.note && <p className="investment-note">{investment.note}</p>}
 
+      <CustomFieldsView fields={investment.customFields} formatDate={formatDateWithYear} />
+
       <div className="loan-actions">
         <button type="button" className="secondary-action" onClick={() => onEdit(investment)}>
           <Pencil size={16} />
@@ -8734,10 +8783,12 @@ function InvestmentForm({
   ownKinds,
   kindParent,
   refresh,
+  otherFields,
   onSaved,
   onCancel
 }: {
   investment: Investment | null;
+  otherFields: CustomField[][];
   goldPrices: GoldPrices;
   bankAccounts: Account[];
   /** The kinds the owner has named: SubTypes under Investment that are not a built-in kind. */
@@ -8796,6 +8847,7 @@ function InvestmentForm({
   );
   const [sipDay, setSipDay] = useState(String(investment?.sipDay ?? 1));
   const [sipAccountId, setSipAccountId] = useState(investment?.sipAccountId ?? bankAccounts[0]?.id ?? "");
+  const [fields, setFields] = useState<DraftField[]>(() => toDraftFields(investment?.customFields));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // A post office scheme, a fixed deposit and a bond all keep the money where it is and pay the
@@ -8831,6 +8883,8 @@ function InvestmentForm({
     setError("");
     let madeKind = false;
     try {
+      // Read first: a field that cannot be saved should stop the form before a new kind is made.
+      const customFields = fromDraftFields(fields);
       /* A new kind is a SubType under Investment, so payments into it can be filed under it too.
          A name already there, in any case, is that kind rather than a second one. */
       let subcategoryId = kind.startsWith(OWN_KIND) ? kind.slice(OWN_KIND.length) : undefined;
@@ -8916,7 +8970,8 @@ function InvestmentForm({
         sipDay: isSip ? Number(sipDay) : off,
         sipAccountId: isSip ? sipAccountId : off,
         // Never null: a built-in type on its own is what tells the server the kind is gone.
-        subcategoryId
+        subcategoryId,
+        customFields
       };
       if (investment) {
         // A note saved before this field was removed is left as it is.
@@ -8930,6 +8985,7 @@ function InvestmentForm({
         setSharesInput("");
         setPurchaseDate(todayISO());
         setPayoutAmount("");
+        setFields([]);
         await onSaved("Investment added.");
       }
     } catch (err) {
@@ -9197,6 +9253,7 @@ function InvestmentForm({
           />
         </label>
       )}
+      <CustomFieldsEditor kind="investment" value={fields} onChange={setFields} otherRecords={otherFields} />
       {error && <p className="form-error">{error}</p>}
       <div className="loan-form-actions">
         {onCancel && (
@@ -9365,6 +9422,7 @@ function VacationsPage({
         <FormDialog title="Add vacation" onClose={() => setAdding(false)}>
         <VacationForm
           vacation={null}
+          otherFields={vacations.map((record) => record.customFields)}
           onCancel={() => setAdding(false)}
           onSaved={async (message) => {
             setAdding(false);
@@ -9380,6 +9438,7 @@ function VacationsPage({
           <VacationForm
             key={editing.id}
             vacation={editing}
+            otherFields={vacations.filter((record) => record.id !== editing.id).map((record) => record.customFields)}
             onCancel={() => setEditing(null)}
             onSaved={async (message) => {
               setEditing(null);
@@ -9476,6 +9535,8 @@ function VacationCard({
 
       {vacation.note && <p className="investment-note">{vacation.note}</p>}
 
+      <CustomFieldsView fields={vacation.customFields} formatDate={formatDateWithYear} />
+
       <div className="loan-actions">
         <button type="button" className="secondary-action" onClick={() => onEdit(vacation)}>
           <Pencil size={16} />
@@ -9492,10 +9553,12 @@ function VacationCard({
 
 function VacationForm({
   vacation,
+  otherFields,
   onSaved,
   onCancel
 }: {
   vacation: Vacation | null;
+  otherFields: CustomField[][];
   onSaved: (message: string) => Promise<void>;
   onCancel?: () => void;
 }) {
@@ -9504,6 +9567,7 @@ function VacationForm({
   const [endDate, setEndDate] = useState(vacation?.endDate ?? "");
   const [budget, setBudget] = useState(vacation?.budgetPaise != null ? amountInputFromPaise(vacation.budgetPaise) : "");
   const [note, setNote] = useState(vacation?.note ?? "");
+  const [fields, setFields] = useState<DraftField[]>(() => toDraftFields(vacation?.customFields));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -9521,13 +9585,15 @@ function VacationForm({
     setError("");
     try {
       const budgetPaise = budget.trim() ? parseAmountToPaise(budget) : 0;
+      const customFields = fromDraftFields(fields);
       if (vacation) {
         await Api.updateVacation(vacation.id, {
           name: name.trim(),
           startDate: startDate || "",
           endDate: endDate || "",
           budgetPaise,
-          note: note.trim()
+          note: note.trim(),
+          customFields
         });
         await onSaved("Vacation updated.");
       } else {
@@ -9536,13 +9602,15 @@ function VacationForm({
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           budgetPaise: budgetPaise > 0 ? budgetPaise : undefined,
-          note: note.trim() || undefined
+          note: note.trim() || undefined,
+          customFields
         });
         setName("");
         setStartDate("");
         setEndDate("");
         setBudget("");
         setNote("");
+        setFields([]);
         await onSaved("Vacation created.");
       }
     } catch (err) {
@@ -9576,6 +9644,7 @@ function VacationForm({
         Note (optional)
         <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="e.g. family trip, 5 nights" />
       </label>
+      <CustomFieldsEditor kind="vacation" value={fields} onChange={setFields} otherRecords={otherFields} />
       {error && <p className="form-error">{error}</p>}
       <div className="loan-form-actions">
         {onCancel && (
@@ -9694,6 +9763,7 @@ function InsurancePage({
           <InsuranceForm
             policy={null}
             debitAccounts={debitAccounts}
+            otherFields={policies.map((record) => record.customFields)}
             onCancel={() => setAdding(false)}
             onSaved={async (message) => {
               setAdding(false);
@@ -9709,6 +9779,7 @@ function InsurancePage({
           <InsuranceForm
             policy={editing}
             debitAccounts={debitAccounts}
+            otherFields={policies.filter((record) => record.id !== editing.id).map((record) => record.customFields)}
             onCancel={() => setEditing(null)}
             onSaved={async (message) => {
               setEditing(null);
@@ -9818,6 +9889,8 @@ function InsuranceCard({
         </div>
       </div>
 
+      <CustomFieldsView fields={policy.customFields} formatDate={formatDateWithYear} />
+
       <div className="loan-actions">
         <button type="button" className="secondary-action" onClick={() => onEdit(policy)}>
           <Pencil size={16} />
@@ -9836,11 +9909,13 @@ function InsuranceCard({
 function InsuranceForm({
   policy,
   debitAccounts,
+  otherFields,
   onSaved,
   onCancel
 }: {
   policy: InsurancePolicy | null;
   debitAccounts: Account[];
+  otherFields: CustomField[][];
   onSaved: (message: string) => Promise<void>;
   onCancel?: () => void;
 }) {
@@ -9854,6 +9929,7 @@ function InsuranceForm({
   const [cadence, setCadence] = useState(policy?.cadence ?? "yearly");
   const [premium, setPremium] = useState(policy ? amountInputFromPaise(policy.premiumPaise) : "");
   const [accountId, setAccountId] = useState(policy?.accountId ?? "");
+  const [fields, setFields] = useState<DraftField[]>(() => toDraftFields(policy?.customFields));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -9869,7 +9945,8 @@ function InsuranceForm({
         startDate,
         endDate,
         cadence,
-        premiumPaise: parseAmountToPaise(premium)
+        premiumPaise: parseAmountToPaise(premium),
+        customFields: fromDraftFields(fields)
       };
       if (policy) {
         await Api.updateInsurancePolicy(policy.id, { ...payload, accountId: accountId || null });
@@ -9881,6 +9958,7 @@ function InsuranceForm({
         setPremium("");
         setStartDate(todayISO());
         setEndDate(addYearsToISO(todayISO(), 1));
+        setFields([]);
         await onSaved("Policy added.");
       }
     } catch (err) {
@@ -9943,6 +10021,7 @@ function InsuranceForm({
           ))}
         </select>
       </label>
+      <CustomFieldsEditor kind="policy" value={fields} onChange={setFields} otherRecords={otherFields} />
       {error && <p className="form-error">{error}</p>}
       <div className="entry-form-actions">
         <button type="submit" className="primary-action" disabled={saving}>
@@ -10571,7 +10650,16 @@ function CategoriesPage({
   );
 }
 
-function AccountForm({ onCreated, onCancel }: { onCreated: () => Promise<void>; onCancel?: () => void }) {
+function AccountForm({
+  onCreated,
+  onCancel,
+  otherFields = []
+}: {
+  onCreated: () => Promise<void>;
+  onCancel?: () => void;
+  /** The fields on the person's other accounts, offered as suggestions. */
+  otherFields?: CustomField[][];
+}) {
   const [type, setType] = useState<Account["type"]>("bank");
   const [name, setName] = useState("");
   const [starting, setStarting] = useState("");
@@ -10579,6 +10667,7 @@ function AccountForm({ onCreated, onCancel }: { onCreated: () => Promise<void>; 
   const [dueDay, setDueDay] = useState("");
   // Blank and zero both mean no alert for this account, which is the default.
   const [minimumBalance, setMinimumBalance] = useState("");
+  const [fields, setFields] = useState<DraftField[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -10589,6 +10678,7 @@ function AccountForm({ onCreated, onCancel }: { onCreated: () => Promise<void>; 
 
     try {
       await Api.createAccount({
+        customFields: fromDraftFields(fields),
         name,
         type,
         startingBalancePaise: strictAmountToPaise(starting, "Starting balance"),
@@ -10603,6 +10693,7 @@ function AccountForm({ onCreated, onCancel }: { onCreated: () => Promise<void>; 
       setLimit("");
       setDueDay("");
       setMinimumBalance("");
+      setFields([]);
       await onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add account.");
@@ -10666,6 +10757,7 @@ function AccountForm({ onCreated, onCancel }: { onCreated: () => Promise<void>; 
           </label>
         </>
       )}
+      <CustomFieldsEditor kind="account" value={fields} onChange={setFields} otherRecords={otherFields} />
       {error && <p className="form-error">{error}</p>}
       <div className="dialog-form-actions">
         {onCancel && (
@@ -11365,6 +11457,11 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
     question: "How does the calculator in the top bar work?",
     answer:
       "Type a sum into it or use its keys, and the answer appears in rupees as you go. Multiplying and dividing come before adding and subtracting, and brackets come first. Per cent works as on a pocket calculator: 28000 + 10% adds ten per cent of 28000, and 2500 × 18% is eighteen per cent of 2500. Copy puts the plain number, like 30800, on the clipboard to paste into any amount field. The sum stays while the app is open, so you can close the calculator, look something up and come back to it; nothing is saved."
+  },
+  {
+    question: "How do fields of my own work?",
+    answer:
+      "Policies, accounts, loans, EMIs, investments and vacations each have Add a field at the end of their form. It offers fields that suit that kind of record, like Nominee on a policy or Folio number on an investment, plus any field you have made on another record of the same kind. Create your own field lets you choose its type: Text, Date, Amount, Number, Notes or Sensitive. A field left empty isn't saved. The fields show on the record's card, under Details on an account, and each value except a note has a copy button. Tick Remind me on a date and the bell shows it from 30 days before until the day passes. A Sensitive value is hidden until you tap the eye and is left out of exports, but it is stored like everything else rather than encrypted, so don't keep passwords or PINs in it."
   },
   {
     question: "Are my investment values updated automatically?",
@@ -12079,6 +12176,7 @@ export function ProfilePage({
 export function AccountEditDialog({
   account,
   isDefault = false,
+  otherFields = [],
   onClose,
   onSaved,
   onError,
@@ -12087,6 +12185,8 @@ export function AccountEditDialog({
   account: Account;
   /** Whether Add transaction opens on this account now. */
   isDefault?: boolean;
+  /** The fields on the person's other accounts, offered as suggestions. */
+  otherFields?: CustomField[][];
   onClose: () => void;
   onSaved: (message: string) => Promise<void> | void;
   onError: (message: string) => void;
@@ -12106,6 +12206,7 @@ export function AccountEditDialog({
   /* Kept apart from the draft above on purpose. Everything else in this dialog describes the
      account; this writes a transaction, and it applies when it is pressed rather than riding
      along with Save -- so saving the name twice cannot correct the balance twice. */
+  const [fields, setFields] = useState<DraftField[]>(() => toDraftFields(account.customFields));
   const adjustHintId = useId();
   const [adjustment, setAdjustment] = useState("");
   const [adjusting, setAdjusting] = useState(false);
@@ -12158,7 +12259,9 @@ export function AccountEditDialog({
     let openingPaise: number;
     let limitPaise: number | undefined;
     let minimumPaise: number | undefined;
+    let customFields: CustomField[];
     try {
+      customFields = fromDraftFields(fields);
       openingPaise = strictAmountToPaise(draft.opening, isCard ? "Outstanding" : "Opening balance");
       limitPaise = isCard ? strictAmountToPaise(draft.limit, "Credit limit") : undefined;
       minimumPaise = isCard ? undefined : strictAmountToPaise(draft.minimum, "Minimum balance");
@@ -12190,7 +12293,8 @@ export function AccountEditDialog({
         name: draft.name.trim(),
         startingBalancePaise: openingPaise,
         ...(limitPaise !== undefined ? { creditLimitPaise: limitPaise, paymentDueDay: dueDay } : {}),
-        ...(minimumPaise !== undefined ? { minimumBalancePaise: minimumPaise } : {})
+        ...(minimumPaise !== undefined ? { minimumBalancePaise: minimumPaise } : {}),
+        customFields
       });
       /* Only when it changed: unticking this account must not clear a default that is another's. */
       if (draft.isDefault !== isDefault) {
@@ -12284,6 +12388,7 @@ export function AccountEditDialog({
           />
           Default for new transactions
         </label>
+        <CustomFieldsEditor kind="account" value={fields} onChange={setFields} otherRecords={otherFields} />
         <div className="budget-dialog-actions">
           <button type="button" className="secondary-action danger-action" onClick={onDelete} disabled={saving}>
             <Trash2 size={16} />

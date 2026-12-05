@@ -1,4 +1,4 @@
-import type { HoldingGrouping } from "../shared/finance.ts";
+import type { CustomField, HoldingGrouping } from "../shared/finance.ts";
 import type {
   CardSpendHistory,
   Account,
@@ -54,6 +54,7 @@ type InvestmentPayload = {
   sipAccountId?: string;
   /** The Investment SubType naming a kind of its own; only with type "other". Never null. */
   subcategoryId?: string;
+  customFields?: CustomField[];
 };
 
 /**
@@ -188,6 +189,7 @@ export const Api = {
     creditLimitPaise?: number;
     paymentDueDay?: number | null;
     minimumBalancePaise?: number;
+    customFields?: CustomField[];
   }) => api<Account>("/api/accounts", { method: "POST", body }),
   updateAccount: (
     id: string,
@@ -197,6 +199,7 @@ export const Api = {
       creditLimitPaise?: number;
       paymentDueDay?: number | null;
       isArchived?: boolean;
+      customFields?: CustomField[];
     }
   ) =>
     api<Account>(`/api/accounts/${id}`, { method: "PATCH", body }),
@@ -228,6 +231,7 @@ export const Api = {
     monthlyEmiPaise: number;
     emiDueDay?: number | null;
     accountId?: string | null;
+    customFields?: CustomField[];
   }) => api<Loan>("/api/loans", { method: "POST", body }),
   updateLoan: (id: string, body: Partial<{
     name: string;
@@ -242,6 +246,7 @@ export const Api = {
     /** The card an EMI runs on; null takes it off the card. */
     accountId: string | null;
     isArchived: boolean;
+    customFields: CustomField[];
   }>) => api<Loan>(`/api/loans/${id}`, { method: "PATCH", body }),
   /* Deletes the loan or EMI. Its transactions stay; only the amortisation records go with it. */
   deleteLoan: (id: string) =>
@@ -283,6 +288,7 @@ export const Api = {
     cadence: string;
     premiumPaise: number;
     accountId?: string;
+    customFields?: CustomField[];
   }) => api<InsurancePolicy>("/api/insurance", { method: "POST", body }),
   updateInsurancePolicy: (
     id: string,
@@ -296,6 +302,7 @@ export const Api = {
       premiumPaise: number;
       /** The account it is taken from; null detaches it and it stops paying itself. */
       accountId: string | null;
+      customFields: CustomField[];
     }>
   ) => api<InsurancePolicy>(`/api/insurance/${id}`, { method: "PATCH", body }),
   deleteInsurancePolicy: (id: string) =>
@@ -324,6 +331,7 @@ export const Api = {
     endDate?: string;
     budgetPaise?: number;
     note?: string;
+    customFields?: CustomField[];
   }) => api<Vacation>("/api/vacations", { method: "POST", body }),
   updateVacation: (
     id: string,
@@ -334,6 +342,7 @@ export const Api = {
       budgetPaise: number;
       note: string;
       isArchived: boolean;
+      customFields: CustomField[];
     }>
   ) => api<Vacation>(`/api/vacations/${id}`, { method: "PATCH", body }),
   deleteVacation: (id: string) => api<{ ok: true }>(`/api/vacations/${id}`, { method: "DELETE" }),

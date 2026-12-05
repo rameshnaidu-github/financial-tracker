@@ -626,6 +626,85 @@ const optionalIdSchema = z
 /** A day of the month a payment falls on. 31 means "the last day" in a short month. */
 export const dueDaySchema = z.number().int().min(1).max(31);
 
+/**
+ * Fields a person adds to a policy, account, loan, EMI, investment or trip themselves: a nominee,
+ * a folio number, a PNR -- whatever their own paperwork has that the form does not ask for.
+ *
+ * Every value travels as a string, so one column holds them all. An amount is whole paise as
+ * digits, like every other amount here; a date is the ISO day. A sensitive value is stored as
+ * the rest are -- it is hidden on screen and left out of the export, not encrypted, which is why
+ * the form says it is not the place for passwords.
+ */
+export const CUSTOM_FIELD_TYPES = ["text", "date", "amount", "number", "notes", "sensitive"] as const;
+export type CustomFieldType = (typeof CUSTOM_FIELD_TYPES)[number];
+/** How many fields one record can carry. Enough for any paperwork, few enough to read. */
+export const CUSTOM_FIELD_LIMIT = 20;
+/** How long the label of a field can be. */
+export const CUSTOM_FIELD_LABEL_MAX = 40;
+
+const customFieldValueRule: Record<CustomFieldType, { test: (value: string) => boolean; message: string }> = {
+  text: { test: (value) => value.length <= 200, message: "Keep it under 200 characters." },
+  sensitive: { test: (value) => value.length <= 200, message: "Keep it under 200 characters." },
+  notes: { test: (value) => value.length <= 2000, message: "Keep notes under 2,000 characters." },
+  date: { test: (value) => dateSchema.safeParse(value).success, message: "Enter a valid date." },
+  amount: { test: (value) => /^\d{1,15}$/.test(value), message: "Enter an amount in rupees." },
+  number: { test: (value) => /^-?\d{1,12}(\.\d{1,6})?$/.test(value), message: "Enter a number." }
+};
+
+export const customFieldSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    label: z.string().trim().min(1, "Give the field a name.").max(CUSTOM_FIELD_LABEL_MAX),
+    type: z.enum(CUSTOM_FIELD_TYPES),
+    value: z.string().trim().min(1, "A field needs a value."),
+    /** A date the bell should point at as it comes near. Meaningless on anything but a date. */
+    remind: z.boolean().optional()
+  })
+  .superRefine((field, ctx) => {
+    const rule = customFieldValueRule[field.type];
+    if (!rule.test(field.value)) ctx.addIssue({ code: "custom", path: ["value"], message: `${field.label}: ${rule.message}` });
+  })
+  .transform(({ remind, ...field }): CustomField => (field.type === "date" && remind ? { ...field, remind: true } : field));
+
+export const customFieldsSchema = z
+  .array(customFieldSchema)
+  .max(CUSTOM_FIELD_LIMIT, `A record can carry at most ${CUSTOM_FIELD_LIMIT} fields of your own.`)
+  .superRefine((fields, ctx) => {
+    const seen = new Set<string>();
+    for (const field of fields) {
+      const key = field.label.toLowerCase();
+      if (seen.has(key)) ctx.addIssue({ code: "custom", message: `Two fields are both called "${field.label}".` });
+      seen.add(key);
+    }
+  });
+
+export type CustomField = { id: string; label: string; type: CustomFieldType; value: string; remind?: boolean };
+
+/**
+ * The fields as stored, read back forgivingly: a value written by an older build that no longer
+ * passes is dropped rather than failing the whole record it sits on.
+ */
+export function parseStoredCustomFields(raw: unknown): CustomField[] {
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((item) => {
+    const parsed = customFieldSchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** The same fields with every sensitive value taken out, for anything that leaves the app. */
+export function withoutSensitiveValues(fields: CustomField[]): CustomField[] {
+  return fields.filter((field) => field.type !== "sensitive");
+}
+
 export const createAccountSchema = z
   .object({
     name: z.string().trim().min(2).max(80),
@@ -634,7 +713,8 @@ export const createAccountSchema = z
     creditLimitPaise: paiseSchema.optional(),
     paymentDueDay: dueDaySchema.nullish(),
     // Zero, and the default, means no alert for this account.
-    minimumBalancePaise: paiseSchema.optional()
+    minimumBalancePaise: paiseSchema.optional(),
+    customFields: customFieldsSchema.optional()
   })
   .superRefine((value, ctx) => {
     if (value.type === "credit_card" && value.minimumBalancePaise) {
@@ -668,7 +748,8 @@ export const updateAccountSchema = z
     creditLimitPaise: paiseSchema.optional(),
     paymentDueDay: dueDaySchema.nullish(),
     minimumBalancePaise: paiseSchema.optional(),
-    isArchived: z.boolean().optional()
+    isArchived: z.boolean().optional(),
+    customFields: customFieldsSchema.optional()
   })
   .refine((value) => Object.keys(value).length > 0, "No account changes provided.");
 
@@ -699,7 +780,8 @@ export const createLoanSchema = z
     emiDueDay: dueDaySchema.nullish(),
     // The credit card this EMI sits on. Absent for an ordinary loan; the service refuses an id
     // that is not a credit card, which a schema cannot know on its own.
-    accountId: idSchema.nullish()
+    accountId: idSchema.nullish(),
+    customFields: customFieldsSchema.optional()
   })
   .superRefine((value, ctx) => {
     if (value.startingOutstandingPaise > value.principalAmountPaise) {
@@ -724,7 +806,8 @@ export const updateLoanSchema = z
     emiDueDay: clearable(dueDaySchema),
     /** The card an EMI runs on. Taking it away turns the EMI back into an ordinary loan. */
     accountId: clearable(idSchema),
-    isArchived: z.boolean().optional()
+    isArchived: z.boolean().optional(),
+    customFields: customFieldsSchema.optional()
   })
   .refine((value) => Object.keys(value).length > 0, "No loan changes provided.");
 
@@ -792,7 +875,8 @@ export const createInsurancePolicySchema = z
     cadence: paymentCadenceSchema.default("yearly"),
     premiumPaise: positivePaiseSchema,
     /** As with an AutoPay: no account means it only reminds. */
-    accountId: idSchema.optional()
+    accountId: idSchema.optional(),
+    customFields: customFieldsSchema.optional()
   })
   .refine((value) => value.endDate > value.startDate, {
     message: "The end date has to be after the start date.",
@@ -827,7 +911,8 @@ export const updateInsurancePolicySchema = z
     endDate: dateSchema.optional(),
     cadence: paymentCadenceSchema.optional(),
     premiumPaise: positivePaiseSchema.optional(),
-    accountId: clearable(idSchema)
+    accountId: clearable(idSchema),
+    customFields: customFieldsSchema.optional()
   })
   .refine((value) => Object.keys(value).length > 0, "No policy changes provided.")
   .refine((value) => !value.startDate || !value.endDate || value.endDate > value.startDate, {
@@ -871,6 +956,7 @@ const quantitySchema = z
   .refine((value) => Math.abs(value * 1000 - Math.round(value * 1000)) < 1e-6, "Use at most three decimals.");
 
 const investmentObjectSchema = z.object({
+  customFields: customFieldsSchema.optional(),
   type: investmentTypeSchema,
   name: z.string().trim().min(1).max(90),
   investedPaise: paiseSchema,
@@ -1094,7 +1180,8 @@ export const createVacationSchema = z.object({
   startDate: dateSchema.optional(),
   endDate: dateSchema.optional(),
   budgetPaise: positivePaiseSchema.optional(),
-  note: optionalTextSchema
+  note: optionalTextSchema,
+  customFields: customFieldsSchema.optional()
 });
 
 export const updateVacationSchema = z
@@ -1104,7 +1191,8 @@ export const updateVacationSchema = z
     endDate: z.union([dateSchema, z.literal("")]).optional(),
     budgetPaise: z.union([positivePaiseSchema, z.literal(0)]).optional(),
     note: optionalTextSchema,
-    isArchived: z.boolean().optional()
+    isArchived: z.boolean().optional(),
+    customFields: customFieldsSchema.optional()
   })
   .refine((value) => Object.keys(value).length > 0, "No vacation changes provided.");
 
