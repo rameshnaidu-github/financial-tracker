@@ -369,6 +369,149 @@
   line-height: 18px;
 }
 
+/* ---------- Calculator ---------- */
+
+.calculator-wrap {
+  position: relative;
+}
+
+.calculator-panel {
+  position: fixed;
+  z-index: var(--z-menu);
+  display: grid;
+  gap: 12px;
+  width: min(296px, calc(100vw - 32px));
+  border-radius: var(--r-card);
+  background-color: var(--card);
+  box-shadow: var(--shadow-float);
+  padding: 12px;
+  animation: rise var(--mid) var(--ease);
+}
+
+.calculator-display {
+  display: grid;
+  gap: 12px;
+}
+
+.calculator-sum {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  gap: 4px;
+  align-items: center;
+}
+
+.calculator-panel .calculator-input {
+  min-height: 44px;
+  color: var(--text-2);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.calculator-backspace {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  color: var(--text-2);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.calculator-backspace:not(:disabled):hover {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+.calculator-backspace:disabled {
+  opacity: 0.42;
+}
+
+/* The answer sits under the app's own thread, the dashed line every total in it is drawn under. */
+.calculator-answer {
+  position: relative;
+  min-height: 52px;
+  padding: 14px 48px 0 0;
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 36px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.calculator-answer::before {
+  position: absolute;
+  top: 0;
+  right: 48px;
+  left: 0;
+  height: 2px;
+  background: var(--thread-h);
+  content: "";
+}
+
+.calculator-answer.is-problem {
+  color: var(--negative);
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 36px;
+}
+
+.calculator-keys {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.calculator-key {
+  height: 48px;
+  border-radius: var(--r-control);
+  background-color: var(--raised);
+  color: var(--text);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+
+.calculator-key:hover {
+  background-color: var(--line);
+}
+
+.calculator-key:active {
+  transform: scale(0.97);
+}
+
+.calculator-key.is-op {
+  font-size: 20px;
+}
+
+.calculator-key.is-op,
+.calculator-key.is-clear {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-2);
+}
+
+.calculator-key.is-op:hover,
+.calculator-key.is-clear:hover {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+.calculator-key.is-equals {
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.calculator-key.is-equals:hover {
+  background-color: color-mix(in srgb, var(--accent) 86%, var(--text));
+}
+
+.calculator-copy {
+  width: 100%;
+}
+
 /* ---------- Phone bar and its sheet ---------- */
 
 .mobile-nav,
