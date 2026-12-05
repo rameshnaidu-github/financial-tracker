@@ -77,6 +77,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Import** transactions from a spreadsheet, up to 1,000 rows a file; the template accepts new accounts,
   Types and SubTypes typed straight in.
 - Custom Types and SubTypes; a SubType a holding uses cannot be deleted.
+- A **calculator** in the top bar for quick sums: brackets and per cent, answers in rupees as you type, and a
+  Copy button that gives the plain number an amount field takes.
 - Light and dark themes, both meeting WCAG AA contrast, with body text at AAA.
 - Automatic local backups, every 30 minutes and on shutdown.
 
