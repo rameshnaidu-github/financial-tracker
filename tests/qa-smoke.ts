@@ -29,6 +29,8 @@ import {
 import { WHATS_NEW } from "../src/whats-new.ts";
 import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
+import { customFieldReminders, fieldSuggestions, fromDraftFields, newDraftField, toDraftFields } from "../src/custom-fields.ts";
+import { customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
 import type { ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
@@ -4158,6 +4160,127 @@ test("the calculator does arithmetic in the usual order, never runs what is type
   assert(plainAmount(1234.5) === "1234.5" && plainAmount(1234.05) === "1234.05", "Paise copy as one or two decimals.");
   assert(plainAmount(10 / 3) === "3.33", "An answer is copied to the paisa.");
   assert(plainAmount(-250) === "-250", "A negative answer keeps its sign.");
+});
+
+test("fields of your own are checked by type, read back forgivingly, and turned to and from what a form holds", () => {
+  const ok = (fields: unknown) => customFieldsSchema.safeParse(fields).success;
+  const field = (type: string, value: string, extra: Record<string, unknown> = {}) => ({ id: `f-${type}`, label: `My ${type}`, type, value, ...extra });
+
+  // Each type takes only its own kind of value.
+  assert(ok([field("text", "Asha Rao"), field("date", "2027-03-31"), field("amount", "5000000"), field("number", "42.5")]), "Valid values pass.");
+  assert(ok([field("notes", "Line one\nLine two"), field("sensitive", "CRN 88213")]), "Notes and sensitive values pass.");
+  assert(!ok([field("date", "2027-02-30")]), "A day that does not exist is refused.");
+  assert(!ok([field("amount", "50,000")]) && !ok([field("amount", "-5")]), "An amount is whole paise, digits only.");
+  assert(!ok([field("number", "12abc")]), "A number is a number.");
+  assert(!ok([field("text", "   ")]), "An empty value is refused by the server.");
+  assert(!ok([{ ...field("text", "a"), label: "Nominee" }, { ...field("date", "2027-01-01"), id: "x", label: "nominee" }]), "Two fields with one name are refused.");
+  assert(!ok(Array.from({ length: 21 }, (_, index) => ({ ...field("text", "a"), id: `f${index}`, label: `F${index}` }))), "Twenty fields is the most.");
+
+  // A reminder only means something on a date.
+  const parsed = customFieldsSchema.parse([field("text", "a", { remind: true }), field("date", "2027-01-01", { remind: true })]);
+  assert(!("remind" in parsed[0]) && parsed[1].remind === true, "remind is kept on a date and dropped from anything else.");
+
+  // What was stored by an older build is read without failing the record it sits on.
+  assert(parseStoredCustomFields("not json").length === 0 && parseStoredCustomFields(null).length === 0, "Unreadable storage is no fields.");
+  assert(parseStoredCustomFields(JSON.stringify([field("text", "kept"), field("amount", "oops")])).length === 1, "One bad field is dropped, the rest kept.");
+
+  // The form: an amount is typed in rupees and stored in paise; an empty field is dropped.
+  const drafts = [
+    { ...newDraftField("Sum assured", "amount"), value: "50,00,000" },
+    { ...newDraftField("Units", "number"), value: "1,250.5" },
+    { ...newDraftField("Visa expiry", "date"), value: "2027-04-01", remind: true },
+    newDraftField("Changed my mind", "text")
+  ];
+  const stored = fromDraftFields(drafts);
+  assert(stored.length === 3, "A field left empty is dropped rather than refused.");
+  assert(stored[0].value === "500000000", `50,00,000 rupees is 500000000 paise, got ${stored[0].value}.`);
+  assert(stored[1].value === "1250.5", "A number keeps its decimals and loses its commas.");
+  assert(stored[2].remind === true, "The reminder survives the trip to storage.");
+  assert(toDraftFields(stored)[0].value === "5000000", "Back in the form the amount reads in rupees.");
+  let refused = "";
+  try {
+    fromDraftFields([{ ...newDraftField("Units", "number"), value: "twelve" }]);
+  } catch (error) {
+    refused = (error as Error).message;
+  }
+  assert(refused.includes("Units"), `A bad value is refused in words that name the field, got "${refused}".`);
+});
+
+test("field suggestions put your own first, and the bell reminds only of dates asked for within thirty days", () => {
+  const mine = (label: string, type: "text" | "date" = "text") => ({ id: label, label, type, value: "x" });
+  const { yours, suggested } = fieldSuggestions(
+    "policy",
+    [[mine("Agent phone"), mine("Nominee")], [mine("Agent phone")], [mine("TPA")]],
+    [{ label: "Sum assured" }]
+  );
+  assert(yours[0]?.label === "Agent phone" && yours.length === 2, `Your own fields come first, most used first: ${JSON.stringify(yours)}.`);
+  assert(!yours.some((item) => item.label === "Nominee"), "A built-in name is offered once, as a suggestion.");
+  assert(!suggested.some((item) => item.label === "Sum assured"), "A field already on the form is not offered again.");
+
+  const today = "2026-12-05";
+  const record = (fields: ReturnType<typeof mine>[]) => ({ id: "r1", name: "Goa trip", page: "vacations" as const, customFields: fields });
+  const dated = (label: string, value: string, remind: boolean) => ({ id: label, label, type: "date" as const, value, remind });
+  const due = customFieldReminders(
+    [record([dated("Visa expiry", "2026-12-20", true), dated("Booked on", "2026-12-10", false), dated("Old", "2026-12-01", true), dated("Far", "2027-03-01", true)])],
+    today
+  );
+  assert(due.length === 1 && due[0].field.label === "Visa expiry" && due[0].daysLeft === 15, `Only an asked-for date within 30 days reminds: ${JSON.stringify(due)}.`);
+
+  const items = attentionItems({
+    accounts: [],
+    loans: [],
+    subscriptions: [],
+    uncategorizedCount: 0,
+    cardAlertPercent: 30,
+    remindable: [record([dated("Visa expiry", "2026-12-08", true)])],
+    today
+  });
+  const item = items.find((entry) => entry.id.startsWith("field-"));
+  assert(item?.label === "Visa expiry in 3 days" && item.page === "vacations" && item.tone === "danger", `The bell names it: ${JSON.stringify(item)}.`);
+});
+
+test("every record kind keeps its own fields, an edit without them leaves them, and the export leaves out sensitive values", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const fields = [
+    { id: "f1", label: "Nominee", type: "text" as const, value: "Asha Rao" },
+    { id: "f2", label: "Customer ID", type: "sensitive" as const, value: `SECRET-${suffix}` }
+  ];
+  const today = currentIsoDateForTests();
+
+  const account = await services.createAccount({ name: `QA Fields ${suffix}`, type: "bank", startingBalancePaise: 0, customFields: fields });
+  assert(account.customFields.length === 2, "An account keeps the fields it was created with.");
+  const renamed = await services.updateAccount(account.id, { name: `QA Fields Renamed ${suffix}` });
+  assert(renamed.customFields.length === 2, "An edit that does not send fields leaves them alone.");
+  const cleared = await services.updateAccount(account.id, { customFields: [] });
+  assert(cleared.customFields.length === 0, "An empty list clears them.");
+
+  const policy = await services.createInsurancePolicy({
+    kind: "health", name: `QA Fields Policy ${suffix}`, policyNumber: `F-${suffix}`,
+    startDate: today, endDate: addYearsForTests(today, 1), cadence: "yearly", premiumPaise: 1_000_00, customFields: fields
+  });
+  const loan = await services.createLoan({
+    name: `QA Fields Loan ${suffix}`, subcategoryId: await subcategoryId("Loan", "Personal"), principalAmountPaise: 1_00_000_00,
+    startingOutstandingPaise: 1_00_000_00, startMonth: today.slice(0, 7), annualInterestRateBps: 1000, tenureMonths: 12,
+    monthlyEmiPaise: 9_000_00, customFields: fields
+  });
+  const holding = await services.createInvestment({
+    type: "mutual_funds", name: `QA Fields Fund ${suffix}`, investedPaise: 1_000_00, currentValuePaise: 1_000_00, customFields: fields
+  });
+  const trip = await services.createVacation({ name: `QA Fields Trip ${suffix}`, customFields: fields });
+  for (const [kind, record] of [["policy", policy], ["loan", loan], ["investment", holding], ["trip", trip]] as const) {
+    assert(record.customFields.map((field) => field.label).join() === "Nominee,Customer ID", `A ${kind} keeps its fields in order.`);
+  }
+  const updatedTrip = await services.updateVacation(trip.id, { customFields: [fields[0]] });
+  assert(updatedTrip.customFields.length === 1, "Editing a trip's fields replaces them.");
+
+  await assertRejects("a field with a bad amount", async () =>
+    await services.updateLoan(loan.id, { customFields: [{ id: "x", label: "Fee", type: "amount", value: "ten" }] })
+  );
+
+  const exportModule = await import("../server/export.ts");
+  const file = JSON.stringify(await exportModule.buildExport());
+  assert(file.includes("Asha Rao"), "The export carries the person's own fields.");
+  assert(!file.includes(`SECRET-${suffix}`), "A sensitive value never leaves in the export.");
 });
 
 test("a budget line blocked by an overlap is not counted as missing", async () => {

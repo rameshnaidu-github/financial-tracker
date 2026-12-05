@@ -9,6 +9,7 @@
  * A table with a `user_id` that is still not a person's data to take away has to be named in
  * `EXCLUDED` with a reason. That is the only way out of the export, and it is visible.
  */
+import { parseStoredCustomFields, withoutSensitiveValues } from "../shared/finance.ts";
 import { currentUserId, db } from "./db.ts";
 
 /** Carries a user_id, and is still not part of what a person exports. Reasons, not a list. */
@@ -147,6 +148,13 @@ export async function buildExport(): Promise<PersonExport> {
     const rows = (await db
       .prepare(`SELECT * FROM "${table}" WHERE user_id = ? ORDER BY 1`)
       .all(userId)) as Array<Record<string, unknown>>;
+    // A field marked sensitive is hidden on screen and stays out of the file too: an export is
+    // made to be saved, mailed and forgotten in a downloads folder.
+    for (const row of rows) {
+      if (typeof row.custom_fields === "string") {
+        row.custom_fields = JSON.stringify(withoutSensitiveValues(parseStoredCustomFields(row.custom_fields)));
+      }
+    }
     tables[table] = rows;
     rowCounts[table] = rows.length;
   }

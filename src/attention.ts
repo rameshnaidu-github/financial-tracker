@@ -14,6 +14,7 @@ import {
   policyExpiry,
   policyExpiryLabel
 } from "../shared/finance.ts";
+import { customFieldReminders, type RemindableRecord } from "./custom-fields.ts";
 import { formatINRWhole } from "./format.ts";
 import type { Page } from "./navigation.ts";
 import type { Account, AutopaySubscription, InsurancePolicy, Loan } from "./types.ts";
@@ -74,6 +75,7 @@ export function attentionItems({
   uncategorizedCount,
   cardAlertPercent,
   insuranceReminderDays = INSURANCE_REMINDER_DEFAULT_DAYS,
+  remindable = [],
   today
 }: {
   accounts: Account[];
@@ -83,6 +85,8 @@ export function attentionItems({
   uncategorizedCount: number;
   cardAlertPercent: number;
   insuranceReminderDays?: number;
+  /** Records whose own dated fields can ask for a reminder: policies, accounts, loans, trips. */
+  remindable?: RemindableRecord[];
   today: string;
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -199,6 +203,22 @@ export function attentionItems({
       detail: `Your alert is set at ${cardAlertPercent}%.`,
       page: "accounts",
       tone: used >= 90 ? "danger" : "warning"
+    });
+  }
+
+  /* A date the person added to a record and asked to be reminded of -- a visa expiry, a card's
+     expiry, an FD maturing. Only a week out does it turn red, as a bill does. */
+  for (const { record, field, daysLeft } of customFieldReminders(remindable, today)) {
+    items.push({
+      id: `field-${record.id}-${field.id}`,
+      label: `${field.label} ${daysLeft === 0 ? "is today" : daysLeft === 1 ? "is tomorrow" : `in ${daysLeft} days`}`,
+      detail: `${record.name} · ${new Date(`${field.value}T00:00:00`).toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric"
+      })}.`,
+      page: record.page,
+      tone: daysLeft <= 7 ? "danger" : "warning"
     });
   }
 

@@ -23,7 +23,9 @@ export const WHATS_NEW: NewsEntry[] = [
   {
     date: "2026-12-05",
     added: [
-      "A calculator in the top bar, beside the theme switch. Type a sum or use its keys: it answers in rupees as you go, takes brackets and per cent (28000 + 10% adds ten per cent), and Copy puts the plain number on the clipboard for any amount field. The sum stays there while the app is open."
+      "A calculator in the top bar, beside the theme switch. Type a sum or use its keys: it answers in rupees as you go, takes brackets and per cent (28000 + 10% adds ten per cent), and Copy puts the plain number on the clipboard for any amount field. The sum stays there while the app is open.",
+      "Fields of your own on policies, accounts, loans, EMIs, investments and vacations. Add a field in the form offers ones that suit the record, such as Nominee, IFSC code or Folio number, plus any you have made before, or Create your own field as Text, Date, Amount, Number, Notes or Sensitive. They show on the record's card with a copy button.",
+      "A date field can remind you: tick Remind me and it shows in the bell from 30 days before. A Sensitive field stays hidden until you tap it and is left out of exports. It is meant for IDs like a customer ID; keep passwords in a password manager."
     ],
     fixed: [
       "A loan that starts in a later month shows its closure counted from its first EMI. It used to count from today, so a loan starting in February 2029 could show a closure month before it had even begun.",
