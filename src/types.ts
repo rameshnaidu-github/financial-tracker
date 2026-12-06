@@ -452,6 +452,8 @@ export type Investment = {
   payoutAccountName: string | null;
   /** The final day this pays interest. A credit falling on it is paid; none after it. */
   payoutEndDate: string | null;
+  /** An income on a holding that is not a deposit: a day it pays, fixing the months it lands in. */
+  payoutFrom: string | null;
   /** A fund bought by instalments: how much each month, on which day, and from which bank. */
   sipAmountPaise: number | null;
   sipDay: number | null;

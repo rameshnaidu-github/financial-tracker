@@ -978,6 +978,8 @@ const investmentObjectSchema = z.object({
   payoutDay: z.number().int().min(1).max(31).optional(),
   payoutAccountId: idSchema.optional(),
   payoutEndDate: dateSchema.optional(),
+  /** An income on a holding that is not a deposit: a day it pays, fixing the months it lands in. */
+  payoutFrom: dateSchema.optional(),
   sipAmountPaise: positivePaiseSchema.optional(),
   sipDay: z.number().int().min(1).max(31).optional(),
   sipAccountId: idSchema.optional(),
@@ -1026,7 +1028,7 @@ function checkSipFields(
 
 /**
  * A paying holding needs every part of its schedule or it cannot pay anything out, and a holding
- * that does not pay must not carry half a schedule it will never use.
+ * that pays an income must not carry half a schedule it could never use.
  */
 function checkPayoutFields(
   value: {
@@ -1063,13 +1065,14 @@ function checkPayoutFields(
     return;
   }
 
-  for (const [path, given] of parts) {
-    if (given !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: [path],
-        message: `A ${investmentTypeLabel(value.type)} holding is not credited on a schedule.`
-      });
+  /* Any other holding may pay an income -- rent from a flat, a dividend -- but only if it is
+     given one whole: a schedule missing its amount or its bank could never credit anything. The
+     end date is the one part it may leave out, because rent does not stop on a known day. */
+  const income = parts.slice(0, 4);
+  if (!required || income.every(([, given]) => given === undefined || given === null)) return;
+  for (const [path, given, what] of income) {
+    if (given === undefined || given === null || given === "") {
+      ctx.addIssue({ code: "custom", path: [path], message: `An income from this holding needs ${what}.` });
     }
   }
 }
@@ -1148,6 +1151,7 @@ export const updateInvestmentSchema = investmentObjectSchema
     payoutDay: clearable(z.number().int().min(1).max(31)),
     payoutAccountId: clearable(idSchema),
     payoutEndDate: clearable(dateSchema),
+    payoutFrom: clearable(dateSchema),
     sipAmountPaise: clearable(positivePaiseSchema),
     sipDay: clearable(z.number().int().min(1).max(31)),
     sipAccountId: clearable(idSchema)

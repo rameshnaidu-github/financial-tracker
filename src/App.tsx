@@ -8610,19 +8610,32 @@ function InvestmentCard({
           </p>
         ))}
 
-      {investment.payoutCreditCount > 0 && (
-        /* What this holding has actually paid back, and where it went. The gain above is exactly
-           this figure, so the two read as one statement rather than two. */
-        <p className="investment-sip-note">
-          Credited {formatINR(investment.payoutCreditedPaise)} to {investment.payoutAccountName ?? "your bank"} over{" "}
-          {investment.payoutCreditCount} payment{investment.payoutCreditCount === 1 ? "" : "s"}.
-        </p>
-      )}
+      {investment.payoutCreditCount > 0 &&
+        (pays ? (
+          /* What this holding has actually paid back, and where it went. The gain above is exactly
+             this figure, so the two read as one statement rather than two. */
+          <p className="investment-sip-note">
+            Credited {formatINR(investment.payoutCreditedPaise)} to {investment.payoutAccountName ?? "your bank"} over{" "}
+            {investment.payoutCreditCount} payment{investment.payoutCreditCount === 1 ? "" : "s"}.
+          </p>
+        ) : (
+          /* Rent or dividends sit beside the value rather than inside it: the flat is worth what
+             it is worth whatever it has paid. Counted even after the income is switched off. */
+          <p className="investment-sip-note">
+            Income received: {formatINR(investment.payoutCreditedPaise)} over {investment.payoutCreditCount} payment
+            {investment.payoutCreditCount === 1 ? "" : "s"}.
+          </p>
+        ))}
 
       {investment.payoutAmountPaise != null && investment.nextPayoutDate && (
         <p className="investment-note">
           Next {formatINR(investment.payoutAmountPaise)} on {formatDateWithYear(investment.nextPayoutDate)}
-          {investment.payoutDay ? ` · ${ordinalDay(investment.payoutDay)} of the month` : ""}
+          {pays
+            ? investment.payoutDay
+              ? ` · ${ordinalDay(investment.payoutDay)} of the month`
+              : ""
+            : ` · ${(PAYOUT_FREQUENCIES.find((option) => option.id === investment.payoutFrequency)?.label ?? "").toLowerCase()}`}
+          {!pays && investment.payoutAccountName ? ` into ${investment.payoutAccountName}` : ""}
         </p>
       )}
 
@@ -8634,7 +8647,7 @@ function InvestmentCard({
         </p>
       )}
 
-      {pays && investment.payoutEndDate && (
+      {investment.payoutEndDate && (pays || investment.payoutFrequency) && (
         <p className="investment-note">
           {investment.nextPayoutDate ? "Pays until" : "Stopped paying on"}{" "}
           {formatDateWithYear(investment.payoutEndDate)}
@@ -8776,6 +8789,14 @@ function InvestmentGroup({
 const NEW_KIND = "__new_kind__";
 const OWN_KIND = "kind:";
 
+/** What the income switch says for the kinds whose income has a name of its own. */
+const INCOME_SWITCH_LABEL: Partial<Record<InvestmentType, string>> = {
+  stocks: "Pays a dividend",
+  mutual_funds: "Pays out income (IDCW)",
+  property: "Earns rent",
+  land: "Earns rent or lease"
+};
+
 function InvestmentForm({
   investment,
   goldPrices,
@@ -8841,6 +8862,14 @@ function InvestmentForm({
     investment?.payoutAccountId ?? bankAccounts[0]?.id ?? ""
   );
   const [payoutEndDate, setPayoutEndDate] = useState(investment?.payoutEndDate ?? "");
+  /* Rent, a dividend, a fund's IDCW: an income on a holding that is not a deposit, switched on
+     here. A deposit always pays, so it has no switch. */
+  const hadIncome = investment != null && investment.payoutFrequency != null && !isPayoutInvestmentType(investment.type);
+  const [incomeOn, setIncomeOn] = useState(hadIncome);
+  /* Its next pay day, which fixes the months it lands in. An income already running shows the
+     one still to come rather than the day it was first given. */
+  const startingNextCredit = hadIncome ? investment?.nextPayoutDate ?? investment?.payoutFrom ?? "" : "";
+  const [nextCredit, setNextCredit] = useState(startingNextCredit);
   const [sipMode, setSipMode] = useState(investment?.sipAmountPaise != null ? "sip" : "lumpsum");
   const [sipAmount, setSipAmount] = useState(
     investment?.sipAmountPaise != null ? amountInputFromPaise(investment.sipAmountPaise) : ""
@@ -8854,6 +8883,7 @@ function InvestmentForm({
   // interest into a bank, so each is described by a schedule rather than by a current value
   // anyone has to keep up to date.
   const pays = isPayoutInvestmentType(type);
+  const income = !pays && incomeOn;
   // A fund can be bought in one go or a little each month. Only the second needs a schedule.
   const isSip = type === "mutual_funds" && sipMode === "sip";
   // Gold by the gram and a stock by the share, each worth its units at a price.
@@ -8928,10 +8958,22 @@ function InvestmentForm({
         }
         shares = units;
       }
-      if (pays && !payoutAccountId) {
+      if ((pays || income) && !payoutAccountId) {
         setError("Choose the bank this is credited to.");
         setSaving(false);
         return;
+      }
+      if (income) {
+        if (!payoutAmount.trim()) throw new Error("Enter how much it pays each time.");
+        if (!nextCredit) throw new Error("Enter the day it next pays.");
+        /* Credits run from now on and never back: a day already gone cannot be the next one.
+           Only asked of a day just chosen, so an income that has since ended still saves. */
+        if ((!hadIncome || nextCredit !== startingNextCredit) && nextCredit <= todayISO()) {
+          throw new Error("The next credit has to be after today. Log one that has already come in yourself.");
+        }
+        if (payoutEndDate && payoutEndDate < nextCredit) {
+          throw new Error("It has to stop paying on or after its next credit.");
+        }
       }
       if (pays && !payoutEndDate) {
         setError("Enter the last day this pays interest.");
@@ -8961,11 +9003,13 @@ function InvestmentForm({
         // A stock's own price; for gold, the price of a gram of this purity for every holding of it.
         unitPricePaise: priced ? unitPricePaise : undefined,
         purchaseDate: purchaseDate || off,
-        payoutFrequency: pays ? payoutFrequency : off,
-        payoutAmountPaise: pays ? parseAmountToPaise(payoutAmount) : off,
-        payoutDay: pays ? Number(payoutDay) : off,
-        payoutAccountId: pays ? payoutAccountId : off,
-        payoutEndDate: pays ? payoutEndDate : off,
+        payoutFrequency: pays || income ? payoutFrequency : off,
+        payoutAmountPaise: pays ? parseAmountToPaise(payoutAmount) : income ? strictAmountToPaise(payoutAmount, "Amount each time") : off,
+        // An income's day is the day of its next credit; a deposit's is chosen on its own.
+        payoutDay: pays ? Number(payoutDay) : income ? Number(nextCredit.slice(8, 10)) : off,
+        payoutAccountId: pays || income ? payoutAccountId : off,
+        payoutEndDate: pays ? payoutEndDate : income ? payoutEndDate || off : off,
+        payoutFrom: income ? nextCredit : off,
         sipAmountPaise: isSip ? parseAmountToPaise(sipAmount) : off,
         sipDay: isSip ? Number(sipDay) : off,
         sipAccountId: isSip ? sipAccountId : off,
@@ -8985,6 +9029,9 @@ function InvestmentForm({
         setSharesInput("");
         setPurchaseDate(todayISO());
         setPayoutAmount("");
+        setIncomeOn(false);
+        setNextCredit("");
+        setPayoutEndDate("");
         setFields([]);
         await onSaved("Investment added.");
       }
@@ -9252,6 +9299,66 @@ function InvestmentForm({
             max={LATEST_DATE}
           />
         </label>
+      )}
+      {!pays && (
+        <label className="vacation-check">
+          <input type="checkbox" checked={incomeOn} onChange={(event) => setIncomeOn(event.target.checked)} />
+          {INCOME_SWITCH_LABEL[type] ?? "Pays an income"}
+        </label>
+      )}
+      {income && (
+        <>
+          <label>
+            How often
+            <select value={payoutFrequency} onChange={(event) => setPayoutFrequency(event.target.value as PayoutFrequency)}>
+              {PAYOUT_FREQUENCIES.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Amount each time
+            <input value={payoutAmount} onChange={(event) => setPayoutAmount(event.target.value)} placeholder="₹0" inputMode="decimal" required />
+          </label>
+          <label>
+            Next credit on
+            <input
+              type="date"
+              value={nextCredit}
+              onChange={(event) => setNextCredit(event.target.value)}
+              min={EARLIEST_DATE}
+              max={LATEST_DATE}
+              required
+            />
+          </label>
+          <label>
+            Credited to
+            <select value={payoutAccountId} onChange={(event) => setPayoutAccountId(event.target.value)} required>
+              <option value="">Choose bank</option>
+              {bankAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Stops paying (optional)
+            <input
+              type="date"
+              value={payoutEndDate}
+              onChange={(event) => setPayoutEndDate(event.target.value)}
+              min={EARLIEST_DATE}
+              max={LATEST_DATE}
+            />
+          </label>
+          <p className="field-hint investment-form-hint">
+            Added to that bank as income on each pay day from the next credit on, never for days
+            already gone. It leaves what the holding is worth as it is.
+          </p>
+        </>
       )}
       <CustomFieldsEditor kind="investment" value={fields} onChange={setFields} otherRecords={otherFields} />
       {error && <p className="form-error">{error}</p>}
@@ -11497,6 +11604,11 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
     question: "How do Post Office schemes, fixed deposits and bonds pay out?",
     answer:
       "These are the holdings that pay you back while you hold them, so they are entered differently from a fund. Alongside the amount invested you give how often it pays (monthly, quarterly, every six months or yearly), the interest amount, the day it lands, the bank it lands in, and the last day it pays. From then on each payment writes itself into that bank as income on its due day — never for a date before you entered the holding, and never twice for the same period. Because the money has already arrived in the bank, the holding's own value stays at what you put in: the page shows Interest earned rather than a net gain, and net worth counts the principal once and the credits once, not the credits twice."
+  },
+  {
+    question: "How do I track rent, dividends or other income from an investment?",
+    answer:
+      "Open the holding in Investments, tick the income switch (Earns rent, Pays a dividend, Pays out income (IDCW), or Pays an income for other kinds), and give how often it pays, the amount each time, the day it next pays, and the bank it goes to. You can also give a day it stops paying; leave that empty for rent that simply carries on. Each payment is then added to that bank as income on its pay day, starting from the next one. Nothing is added for days already gone, so if a payment arrived today, add it yourself. Dividends go under Income › Stocks, fund payouts under Income › Mutual Funds, and rent and anything else under Other income. The holding keeps the value you give it, and its card shows the income received so far and when the next payment is due. Switch the income off and nothing more is added, but what already came in stays. Change the amount and only future payments change."
   },
   {
     question: "Can AutoPay and SIPs pay themselves?",

@@ -7220,6 +7220,106 @@ test("two payout runs at once credit one payout, not two", async () => {
   assert(balance === 1_000_00, `The bank should have one 1,000 payout, it has ${balance}.`);
 });
 
+/* ---------- income from any holding: rent, dividends, a fund's IDCW ---------- */
+
+/** The marker a test winds back to let an income schedule run as if time had passed. */
+async function windIncomeBackForTests(investmentId: string, to: string) {
+  await dbModule.db
+    .prepare("UPDATE investments SET payout_through = ? WHERE id = ? AND user_id = ?")
+    .run(to, investmentId, dbModule.currentUserId());
+}
+
+test("a dividend lands on its own pay day, under Income › Stocks, and leaves the holding's value alone", async () => {
+  const suffix = Math.random().toString(36).slice(2, 7);
+  const today = currentIsoDateForTests();
+  const bank = await services.createAccount({ name: `QA Dividend Bank ${suffix}`, type: "bank", startingBalancePaise: 0 });
+  // Paid every year on a day two years back, so it has fallen due three times up to today.
+  const payDay = services.addMonthsToIsoDate(today, -24);
+  const made = await services.createInvestment({
+    type: "stocks", name: `QA Dividend Stock ${suffix}`, investedPaise: 50_000_00,
+    shares: 100, unitPricePaise: 600_00, purchaseDate: services.addMonthsToIsoDate(today, -40),
+    payoutFrequency: "yearly", payoutAmountPaise: 1_200_00, payoutDay: Number(payDay.slice(8, 10)),
+    payoutAccountId: bank.id, payoutFrom: payDay
+  });
+  const before = (await services.listInvestments()).find((item) => item.id === made.id);
+  assert((await services.listTransactions({ accountId: bank.id })).length === 0, "Switching an income on must not back-date a single credit.");
+  assert(before?.nextPayoutDate === services.addMonthsToIsoDate(payDay, 36), `The next dividend is a year from today's, got ${before?.nextPayoutDate}.`);
+
+  await windIncomeBackForTests(made.id, dayBeforeForTests(payDay));
+  await services.catchUpPayoutCredits();
+  const credits = await services.listTransactions({ accountId: bank.id });
+  assert(credits.length === 3, `Three yearly dividends fell due, ${credits.length} were credited.`);
+  assert(
+    credits.map((row) => row.date).sort().join() === [payDay, services.addMonthsToIsoDate(payDay, 12), services.addMonthsToIsoDate(payDay, 24)].join(),
+    "Each dividend lands on its pay day, not in the month the shares were bought."
+  );
+  assert(credits.every((row) => row.subcategoryId === "sub_income_stocks" && row.kind === "income"), "A dividend is filed under Income › Stocks.");
+
+  const after = (await services.listInvestments()).find((item) => item.id === made.id);
+  assert(after?.currentValuePaise === before?.currentValuePaise, "A dividend does not change what the shares are worth.");
+  assert(after?.investedPaise === 50_000_00, "A dividend is not money invested.");
+  assert(after?.shares === 100, "A dividend buys no shares.");
+  assert(after?.payoutCreditedPaise === 3_600_00 && after.payoutCreditCount === 3, "The card counts what has come in.");
+  assert((await services.catchUpPayoutCredits()).created === 0, "A second run credited again.");
+});
+
+test("rent switched on by an edit runs from today, and switching it off keeps what came in", async () => {
+  const suffix = Math.random().toString(36).slice(2, 7);
+  const today = currentIsoDateForTests();
+  const bank = await services.createAccount({ name: `QA Rent Bank ${suffix}`, type: "bank", startingBalancePaise: 0 });
+  const flat = await services.createInvestment({
+    type: "property", name: `QA Rented Flat ${suffix}`, investedPaise: 40_00_000_00, currentValuePaise: 55_00_000_00,
+    purchaseDate: "2015-04-10"
+  });
+  const payDay = services.addMonthsToIsoDate(today, -2);
+  await services.updateInvestment(flat.id, {
+    payoutFrequency: "monthly", payoutAmountPaise: 18_000_00, payoutDay: Number(payDay.slice(8, 10)),
+    payoutAccountId: bank.id, payoutFrom: payDay
+  });
+  assert((await services.listTransactions({ accountId: bank.id })).length === 0, "A flat bought in 2015 is not credited ten years of rent.");
+
+  // An edit that leaves the income on must not touch how far it has got.
+  await windIncomeBackForTests(flat.id, dayBeforeForTests(services.addMonthsToIsoDate(today, -1)));
+  await services.updateInvestment(flat.id, { name: `QA Rented Flat ${suffix} B` });
+  await services.catchUpPayoutCredits();
+  const rent = await services.listTransactions({ accountId: bank.id });
+  assert(rent.length === 2, `Rent for last month and this month should be in, got ${rent.length}.`);
+  assert(rent.every((row) => row.subcategoryId === "sub_other_income"), "Rent is filed under Other income.");
+  const on = (await services.listInvestments()).find((item) => item.id === flat.id);
+  assert(on?.currentValuePaise === 55_00_000_00, "Rent does not change what the flat is worth.");
+
+  await services.updateInvestment(flat.id, {
+    payoutFrequency: null, payoutAmountPaise: null, payoutDay: null, payoutAccountId: null, payoutFrom: null
+  });
+  const off = (await services.listInvestments()).find((item) => item.id === flat.id);
+  assert(off?.nextPayoutDate === null, "Switched off, nothing more is due.");
+  assert(off?.payoutCreditCount === 2 && off.payoutCreditedPaise === 36_000_00, "Rent already received stays received.");
+  assert((await services.listTransactions({ accountId: bank.id })).length === 2, "Switching off removes no credit.");
+});
+
+test("an income needs its amount and bank, and a fund's payout is not a SIP", async () => {
+  const suffix = Math.random().toString(36).slice(2, 7);
+  const today = currentIsoDateForTests();
+  await assertRejects("An income with no bank", () =>
+    services.createInvestment({
+      type: "land", name: `QA Leased Land ${suffix}`, investedPaise: 10_00_000_00, currentValuePaise: 10_00_000_00,
+      payoutFrequency: "yearly", payoutAmountPaise: 50_000_00, payoutDay: 1
+    })
+  );
+  const bank = await services.createAccount({ name: `QA IDCW Bank ${suffix}`, type: "bank", startingBalancePaise: 0 });
+  const fund = await services.createInvestment({
+    type: "mutual_funds", name: `QA IDCW Fund ${suffix}`, investedPaise: 1_00_000_00, currentValuePaise: 1_10_000_00,
+    payoutFrequency: "monthly", payoutAmountPaise: 700_00, payoutDay: Number(today.slice(8, 10)),
+    payoutAccountId: bank.id, payoutFrom: today
+  });
+  await windIncomeBackForTests(fund.id, dayBeforeForTests(today));
+  await services.catchUpPayoutCredits();
+  const credits = await services.listTransactions({ accountId: bank.id });
+  assert(credits.length === 1 && credits[0].subcategoryId === "sub_income_mutual_funds", "An IDCW payout is filed under Income › Mutual Funds.");
+  const history = await services.getPaymentHistory("mutual_fund", fund.id, Number(today.slice(0, 4)));
+  assert(!history.months[Number(today.slice(5, 7)) - 1], "A payout from the fund must not tick the month as a SIP paid into it.");
+});
+
 /* ---------- review fix 3: the server's "today" is the owner's today ---------- */
 
 test("a server on a UTC host still dates the day in India", () => {
