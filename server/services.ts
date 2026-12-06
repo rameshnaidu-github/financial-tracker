@@ -1457,6 +1457,7 @@ type InvestmentRow = {
   payout_account_id: string | null;
   payout_through: string | null;
   payout_end_date: string | null;
+  payout_from: string | null;
   sip_amount_paise: number | null;
   sip_day: number | null;
   sip_account_id: string | null;
@@ -1512,6 +1513,8 @@ export type InvestmentSummary = {
   payoutAccountName: string | null;
   /** The final day this pays interest. A credit falling on it is paid; none after it. */
   payoutEndDate: string | null;
+  /** An income on a holding that is not a deposit: a day it pays, fixing the months it lands in. */
+  payoutFrom: string | null;
   /** A fund bought by instalments: how much each month, on which day, and from which bank. */
   sipAmountPaise: number | null;
   sipDay: number | null;
@@ -1538,7 +1541,7 @@ export type InvestmentSummary = {
 const INVESTMENT_COLUMNS =
   "id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, created_at, updated_at, " +
   "invested_as_of, value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, " +
-  "payout_through, payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, " +
+  "payout_through, payout_end_date, payout_from, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, " +
   "quantity_as_of, purity, unit_price_paise, price_as_of, custom_fields";
 
 export async function listInvestments(): Promise<InvestmentSummary[]> {
@@ -1700,9 +1703,9 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     `INSERT INTO investments
        (id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, invested_as_of,
         value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, payout_through,
-        payout_end_date, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id,
+        payout_end_date, payout_from, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id,
         quantity_as_of, purity, unit_price_paise, price_as_of, user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     parsed.type,
@@ -1733,8 +1736,9 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     // nobody watched arrive: the app would be inventing a history rather than keeping one. Only
     // what falls due from here on is written. A holding whose first payment is still ahead counts
     // from its own start, which is later.
-    isPayoutInvestmentType(parsed.type) ? laterOf(startDate, currentIsoDate()) : null,
+    parsed.payoutFrequency ? laterOf(startDate, currentIsoDate()) : null,
     parsed.payoutEndDate ?? null,
+    parsed.payoutFrequency && !isPayoutInvestmentType(parsed.type) ? (parsed.payoutFrom ?? null) : null,
     parsed.sipAmountPaise ?? null,
     parsed.sipDay ?? null,
     parsed.sipAccountId ?? null,
@@ -1752,7 +1756,7 @@ export async function createInvestment(input: CreateInvestmentInput): Promise<In
     parsed.type === "stocks" && parsed.unitPricePaise ? currentIsoDate() : null,
     currentUserId()
   ));
-  if (isPayoutInvestmentType(parsed.type)) {
+  if (parsed.payoutFrequency) {
     await catchUpPayoutCredits();
   }
   if (parsed.sipAmountPaise) {
@@ -1810,6 +1814,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
     payoutDay: patched(patch, "payoutDay",(await existing).payout_day),
     payoutAccountId: patched(patch, "payoutAccountId",(await existing).payout_account_id),
     payoutEndDate: patched(patch, "payoutEndDate",(await existing).payout_end_date),
+    payoutFrom: patched(patch, "payoutFrom", existing.payout_from),
     sipAmountPaise: patched(patch, "sipAmountPaise",(await existing).sip_amount_paise),
     sipDay: patched(patch, "sipDay",(await existing).sip_day),
     sipAccountId: patched(patch, "sipAccountId",(await existing).sip_account_id)
@@ -1817,6 +1822,10 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
   if (patch.payoutAccountId) {
     await requirePayoutAccount(patch.payoutAccountId);
   }
+  if (merged.payoutFrequency && !(merged.payoutAmountPaise && merged.payoutDay && merged.payoutAccountId)) {
+    throw badRequest("An income from this holding needs its amount, its day and the bank it is credited to.");
+  }
+
   /* Purity and price belong to gold and to stocks; a holding moved to another kind drops them. */
   const purity = merged.type === "gold" ? (patch.purity ?? existing.purity) : null;
   const priceChanged =
@@ -1837,7 +1846,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
     `UPDATE investments
      SET type = ?, name = ?, invested_paise = ?, current_value_paise = ?, shares = ?, purchase_date = ?, note = ?,
          invested_as_of = ?, value_as_of = ?, payout_frequency = ?, payout_amount_paise = ?, payout_day = ?,
-         payout_account_id = ?, payout_end_date = ?, sip_amount_paise = ?, sip_day = ?,
+         payout_account_id = ?, payout_end_date = ?, payout_from = ?, sip_amount_paise = ?, sip_day = ?,
          sip_account_id = ?, sip_through = ?, subcategory_id = ?, quantity_as_of = ?, purity = ?,
          unit_price_paise = ?, price_as_of = ?, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
@@ -1856,6 +1865,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
     merged.payoutDay,
     merged.payoutAccountId,
     merged.payoutEndDate,
+    merged.payoutFrequency && !isPayoutInvestmentType(merged.type) ? merged.payoutFrom : null,
     merged.sipAmountPaise,
     merged.sipDay,
     merged.sipAccountId,
@@ -1875,6 +1885,21 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
   ));
   if (merged.sipAmountPaise && merged.sipAccountId) {
     await catchUpSipInstalments();
+  }
+  /* Switched on today, it counts from today: a flat bought in 2015 is not credited ten years of
+     rent nobody watched arrive. Switched off, it forgets how far it got, so switching it on again
+     later starts afresh rather than filling the gap. Left on, the marker is not touched at all --
+     a catch-up may have moved it since this edit read it, and writing back the older day would
+     pay that credit twice. */
+  const switchedOn = existing.payout_frequency === null && Boolean(merged.payoutFrequency);
+  const switchedOff = existing.payout_frequency !== null && !merged.payoutFrequency;
+  if (switchedOn || switchedOff) {
+    await db
+      .prepare("UPDATE investments SET payout_through = ? WHERE id = ? AND user_id = ?")
+      .run(switchedOn ? laterOf(merged.purchaseDate ?? today, today) : null, id, currentUserId());
+  }
+  if (merged.payoutFrequency) {
+    await catchUpPayoutCredits();
   }
   await saveCustomFields("investments", id, patch.customFields);
   return requireInvestmentSummary(id);
@@ -1987,6 +2012,16 @@ function isPayoutInvestment(row: InvestmentRow) {
   return isPayoutInvestmentType(row.type) && row.payout_frequency !== null;
 }
 
+/**
+ * Whether this holding is paid an income on a schedule: a post office scheme, a deposit or a bond
+ * always, and any other holding the owner switched it on for -- a flat's rent, a stock's dividend.
+ * Only the first three are worth their principal plus what they pay (isPayoutInvestment); for the
+ * rest the income is money received and the holding is worth what it was worth.
+ */
+function paysIncome(row: InvestmentRow) {
+  return row.payout_frequency !== null;
+}
+
 /** The day the money went in, which is where a payout schedule counts from. */
 function payoutStartDate(row: InvestmentRow) {
   return row.purchase_date ?? localIsoDateFromSqliteTimestamp(row.created_at);
@@ -2000,6 +2035,17 @@ function payoutStartDate(row: InvestmentRow) {
  * not held the money. February gets the 28th where the 30th was asked for, and so does any other
  * short month, because the day is clamped to the month it lands in rather than rolling over.
  */
+/**
+ * Where a schedule's periods are counted from. A deposit starts in the month the money went in and
+ * pays one period later. An income on anything else is given a day it pays, and that day is itself
+ * a pay day, so its own period is the first.
+ */
+function payoutAnchor(row: InvestmentRow, day: number) {
+  const fixed = row.payout_from && !isPayoutInvestmentType(row.type) ? row.payout_from : null;
+  const month = (fixed ?? payoutStartDate(row)).slice(0, 7);
+  return { anchor: addMonthsToIsoDate(`${month}-${String(day).padStart(2, "0")}`, 0), first: fixed ? 0 : 1 };
+}
+
 function payoutDueDates(row: InvestmentRow, afterDate: string, through: string) {
   const months = payoutMonths(row.payout_frequency ?? "");
   if (!months || !row.payout_day) {
@@ -2008,12 +2054,11 @@ function payoutDueDates(row: InvestmentRow, afterDate: string, through: string) 
   // The end date is the final day it pays, the way a deposit's last interest lands on the day it
   // matures. A credit falling on it is paid; nothing is credited after it.
   const last = row.payout_end_date && row.payout_end_date < through ? row.payout_end_date : through;
-  const start = payoutStartDate(row);
-  const anchor = addMonthsToIsoDate(`${start.slice(0, 7)}-${String(row.payout_day).padStart(2, "0")}`, 0);
+  const { anchor, first } = payoutAnchor(row, row.payout_day);
   const dates: string[] = [];
   // A bound rather than a while: a corrupt date could otherwise spin here forever. 1,200 periods
   // is a hundred years of monthly credits, which no scheme outlives.
-  for (let period = 1; period <= 1200; period += 1) {
+  for (let period = first; period <= 1200; period += 1) {
     const due = addMonthsToIsoDate(anchor, period * months);
     if (due > last) break;
     if (due > afterDate) dates.push(due);
@@ -2027,10 +2072,9 @@ function nextPayoutDueDate(row: InvestmentRow) {
   if (!months || !row.payout_day) {
     return null;
   }
-  const start = payoutStartDate(row);
-  const anchor = addMonthsToIsoDate(`${start.slice(0, 7)}-${String(row.payout_day).padStart(2, "0")}`, 0);
+  const { anchor, first } = payoutAnchor(row, row.payout_day);
   const today = currentIsoDate();
-  for (let period = 1; period <= 1200; period += 1) {
+  for (let period = first; period <= 1200; period += 1) {
     const due = addMonthsToIsoDate(anchor, period * months);
     if (row.payout_end_date && due > row.payout_end_date) return null;
     if (due > today) return due;
@@ -2038,8 +2082,25 @@ function nextPayoutDueDate(row: InvestmentRow) {
   return null;
 }
 
+const STOCKS_INCOME_SUBCATEGORY_ID = "sub_income_stocks";
+const FUNDS_INCOME_SUBCATEGORY_ID = "sub_income_mutual_funds";
+
 /** What this holding has actually paid back: its linked credits, which are inflows. */
 async function payoutCreditsFor(row: InvestmentRow) {
+  if (!isPayoutInvestmentType(row.type)) {
+    /* Any other holding's income is the credits filed as income against it, counted even after
+       the schedule is switched off: money that arrived stays received. A sale recorded against
+       the holding is an inflow too, but it is not income, so it is not counted here. */
+    return asRecord<{ count: number; total: number }>(
+      (await db
+        .prepare(
+          `SELECT COUNT(*) AS count, COALESCE(SUM(t.amount_paise), 0) AS total
+           FROM investment_payments ip JOIN transactions t ON t.id = ip.transaction_id AND t.user_id = ip.user_id
+           WHERE ip.investment_id = ? AND ip.user_id = ? AND t.direction = 'inflow' AND t.kind = 'income'`
+        )
+        .get(row.id, currentUserId()))
+    );
+  }
   if (!isPayoutInvestment(row)) {
     return { count: 0, total: 0 };
   }
@@ -2069,10 +2130,10 @@ export async function catchUpPayoutCredits(today = currentIsoDate()) {
     (await db
       .prepare(
         `SELECT ${INVESTMENT_COLUMNS} FROM investments
-         WHERE user_id = ? AND type IN (${PAYOUT_INVESTMENT_TYPES.map(() => "?").join(", ")})
+         WHERE user_id = ? AND payout_frequency IS NOT NULL
          ORDER BY created_at, id`
       )
-      .all(currentUserId(), ...PAYOUT_INVESTMENT_TYPES))
+      .all(currentUserId()))
   );
 
   let created = 0;
@@ -2090,8 +2151,15 @@ export async function catchUpPayoutCredits(today = currentIsoDate()) {
      * A shipped SubType can be deleted, so Interest is the fallback and no category at all is
      * the last resort -- the credit is worth recording either way.
      */
+    /* A dividend from shares or a fund's payout goes to the income SubType of that name, which has
+       been in the seeded list all along; anything else -- rent included, which has no income
+       SubType of its own -- is Other income too. */
+    const ownSubType =
+      row.type === "stocks" ? STOCKS_INCOME_SUBCATEGORY_ID : row.type === "mutual_funds" ? FUNDS_INCOME_SUBCATEGORY_ID : null;
     const filedUnder =
-      (await getSubcategoryRow(OTHER_INCOME_SUBCATEGORY_ID)) ?? (await getSubcategoryRow(INTEREST_SUBCATEGORY_ID));
+      (ownSubType ? await getSubcategoryRow(ownSubType) : undefined) ??
+      (await getSubcategoryRow(OTHER_INCOME_SUBCATEGORY_ID)) ??
+      (await getSubcategoryRow(INTEREST_SUBCATEGORY_ID));
     await transaction(async () => {
       for (const date of due) {
         // Claimed before it is credited, for the reason given in catchUpAutopayDebits.
@@ -2334,6 +2402,7 @@ async function mapInvestment(row: InvestmentRow, goldPrices?: GoldPrices): Promi
     payoutAccountId: row.payout_account_id,
     payoutAccountName: payoutAccount?.name ?? null,
     payoutEndDate: row.payout_end_date,
+    payoutFrom: row.payout_from,
     sipAmountPaise: row.sip_amount_paise,
     sipDay: row.sip_day,
     sipAccountId: row.sip_account_id,
@@ -2341,7 +2410,7 @@ async function mapInvestment(row: InvestmentRow, goldPrices?: GoldPrices): Promi
     nextSipDate: row.sip_amount_paise ? nextSipDueDate(row) : null,
     payoutCreditedPaise: credits.total,
     payoutCreditCount: credits.count,
-    nextPayoutDate: isPayoutInvestment(row) ? nextPayoutDueDate(row) : null,
+    nextPayoutDate: paysIncome(row) ? nextPayoutDueDate(row) : null,
     netWorthValuePaise: isPayoutInvestment(row) ? investedPaise : currentValuePaise,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -4829,13 +4898,15 @@ export async function getPaymentHistory(
   } else {
     // A month ticks only when a Mutual-Funds investment transaction is explicitly
     // linked to THIS holding (via the investment picker), mirroring AutoPay/loan linking.
+    // Money going in, that is: a fund's IDCW payout is linked to it too, and is not an instalment.
     rows = asRecords<{ month: string }>(
       (await db
         .prepare(
           `SELECT DISTINCT substr(t.date, 6, 2) AS month
            FROM transactions t
            JOIN investment_payments iph ON iph.transaction_id = t.id AND iph.user_id = t.user_id
-           WHERE iph.investment_id = ? AND t.user_id = ? AND substr(t.date, 1, 4) = ?`
+           WHERE iph.investment_id = ? AND t.user_id = ? AND substr(t.date, 1, 4) = ?
+             AND t.direction = 'outflow'`
         )
         .all(id, currentUserId(), yearText))
     );
