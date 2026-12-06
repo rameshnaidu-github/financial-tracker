@@ -21,6 +21,12 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-06",
+    added: [
+      "Any investment can pay you an income: rent from a flat or land, a dividend from shares, a fund's IDCW payout, or something of your own. Tick the switch in Add investment, then say how often it pays (monthly, quarterly, every six months or yearly), how much, the day it next pays and the bank it goes to. It is added to that bank as income on each pay day from then on, never for days already gone. Dividends are filed under Income › Stocks, fund payouts under Income › Mutual Funds, and everything else under Other income. The holding's card shows the income received and the next payment, and the holding's value stays as it is."
+    ]
+  },
+  {
     date: "2026-12-05",
     added: [
       "A calculator in the top bar, beside the theme switch. Type a sum or use its keys: it answers in rupees as you go, takes brackets and per cent (28000 + 10% adds ten per cent), and Copy puts the plain number on the clipboard for any amount field. The sum stays there while the app is open.",

@@ -62,6 +62,9 @@ is decided by a single environment variable, `DATABASE_URL`.
   - Gold is counted in grams (24K or 22K) and stocks in shares, valued at prices you set; **Update prices**
     shows each new value before you save.
   - Post Office schemes, fixed deposits and bonds credit their bank on schedule and show interest earned.
+  - Any other holding can pay an income (rent, dividends, a fund's IDCW) monthly, quarterly, half-yearly or
+    yearly. It is credited to the bank you choose as income from its next pay day, and the card shows what has
+    come in.
   - A mutual fund bought as a SIP takes its own monthly instalment from the bank you choose.
 
 ### Around it

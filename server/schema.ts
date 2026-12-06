@@ -227,6 +227,9 @@ CREATE TABLE IF NOT EXISTS investments (
   payout_through TEXT,
   -- The final day the scheme pays interest. A credit falling on it is paid; none after it.
   payout_end_date TEXT,
+  -- An income on any other holding (rent, a dividend): a day it pays, which fixes the months it
+  -- lands in. A yearly dividend comes in August whatever month the shares were bought in.
+  payout_from TEXT,
   -- A fund bought a little at a time: how much each month, on which day, from which bank, and
   -- how far it has been taken. A fund with no schedule was bought in one go.
   sip_amount_paise BIGINT CHECK (sip_amount_paise > 0),
@@ -629,6 +632,7 @@ CREATE INDEX IF NOT EXISTS idx_investments_sip_account ON investments(sip_accoun
 -- The day a scheme stops paying, and the bank an AutoPay is taken from, on a database that
 -- predates both.
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_end_date TEXT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_from TEXT;
 ALTER TABLE autopay_subscriptions ADD COLUMN IF NOT EXISTS account_id TEXT;
 ALTER TABLE autopay_subscriptions ADD COLUMN IF NOT EXISTS debited_through TEXT;
 ALTER TABLE autopay_subscriptions DROP CONSTRAINT IF EXISTS fk_autopay_subscriptions_account;
