@@ -144,9 +144,10 @@ import type {
   WealthSummary,
 } from "./types";
 import { attentionItems, cardUsagePercent, type AttentionItem } from "./attention.ts";
+import { phoneReminders } from "./phone-reminders.ts";
 import { TopbarCalculator } from "./topbar-calculator";
 import { CustomFieldsEditor, CustomFieldsView } from "./custom-fields-editor";
-import { fromDraftFields, toDraftFields, type DraftField } from "./custom-fields.ts";
+import { fromDraftFields, toDraftFields, type DraftField, type RemindableRecord } from "./custom-fields.ts";
 import {
   PAYMENT_CADENCES,
   cadenceLabel,
@@ -751,6 +752,11 @@ export function navigationFor(simpleMode: boolean) {
 }
 
 
+/** The page as the iPhone app sees it: WebKit adds a named listener for each native handler. */
+type PhoneAppWindow = Window & {
+  webkit?: { messageHandlers?: { reminders?: { postMessage: (message: string) => void } } };
+};
+
 const pagePaths: Record<Page, string> = {
   overview: "/overview",
   transactions: "/transactions",
@@ -1262,6 +1268,14 @@ export default function App() {
   /* What needs attention, worked out from what the shell already holds. The list is the rule's
      output: nothing qualifying means an empty list, and the control says so rather than hiding. */
   const insuranceReminderDays = insuranceReminderDaysFromSettings(bootstrap?.settings);
+  const attentionRemindable: RemindableRecord[] = [
+    ...insurancePolicies.map((record) => ({ ...record, page: "insurance" as const })),
+    ...activeAccounts.map((record) => ({ ...record, page: "accounts" as const })),
+    ...loans.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "loans" as const })),
+    ...cardEmis.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "cardEmis" as const })),
+    ...investments.map((record) => ({ ...record, page: "investments" as const })),
+    ...vacations.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "vacations" as const }))
+  ];
   const attention = attentionItems({
     accounts: activeAccounts,
     loans: [...loans, ...cardEmis],
@@ -1270,17 +1284,38 @@ export default function App() {
     uncategorizedCount: shellOverview?.summary.uncategorizedCount ?? 0,
     cardAlertPercent,
     insuranceReminderDays,
-    remindable: [
-      ...insurancePolicies.map((record) => ({ ...record, page: "insurance" as const })),
-      ...activeAccounts.map((record) => ({ ...record, page: "accounts" as const })),
-      ...loans.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "loans" as const })),
-      ...cardEmis.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "cardEmis" as const })),
-      ...investments.map((record) => ({ ...record, page: "investments" as const })),
-      ...vacations.filter((record) => !record.isArchived).map((record) => ({ ...record, page: "vacations" as const }))
-    ],
+    remindable: attentionRemindable,
     today: todayISO()
   });
 
+  /*
+   * The iPhone app's lock-screen reminders.
+   *
+   * Inside the app there is a native listener called "reminders"; in a browser there is not, and
+   * this does nothing. The app books its notifications from whatever arrives, replacing what it
+   * had, so signing out sends an empty list and the phone stops reminding about this person's
+   * bills. Nothing is sent while the data is still loading: a half-loaded list would cancel
+   * reminders for the records not yet in.
+   */
+  const phoneReminderList =
+    signedIn === false
+      ? "[]"
+      : bootstrap && !loading
+        ? JSON.stringify(
+            phoneReminders({
+              accounts: activeAccounts,
+              loans: [...loans, ...cardEmis],
+              subscriptions,
+              policies: insurancePolicies,
+              remindable: attentionRemindable,
+              today: todayISO()
+            }).map(({ id, what, dueDate, page }) => ({ id, what, dueDate, path: pagePaths[page] }))
+          )
+        : null;
+  useEffect(() => {
+    if (phoneReminderList === null) return;
+    (window as PhoneAppWindow).webkit?.messageHandlers?.reminders?.postMessage(phoneReminderList);
+  }, [phoneReminderList]);
 
   // A failed boot must not sit behind a film: if the app cannot load, show why at once.
   useEffect(() => {

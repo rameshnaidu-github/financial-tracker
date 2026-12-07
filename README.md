@@ -255,6 +255,31 @@ Development each read their own — because a hosted runtime has no disk to fall
 start rather than quietly accept transactions it would lose. The schema applies itself at boot, so a deploy that
 adds a column needs no migration step.
 
+## The iPhone app
+
+`ios/` holds a SwiftUI app that shows the hosted site full screen, so every change to the site reaches the app
+with no app update. What it adds around the site:
+
+- a Face ID (or passcode) lock, switched in the iPhone's Settings app under Financial Tracker; it asks again
+  after 30 seconds away
+- a cover over the figures in the app switcher
+- pull to refresh, and a "Can't reach" screen with a retry when offline
+- exports and the import template open the share sheet, so they can be saved to Files or sent on
+- links off the site open in Safari
+- reminders on the lock screen at 9 am, three days before and on the day, for card bills, loan EMIs, autopay
+  debits, policy renewals and date fields marked Remind me; tapping one opens its page. The site hands the app
+  the next 45 days whenever it loads, so they are booked on the phone itself and refresh each time the app is
+  opened; signing out clears them. They name the bill, never the amount
+
+Open `ios/FinancialTracker.xcodeproj` in Xcode (iOS 17 or later). The site it loads is the `SITE_URL` build
+setting; point it at a preview deploy to try a branch. To hand it to other people through TestFlight:
+
+1. Join the Apple Developer Program (paid) with your Apple ID.
+2. In Xcode, select the FinancialTracker target, then Signing & Capabilities: choose your team. If that team is not
+   the owner's, change the bundle identifier `com.rameshchintala.financetracker` to one of your own.
+3. Product › Archive, then Distribute App › TestFlight & App Store, and add testers by email in App Store
+   Connect. Testers outside your team need Apple's one-time beta review first.
+
 ## For a friend/second machine
 
 Two ways to share it, and they are not the same.

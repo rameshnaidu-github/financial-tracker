@@ -21,6 +21,12 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-07",
+    added: [
+      "The iPhone app reminds you on the lock screen: at 9 am three days before, and again on the day, for each card bill, loan EMI, autopay debit, policy renewal and date field marked Remind me. The reminder names the bill, never the amount, and tapping it opens that page. Open the app now and then: each time it opens it books the next 45 days, and a bill you have paid stops reminding you."
+    ]
+  },
+  {
     date: "2026-12-06",
     added: [
       "Any investment can pay you an income: rent from a flat or land, a dividend from shares, a fund's IDCW payout, or something of your own. Tick the switch in Add investment, then say how often it pays (monthly, quarterly, every six months or yearly), how much, the day it next pays and the bank it goes to. It is added to that bank as income on each pay day from then on, never for days already gone. Dividends are filed under Income › Stocks, fund payouts under Income › Mutual Funds, and everything else under Other income. The holding's card shows the income received and the next payment, and the holding's value stays as it is."
