@@ -23,3 +23,7 @@ brag-output/work/*
 
 # Built by scripts/build-function.mjs during the build; the sources are in server/.
 api/_server.js
+
+# Xcode per-user state and local builds
+ios/**/xcuserdata/
+ios/build/
