@@ -18,6 +18,7 @@ import {
   policyExpiryLabel
 } from "../shared/finance.ts";
 import { attentionItems } from "../src/attention.ts";
+import { phoneReminders } from "../src/phone-reminders.ts";
 import {
   NAV_ORDER,
   SIMPLE_MODE_PAGES,
@@ -31,7 +32,7 @@ import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import { customFieldReminders, fieldSuggestions, fromDraftFields, newDraftField, toDraftFields } from "../src/custom-fields.ts";
 import { customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
-import type { ReportType } from "../src/types.ts";
+import type { Account, AutopaySubscription, InsurancePolicy, Loan, ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
 const testBackupDir = path.join(tmpdir(), `finance-tracker-backups-${Date.now()}`);
@@ -4237,6 +4238,58 @@ test("field suggestions put your own first, and the bell reminds only of dates a
   });
   const item = items.find((entry) => entry.id.startsWith("field-"));
   assert(item?.label === "Visa expiry in 3 days" && item.page === "vacations" && item.tone === "danger", `The bell names it: ${JSON.stringify(item)}.`);
+});
+
+test("books the iPhone's reminders on each bill's next real due date, past any cycle already paid", () => {
+  const today = "2026-12-07";
+  const card = (id: string, dueDay: number, lastPaymentOn: string | null, outstandingPaise = 500000) =>
+    ({ id, name: `Card ${id}`, type: "credit_card", isArchived: false, outstandingPaise, paymentDueDay: dueDay, lastPaymentOn, customFields: [] }) as unknown as Account;
+  const loan = (id: string, emiDueDay: number, lastEmiPaidOn: string | null) =>
+    ({ id, name: `Loan ${id}`, isArchived: false, outstandingPaise: 100000, emiDueDay, lastEmiPaidOn }) as unknown as Loan;
+  const autopay = (id: string, startDate: string, cadence: string, lastPaidOn: string | null, endDate = "2030-01-01") =>
+    ({ id, name: `Autopay ${id}`, isArchived: false, status: "active", startDate, cadence, lastPaidOn, endDate }) as unknown as AutopaySubscription;
+
+  const list = phoneReminders({
+    accounts: [
+      card("later", 20, null), // this month, still ahead
+      card("passed", 3, null), // the 3rd has gone: next month's
+      card("paid", 20, "2026-12-05"), // paid after November's due date: this cycle is settled
+      card("clear", 20, null, 0) // nothing owed, nothing to remind about
+    ],
+    loans: [loan("short", 31, null)], // 31st in December, held to the 31st
+    subscriptions: [
+      autopay("quarterly", "2026-10-10", "quarterly", null), // Oct, Jan, Apr...: next is January
+      autopay("ended", "2026-01-15", "monthly", null, "2026-12-01") // ends before its next debit
+    ],
+    policies: [
+      { id: "renew", name: "Health cover", endDate: "2026-12-30" } as unknown as InsurancePolicy,
+      { id: "far", name: "Term cover", endDate: "2027-09-01" } as unknown as InsurancePolicy
+    ],
+    remindable: [
+      {
+        id: "fd", name: "SBI FD", page: "investments",
+        customFields: [
+          { id: "m", label: "Maturity date", type: "date", value: "2026-12-10", remind: true },
+          { id: "q", label: "Quiet date", type: "date", value: "2026-12-11" }
+        ]
+      }
+    ],
+    today
+  });
+  const byId = Object.fromEntries(list.map((item) => [item.id, item.dueDate]));
+  assert(byId["card-later"] === "2026-12-20", `A due day still ahead this month: ${byId["card-later"]}.`);
+  assert(byId["card-passed"] === "2027-01-03", `A due day already gone moves to next month: ${byId["card-passed"]}.`);
+  assert(byId["card-paid"] === "2027-01-20", `A cycle already paid is passed over: ${byId["card-paid"]}.`);
+  assert(!("card-clear" in byId), "A card with nothing owed has nothing to remind about.");
+  assert(byId["emi-short"] === "2026-12-31", `An EMI on the 31st: ${byId["emi-short"]}.`);
+  assert(byId["autopay-quarterly"] === "2027-01-10", `A quarterly debit falls in its own months: ${byId["autopay-quarterly"]}.`);
+  assert(!("autopay-ended" in byId), "An autopay that ends first is not booked.");
+  assert(byId["policy-renew"] === "2026-12-30" && !("policy-far" in byId), "A renewal inside the window is booked; one months away waits.");
+  assert(byId["field-fd-m"] === "2026-12-10" && !("field-fd-q" in byId), "Only a dated field that asked for a reminder is booked.");
+  const fd = list.find((item) => item.id === "field-fd-m");
+  assert(fd?.what === "Maturity date, SBI FD" && fd.page === "investments", `It names the date and the record: ${JSON.stringify(fd)}.`);
+  assert(list.every((item) => !/₹|\d{3,}/.test(item.what)), `No amount reaches a locked phone: ${JSON.stringify(list.map((item) => item.what))}.`);
+  assert(list.map((item) => item.dueDate).join() === [...list.map((item) => item.dueDate)].sort().join(), "Soonest first.");
 });
 
 test("every record kind keeps its own fields, an edit without them leaves them, and the export leaves out sensitive values", async () => {
