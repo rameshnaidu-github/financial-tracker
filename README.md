@@ -25,7 +25,8 @@ is decided by a single environment variable, `DATABASE_URL`.
   as Silver, without leaving the form.
 - **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
   date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
-  filters show, undo after delete, add again, and multi-select delete.
+  filters show, undo after delete, add again, and multi-select delete. Money out, Money in and Net above the
+  list cover this month, or the dates you set.
 - **Refunds** tied to the purchase they came from, so money back reduces that purchase's category instead of
   counting as income.
 - **Self transfers** between your own accounts move both balances and count as neither spending nor income.
@@ -82,6 +83,9 @@ is decided by a single environment variable, `DATABASE_URL`.
 - A **calculator** in the top bar for quick sums: brackets and per cent, answers in rupees as you type, and a
   Copy button that gives the plain number an amount field takes.
 - Light and dark themes, both meeting WCAG AA contrast, with body text at AAA.
+- Quiet motion throughout: forms open out of the button that opened them (from the bottom on a phone), menus
+  from their button, lists settle top to bottom, and closing is quicker than opening. Reduce Motion turns all of
+  it into a plain fade.
 - Automatic local backups, every 30 minutes and on shutdown.
 
 ## How it works

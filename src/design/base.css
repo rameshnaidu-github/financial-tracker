@@ -154,12 +154,26 @@ summary::-webkit-details-marker {
   line-height: 20px;
 }
 
-/* ---------- Motion ---------- */
+/* ---------- Motion ----------
+ *
+ * Motion here says something or it is not here: that an action landed, where a thing came from,
+ * which way you moved. Routine motion is quick -- this is an app people open on a phone in the
+ * seconds after paying for something -- and nothing waits on an animation to be usable.
+ */
 
 @keyframes rise {
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+}
+
+/* Half the travel of `rise`: rows sit inside a section that is itself rising, and the two
+   distances add. */
+@keyframes settle {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
 
@@ -176,12 +190,133 @@ summary::-webkit-details-marker {
   }
 }
 
-.content-area > * {
-  animation: rise var(--slow) var(--ease) backwards;
+/* A sheet comes up from the edge it is attached to, the whole way. */
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
 }
+
+/* Menus and panels open out of the control that opened them (set transform-origin to it). */
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+/* A dialog with nothing to come from still arrives rather than appearing. */
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+
+/*
+ * A dialog grows out of whatever opened it: the card, row or button that shows the figures the
+ * dialog is about. On a page of near-identical cards, which one was pressed is the thing worth
+ * saying. The dialog measures the opener and writes the journey into --from-x and --from-y,
+ * clamped in length; the small scale carries the rest. A true FLIP from a button to a panel
+ * stretches the panel's type for a third of a second and reads as a rendering fault.
+ */
+@keyframes dialog-from-opener {
+  from {
+    opacity: 0;
+    transform: translate(var(--from-x, 0), var(--from-y, 0)) scale(0.96);
+  }
+}
+
+@keyframes fold-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/*
+ * A scrim fades by its colour, not its opacity. A sheet sits inside its scrim, and an opacity fade
+ * on the scrim faded the sheet with it: on a phone the list showed through a form sliding up.
+ */
+@keyframes scrim-in {
+  from {
+    background-color: transparent;
+  }
+}
+
+@keyframes scrim-out {
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sink-out {
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Scale only: the backdrop it sits in is fading already, and a second fade on the panel
+   multiplied with it, so the panel was gone well before the backdrop was. */
+@keyframes dialog-out {
+  to {
+    transform: scale(0.98);
+  }
+}
+
+@keyframes sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+/* `pop` run backwards: back into the control it came out of. */
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+/* ----- Page changes ----- */
 
 .main-shell {
   view-transition-name: page;
+}
+
+/*
+ * The top bar is the same on both sides of a page change apart from its title, so it is taken
+ * out of the sliding page and cross-fades where it stands. Inside the page it slid and doubled:
+ * mid-change there were two Add transaction buttons fourteen pixels apart.
+ */
+.topbar {
+  view-transition-name: topbar;
+}
+
+/* Its title is the one thing that changes: out, then in, on the page's own timing, so the two
+   names are never drawn over each other. */
+::view-transition-old(topbar) {
+  animation: var(--exit) var(--ease-in) both fade-out;
+}
+
+::view-transition-new(topbar) {
+  animation: 240ms var(--ease) 90ms both fade;
 }
 
 ::view-transition-old(root),
@@ -191,13 +326,178 @@ summary::-webkit-details-marker {
 }
 
 ::view-transition-old(page) {
-  animation: 120ms var(--ease) both reverse fade;
+  animation: var(--exit) var(--ease-in) both fade-out;
 }
 
+/* The new page waits until the old one is mostly gone (90ms into a 140ms exit): overlapping
+   more than that, both pages were legible at once and neither was readable. */
 ::view-transition-new(page) {
-  animation: 240ms var(--ease) both fade;
+  animation: 240ms var(--ease) 90ms both fade;
 }
 
+/*
+ * With a direction, the two pages move as well as fade: further down the sidebar, the old page
+ * lifts away and the new one rises into its place; back up, both go the other way. Far enough to
+ * say which way you went, not so far that the page looks thrown. The attribute is set for the
+ * length of the transition by withPageTransition in App.tsx.
+ */
+@keyframes page-out-forward {
+  to {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+
+@keyframes page-in-forward {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+@keyframes page-out-back {
+  to {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes page-in-back {
+  from {
+    opacity: 0;
+    transform: translateY(-16px);
+  }
+}
+
+:root[data-page-direction="forward"]::view-transition-old(page) {
+  animation: page-out-forward var(--exit) var(--ease-in) both;
+}
+
+:root[data-page-direction="forward"]::view-transition-new(page) {
+  animation: page-in-forward var(--enter) var(--ease) 90ms both;
+}
+
+:root[data-page-direction="back"]::view-transition-old(page) {
+  animation: page-out-back var(--exit) var(--ease-in) both;
+}
+
+:root[data-page-direction="back"]::view-transition-new(page) {
+  animation: page-in-back var(--enter) var(--ease) 90ms both;
+}
+
+/* ----- A page arriving: its sections in order, then what is inside them ----- */
+
+/*
+ * Only while a page is arriving (data-arriving, set by markArrival in motion.ts). Run on every
+ * mount, the same rows drawn again would blank and arrive a second time.
+ */
+:root[data-arriving] .content-area > * {
+  /* Longhands: the shorthand would reset the per-child delays below, which this selector outranks. */
+  animation-name: rise;
+  animation-duration: var(--enter);
+  animation-timing-function: var(--ease);
+  animation-fill-mode: backwards;
+}
+
+.content-area > :nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.content-area > :nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.content-area > :nth-child(n + 4) {
+  animation-delay: 120ms;
+}
+
+/*
+ * Rows fill a list rather than appearing complete. Only the first eight are staggered and the
+ * step is small, so the last of them is in place well inside half a second; a ledger can run to
+ * hundreds of rows, and from the ninth on they simply arrive with the eighth. Like the sections,
+ * they arrive with the page and not on every redraw.
+ */
+:root[data-arriving] .content-area :is(
+    .summary-card,
+    .ledger-day,
+    .bank-account,
+    .budget-card,
+    .loan-card,
+    .pay-card,
+    .taxonomy-group,
+    .donut-legend-row,
+    .faq-item,
+    .settings-row
+  ) {
+  /* Longhands: the shorthand would reset the per-child delays below, which this selector outranks. */
+  animation-name: settle;
+  animation-duration: var(--enter);
+  animation-timing-function: var(--ease);
+  animation-fill-mode: backwards;
+}
+
+/*
+ * A directed page change already slides and fades the whole page. Moving the sections and rows
+ * inside it as well stacked three distances on one row, and fading them as well left the lower
+ * rows faint after the page itself had arrived. The transition carries the change on its own.
+ */
+:root[data-arriving="page"] :is(
+  .content-area > *,
+  .summary-card,
+  .ledger-day,
+  .bank-account,
+  .budget-card,
+  .loan-card,
+  .pay-card,
+  .taxonomy-group,
+  .donut-legend-row,
+  .faq-item,
+  .settings-row
+  ) {
+  animation-name: none;
+}
+
+:is(
+    .summary-card,
+    .ledger-day,
+    .bank-account,
+    .budget-card,
+    .loan-card,
+    .pay-card,
+    .taxonomy-group,
+    .donut-legend-row,
+    .faq-item,
+    .settings-row
+  ) {
+  &:nth-child(2) {
+    animation-delay: 30ms;
+  }
+  &:nth-child(3) {
+    animation-delay: 60ms;
+  }
+  &:nth-child(4) {
+    animation-delay: 90ms;
+  }
+  &:nth-child(5) {
+    animation-delay: 120ms;
+  }
+  &:nth-child(6) {
+    animation-delay: 150ms;
+  }
+  &:nth-child(7) {
+    animation-delay: 180ms;
+  }
+  &:nth-child(n + 8) {
+    animation-delay: 210ms;
+  }
+}
+
+/* A fold opening: what it held arrives, rather than the page below jumping down under a blank. */
+details[open] > :not(summary) {
+  animation: fold-open var(--mid) var(--ease);
+}
+
+/* Panels below the fold wait until they are scrolled to; see useScrollReveal. */
 .reveal-pending {
   opacity: 0;
   transform: translateY(8px);
@@ -209,15 +509,181 @@ summary::-webkit-details-marker {
   transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
 }
 
+/* ----- Leaving -----
+ *
+ * An overlay that closes leaves an inert copy of itself (see leaveOnUnmount in motion.ts), and
+ * these rules play the copy out. Everything else in the copy is held still: it is a picture of
+ * the moment of closing, not a second live dialog. The copy removes itself when its own
+ * animation ends, so every copy here must have one.
+ */
+[data-ghost],
+[data-ghost] * {
+  animation: none !important;
+  transition: none !important;
+  pointer-events: none !important;
+}
+
+/*
+ * A copy leaving sits under anything live. Without this a menu's copy (menu layer) painted over
+ * the dialog its own Edit had just opened, and a dialog closed and reopened at once had its copy
+ * above the new one, since the copy is later in the document on the same layer.
+ */
+[data-ghost] {
+  z-index: calc(var(--z-dialog) - 1) !important;
+}
+
+/* Except a dialog's own copy: with its scrim cleared (below) it leaves on top of the dialog that
+   replaced it, a straight cross-fade between the two panels. Underneath, it was dimmed by the new
+   scrim and the panel went dark before the new one came up. */
+.modal-backdrop[data-ghost] {
+  z-index: var(--z-dialog) !important;
+}
+
+/* And the phone's section sheet, which lives under the bottom bar and leaves the same way. */
+.mobile-more-backdrop[data-ghost] {
+  z-index: calc(var(--z-nav) - 1) !important;
+}
+
+.modal-backdrop[data-ghost],
+.mobile-more-backdrop[data-ghost] {
+  animation: fade-out var(--exit) var(--ease-in) forwards !important;
+}
+
+[data-ghost] :is(.form-dialog, .import-modal, .confirm-modal) {
+  animation: dialog-out var(--exit) var(--ease-in) forwards !important;
+}
+
+[data-ghost] .mobile-more-sheet {
+  animation: sheet-out var(--mid) var(--ease-in) forwards !important;
+}
+
+.mobile-more-backdrop[data-ghost] {
+  animation: scrim-out var(--mid) var(--ease-in) forwards !important;
+}
+
+.toast[data-ghost] {
+  animation: sink-out var(--exit) var(--ease-in) forwards !important;
+}
+
+.row-menu[data-ghost],
+.attention-panel[data-ghost],
+.calculator-panel[data-ghost] {
+  animation: pop-out var(--exit) var(--ease-in) forwards !important;
+}
+
+/* On a phone a dialog is a sheet on the bottom edge, so it goes back down into it. */
+/*
+ * Closing one dialog and opening the next at once: the copy's scrim would sit under the new
+ * scrim and darken the page twice for a moment. Only its panel needs to leave.
+ */
+body:has(> .modal-backdrop:not([data-ghost])) > .modal-backdrop[data-ghost] {
+  background-color: transparent !important;
+}
+
+@media (max-width: 720px) {
+  /* On a phone the panel is a sheet that slides away whole: only the scrim behind it fades, by
+     its colour, so the sheet stays opaque all the way down. */
+  .modal-backdrop[data-ghost] {
+    animation: scrim-out var(--mid) var(--ease-in) forwards !important;
+  }
+
+  [data-ghost] :is(.form-dialog, .import-modal, .confirm-modal) {
+    animation: sheet-out var(--mid) var(--ease-in) forwards !important;
+  }
+}
+
+/* ----- Reduced motion -----
+ *
+ * Less movement, not less feedback. Nothing travels, scales or cascades: a page and its rows are
+ * simply there. But a dialog, a sheet and a toast still fade in and out over a short step,
+ * because something appearing in front of the page -- or a toast saying "Balance adjusted by
+ * -₹500" -- is the one signal that an action worked, and a change between two frames is a
+ * change nobody sees.
+ */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after,
-  ::view-transition-old(page),
-  ::view-transition-new(page) {
-    animation-duration: 0.01ms !important;
+  *::after {
     animation-delay: 0s !important;
-    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .content-area > *,
+  :is(
+      .summary-card,
+      .ledger-day,
+      .bank-account,
+      .budget-card,
+      .loan-card,
+      .pay-card,
+      .taxonomy-group,
+      .donut-legend-row,
+      .faq-item,
+      .settings-row
+    ),
+  details[open] > :not(summary),
+  .skeleton-line {
+    animation: none !important;
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes sheet-up {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes pop {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes dialog-from-opener {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes sink-out {
+    to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes dialog-out {
+    to {
+      transform: none;
+    }
+  }
+
+  @keyframes sheet-out {
+    to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+    }
   }
 }

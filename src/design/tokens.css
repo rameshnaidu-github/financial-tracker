@@ -72,9 +72,16 @@
   --r-dialog: 18px;
 
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Leaving accelerates away instead of settling: an exit should not look like an arrival. */
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --fast: 150ms;
   --mid: 220ms;
   --slow: 420ms;
+  /* A page, a section or a row arriving. Long enough to read as arrival, short enough that
+     nobody waits for it: the last row in a cascade is in place within half a second. */
+  --enter: 300ms;
+  /* Anything closing. Faster than it came: once dismissed, it is in the way. */
+  --exit: 140ms;
 
   /* The thread itself, in the two directions it is ever drawn. */
   --thread-v: repeating-linear-gradient(var(--thread) 0 6px, transparent 6px 9px);

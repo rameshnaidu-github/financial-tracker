@@ -21,6 +21,13 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-10",
+    added: [
+      "The app moves with you now. A form opens out of the button you pressed and closes back the way it came; on a phone it slides up from the bottom. Menus and panels open from their button, lists settle into place top to bottom, a message drops away when it is done, and buttons give a little as you press them. If your phone or computer is set to reduce motion, all of it becomes a plain fade.",
+      "Money out, Money in and Net on Transactions now add up this month, and say which month above them. Search or pick an account and they still narrow to that; set your own From and To dates and they add up those dates instead."
+    ]
+  },
+  {
     date: "2026-12-07",
     added: [
       "The iPhone app reminds you on the lock screen: at 9 am three days before, and again on the day, for each card bill, loan EMI, autopay debit, policy renewal and date field marked Remind me. The reminder names the bill, never the amount, and tapping it opens that page. Open the app now and then: each time it opens it books the next 45 days, and a bill you have paid stops reminding you."

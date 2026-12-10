@@ -40,9 +40,15 @@
   background-color: color-mix(in srgb, var(--accent) 86%, var(--text));
 }
 
+/* Pressed: the control gives a little under the finger. Every pressable control, not only the
+   three button classes, so a chip or a menu row answers a tap as a button does. */
 .primary-action:active,
 .secondary-action:active,
-.icon-button:active {
+.icon-button:active,
+.filter-chip:active,
+.segmented-control button:active,
+.mix-switch button:active,
+.row-menu-item:active {
   transform: scale(0.98);
 }
 
@@ -408,7 +414,7 @@ input[type="checkbox"]:checked::before {
   border-radius: 6px;
   padding: 0 12px;
   color: var(--text-2);
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
 
 .segmented-control button.active,
@@ -619,7 +625,9 @@ input[type="checkbox"]:checked::before {
 .skeleton-line {
   height: 16px;
   border-radius: 5px;
-  background-color: var(--raised);
+  background: linear-gradient(90deg, var(--raised) 0%, var(--line-strong) 45%, var(--raised) 90%);
+  background-size: 220% 100%;
+  animation: shimmer 1.4s var(--ease) infinite;
 }
 
 .skeleton-line:nth-child(2) {
@@ -851,7 +859,11 @@ input[type="checkbox"]:checked::before {
   border-radius: 8px;
   padding: 0 12px;
   color: var(--text-2);
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+
+.type-filter-chips button:active {
+  transform: scale(0.98);
 }
 
 .filter-chip:hover,
@@ -881,7 +893,7 @@ input[type="checkbox"]:checked::before {
   background-color: var(--scrim);
   padding: 24px;
   overflow-y: auto;
-  animation: fade var(--mid) var(--ease);
+  animation: scrim-in var(--mid) var(--ease);
 }
 
 .form-dialog,
@@ -894,6 +906,17 @@ input[type="checkbox"]:checked::before {
   border-radius: var(--r-dialog);
   background-color: var(--card);
   box-shadow: var(--shadow-float);
+}
+
+.form-dialog,
+.import-modal,
+.confirm-modal {
+  animation: dialog-in var(--enter) var(--ease) backwards;
+}
+
+/* The journey is measured in FormDialog; see dialog-from-opener in base.css. */
+.form-dialog[data-grown="true"] {
+  animation: dialog-from-opener 320ms var(--ease) both;
 }
 
 .form-dialog:focus {
@@ -1051,7 +1074,8 @@ button.budget-hint-chip:hover {
   background-color: var(--card);
   box-shadow: var(--shadow-float);
   padding: 6px;
-  animation: rise var(--fast) var(--ease);
+  transform-origin: top right;
+  animation: pop var(--fast) var(--ease);
 }
 
 .row-menu-item {
@@ -1062,6 +1086,7 @@ button.budget-hint-chip:hover {
   border-radius: 7px;
   padding: 0 12px;
   text-align: left;
+  transition: background-color var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
 
 .row-menu-item .ui-icon {
