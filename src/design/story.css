@@ -1,0 +1,384 @@
+/* ---------- The monthly story ---------- */
+
+/* The mark, and the ring it wears in the first week of a month. The ring sits outside a hairline
+   of page colour, so it reads as a ring around the mark rather than a thicker mark. */
+.story-mark {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  border-radius: 9px;
+}
+
+button.story-mark {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.story-mark.has-story {
+  box-shadow:
+    0 0 0 2px var(--page),
+    0 0 0 4px var(--accent);
+  transition: box-shadow var(--fast) var(--ease);
+}
+
+.story-mark.has-story.is-seen {
+  box-shadow:
+    0 0 0 2px var(--page),
+    0 0 0 4px var(--line-strong);
+}
+
+.story-mark.has-story:active {
+  transform: scale(0.94);
+}
+
+/* The sidebar carries the mark on a laptop; the top bar only needs it where the sidebar is gone. */
+.topbar-mark {
+  display: none;
+}
+
+@media (max-width: 1120px) {
+  .topbar-mark {
+    display: inline-flex;
+    margin-right: 6px;
+  }
+}
+
+.story-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: grid;
+  place-items: center;
+  background-color: var(--scrim);
+  animation: scrim-in var(--mid) var(--ease);
+}
+
+.story {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100vw);
+  height: min(780px, 100dvh);
+  padding: 16px 24px 20px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background-color: var(--deep);
+  color: var(--text);
+  user-select: none;
+  touch-action: pan-y;
+  animation: dialog-in var(--enter) var(--ease);
+}
+
+@media (max-width: 720px) {
+  .story {
+    width: 100vw;
+    height: 100dvh;
+    padding-top: max(12px, env(safe-area-inset-top));
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    border: 0;
+    border-radius: 0;
+    animation-name: sheet-in;
+  }
+}
+
+.story-progress {
+  display: flex;
+  gap: 4px;
+}
+
+.story-progress span {
+  flex: 1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background-color: var(--track);
+}
+
+.story-progress span.is-done {
+  background-color: var(--accent);
+}
+
+.story-progress i {
+  display: block;
+  height: 100%;
+  background-color: var(--accent);
+  transform-origin: left center;
+  animation: story-progress var(--story-ms) linear forwards;
+}
+
+.story.is-paused .story-progress i {
+  animation-play-state: paused;
+}
+
+@keyframes story-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.story-close {
+  position: absolute;
+  top: max(28px, calc(env(safe-area-inset-top) + 16px));
+  right: 12px;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.story-slide {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding-top: 24px;
+  overflow-y: auto;
+}
+
+/* Each slide comes in as a short cascade: the chip, the figure, the sentence, the rest. */
+.story-slide > * {
+  animation: rise var(--enter) var(--ease) both;
+}
+
+.story-slide > :nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.story-slide > :nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.story-slide > :nth-child(4) {
+  animation-delay: 180ms;
+}
+
+.story-slide > :nth-child(n + 5) {
+  animation-delay: 240ms;
+}
+
+.story-chip {
+  align-self: flex-start;
+  margin: 0 48px 8px 0;
+  padding: 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.story-figure {
+  margin: 4px 0 0;
+  font-size: 48px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.story-headline {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.story-headline em {
+  font-style: normal;
+}
+
+.story-headline em:not([class]) {
+  color: var(--accent);
+}
+
+.story-lead {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.story-meta {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* The month's running total, pinned to the foot of the first slide. */
+.story-line {
+  width: 100%;
+  height: auto;
+  margin-top: auto;
+  overflow: visible;
+}
+
+.story-line.is-in {
+  color: var(--positive);
+}
+
+.story-line.is-out {
+  color: var(--negative);
+}
+
+.story-line-zero {
+  stroke: var(--line-strong);
+  stroke-dasharray: 2 4;
+}
+
+.story-line-fill {
+  fill: currentColor;
+  opacity: 0.08;
+}
+
+.story-line-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  animation: line-draw 1100ms var(--ease) 260ms both;
+}
+
+.story-line-end {
+  fill: currentColor;
+  animation: fade 280ms var(--ease) 1300ms both;
+}
+
+.story-list {
+  margin: 12px 0 0;
+  padding: 0 16px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background-color: var(--card);
+}
+
+.story-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  animation: settle var(--enter) var(--ease) both;
+}
+
+.story-list li:first-child {
+  border-top: 0;
+}
+
+.story-list li:nth-child(2) {
+  animation-delay: 220ms;
+}
+
+.story-list li:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+.story-list li:nth-child(4) {
+  animation-delay: 340ms;
+}
+
+.story-list li:first-child {
+  animation-delay: 160ms;
+}
+
+.story-list span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.story-list strong {
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.story-list small {
+  grid-column: 1 / -1;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.story-list small.amount-in {
+  color: var(--positive);
+}
+
+.story-list small.amount-out {
+  color: var(--negative);
+}
+
+.story-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.story-earned {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background-color: var(--card);
+}
+
+.story-figure-small {
+  margin: 4px 0;
+  font-size: 28px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.story-loading {
+  display: grid;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.story-loading .skeleton {
+  height: 28px;
+  border-radius: 8px;
+}
+
+.story-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 16px;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.story-next {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}

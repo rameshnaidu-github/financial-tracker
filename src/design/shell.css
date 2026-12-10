@@ -728,9 +728,41 @@
 }
 
 .intro-frame {
+  position: relative;
   display: grid;
   gap: 16px;
   width: min(100%, 1040px);
+}
+
+/* The words sit on the film's lower left, on a shade of its own so they read on any shot. */
+.intro-caption {
+  position: absolute;
+  bottom: 72px;
+  left: 0;
+  display: grid;
+  gap: 6px;
+  max-width: min(560px, 100%);
+  padding: 20px 24px;
+  border-bottom-left-radius: var(--r-card);
+  background: linear-gradient(90deg, rgb(10 11 10 / 0.62), rgb(10 11 10 / 0));
+  color: #eeede8;
+  pointer-events: none;
+  animation: rise var(--enter) var(--ease) both;
+}
+
+.intro-caption strong {
+  font-size: clamp(20px, 2.6vw, 32px);
+  font-weight: 450;
+  font-stretch: 110%;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.intro-caption span {
+  color: rgb(238 237 232 / 0.76);
+  font-size: clamp(14px, 1.4vw, 16px);
+  line-height: 1.4;
 }
 
 .intro-video {
@@ -745,11 +777,6 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-}
-
-.intro-overlay .secondary-action {
-  border-color: rgb(255 255 255 / 0.24);
-  color: #eeede8;
 }
 
 .intro-overlay .primary-action {

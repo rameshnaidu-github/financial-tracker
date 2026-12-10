@@ -6,6 +6,7 @@
 import { Airplane } from "@phosphor-icons/react/dist/csr/Airplane";
 import { Archive as PhArchive } from "@phosphor-icons/react/dist/csr/Archive";
 import { ArrowCounterClockwise } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
+import { ArrowRight as PhArrowRight } from "@phosphor-icons/react/dist/csr/ArrowRight";
 import { ArrowDownRight as PhArrowDownRight } from "@phosphor-icons/react/dist/csr/ArrowDownRight";
 import { ArrowUpRight as PhArrowUpRight } from "@phosphor-icons/react/dist/csr/ArrowUpRight";
 import { ArrowsDownUp } from "@phosphor-icons/react/dist/csr/ArrowsDownUp";
@@ -72,6 +73,7 @@ export const ShieldCheck = wrap(PhShieldCheck, "ShieldCheck");
 export const Megaphone = wrap(PhMegaphone, "Megaphone");
 export const ArrowDownUp = wrap(ArrowsDownUp, "ArrowDownUp");
 /* Money leaving, money arriving, and the balance between them -- the ledger's three totals. */
+export const ArrowRight = wrap(PhArrowRight, "ArrowRight");
 export const ArrowUpRight = wrap(PhArrowUpRight, "ArrowUpRight");
 export const ArrowDownRight = wrap(PhArrowDownRight, "ArrowDownRight");
 export const Scale = wrap(Scales, "Scale");

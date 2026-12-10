@@ -1,14 +1,15 @@
 /*
- * The landing page: the note fixed behind, the words scrolling over it.
+ * The landing page: a film of a home in the morning, the sign-in form on it, and what the app
+ * keeps underneath.
  *
- * Loaded with the landing page only. Everything here is on the app's tokens, so the page is in
- * whichever theme the app is in.
+ * Loaded with the landing page only. The words over the film are always light, since the film is
+ * the same in either theme; everything below it is on the app's tokens.
  */
 
 .landing {
   --edge: clamp(20px, 5vw, 88px);
-  --read: 0;
-  position: relative;
+  --film-ink: #eeede8;
+  --film-ink-2: rgb(238 237 232 / 0.74);
   min-height: 100dvh;
   background: var(--deep);
   color: var(--text);
@@ -19,109 +20,71 @@
   color: var(--text);
 }
 
-/* ---------- The note, and the thread down the edge ---------- */
-
-.landing-canvas {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  transition: opacity 900ms var(--ease);
-  pointer-events: none;
+.landing a:focus-visible,
+.landing button:focus-visible,
+.landing input:focus-visible {
+  outline: 2px solid var(--thread);
+  outline-offset: 2px;
 }
 
-.landing.is-drawn .landing-canvas {
+/* ---------- The film ---------- */
+
+.landing-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: #141514;
+}
+
+.landing-film {
+  position: absolute;
+  inset: 0;
+}
+
+.landing-poster,
+.landing-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 70% center;
+}
+
+/* The poster is the film's first frame, so the film takes over without a jump; it fades in only
+   to cover the frame or two a decoder may show black. */
+.landing-video {
+  opacity: 0;
+  transition: opacity 600ms var(--ease);
+}
+
+.landing-video.is-playing {
   opacity: 1;
 }
 
-/* The reading thread: set in from the edge, between the bar and the foot, so it reads as the
-   note's thread and not as a line the browser left behind. */
-.landing-thread {
-  position: fixed;
-  top: 112px;
-  bottom: 112px;
-  left: calc(var(--edge) / 2 - 2px);
-  z-index: 4;
-  width: 4px;
-}
-
-.landing-thread::before,
-.landing-thread span {
+/* The wall on the left was left empty for the words; this only deepens it enough to read on. */
+.landing-film::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--thread-v);
+  background: linear-gradient(90deg, rgb(12 13 12 / 0.82) 0%, rgb(12 13 12 / 0.55) 38%, rgb(12 13 12 / 0) 68%);
 }
-
-/* The whole thread, faint; then the length already read, inked. */
-.landing-thread::before {
-  opacity: 0.2;
-}
-
-.landing-thread span {
-  transform: scaleY(var(--read));
-  transform-origin: top;
-}
-
-/*
- * The sheet the words are printed on. It lies over the note, which slides under it, so a close
- * look at one part of the note never runs under the words; it moves across between sections.
- */
-.landing-sheet {
-  --sheet-w: clamp(420px, 40vw, 640px);
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 1;
-  width: var(--sheet-w);
-  border-right: 1px solid var(--line);
-  border-left: 1px solid var(--line);
-  background: var(--deep);
-  box-shadow:
-    0 0 0 1px var(--line),
-    0 0 48px -12px rgb(25 27 25 / 0.16);
-  transform: translateX(calc(var(--sheet, -1) * (100vw - var(--sheet-w))));
-  will-change: transform;
-  pointer-events: none;
-}
-
-:root[data-theme="dark"] .landing-sheet {
-  box-shadow:
-    0 0 0 1px var(--line),
-    0 0 56px -10px rgb(0 0 0 / 0.6);
-}
-
-/* ---------- The bar ---------- */
 
 .landing-bar {
-  position: fixed;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 4;
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 20px var(--edge);
-  pointer-events: none;
+  padding: 24px var(--edge);
 }
 
-.landing-bar > * {
-  pointer-events: auto;
-}
-
-/* On its own chip of page, so the name reads wherever the note is under it. */
 .landing-brand {
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  margin-left: -8px;
-  border-radius: var(--r-control);
-  background: var(--deep);
-  padding: 6px 14px 6px 8px;
+  color: var(--film-ink);
   font-size: 17px;
   font-weight: 500;
   font-stretch: 108%;
@@ -131,118 +94,124 @@
 .landing-brand .brand-mark {
   width: 28px;
   height: 28px;
-  color: var(--ink);
+  color: var(--film-ink);
 }
 
-.landing-bar-action.primary-action {
-  min-height: 40px;
-  padding: 0 18px;
-  transition:
-    opacity var(--mid) var(--ease),
-    transform var(--mid) var(--ease),
-    background-color var(--fast) var(--ease);
-}
-
-.landing.at-form .landing-bar-action {
-  opacity: 0;
-  transform: translateY(-6px);
-  pointer-events: none;
-}
-
-.landing a:focus-visible,
-.landing button:focus-visible,
-.landing input:focus-visible {
-  outline: 2px solid var(--thread);
-  outline-offset: 2px;
-}
-
-/* ---------- The words ---------- */
-
-.landing main {
+.landing-front {
   position: relative;
-  z-index: 2;
+  z-index: 1;
+  display: grid;
+  flex: 1;
+  align-content: center;
+  gap: 40px;
+  width: min(100%, calc(440px + 2 * var(--edge)));
+  padding: 24px var(--edge) 96px;
 }
 
-.landing-opening {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 100dvh;
-  padding: 120px var(--edge) 96px;
-}
-
-.landing-opening h1 {
-  max-width: 11ch;
-  font-size: clamp(44px, 5.6vw, 92px);
+.landing-words h1 {
+  color: var(--film-ink);
+  font-size: clamp(40px, 4.4vw, 68px);
   font-weight: 450;
   font-stretch: 112%;
-  line-height: 0.98;
-  letter-spacing: -0.032em;
+  line-height: 1;
+  letter-spacing: -0.03em;
   text-wrap: balance;
 }
 
-.landing-opening > p {
-  max-width: 34ch;
-  margin-top: 28px;
-  color: var(--text-2);
-  font-size: clamp(17px, 1.3vw, 20px);
+.landing-words p {
+  max-width: 36ch;
+  margin-top: 20px;
+  color: var(--film-ink-2);
+  font-size: 17px;
   line-height: 1.5;
   text-wrap: pretty;
 }
 
-.landing-cue {
-  position: absolute;
-  bottom: 36px;
-  left: var(--edge);
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--text-3);
-  font-size: 14px;
+/* The form on a card of page, so it reads and fills exactly as it does inside the app. */
+.landing-form {
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--deep);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
+  animation: rise var(--enter) var(--ease) 120ms both;
 }
 
-.landing-cue::before {
+.landing-form h2 {
+  font-size: 28px;
+  font-weight: 450;
+  font-stretch: 110%;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.landing-form > p {
+  margin: 8px 0 20px;
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.landing-cue {
+  position: absolute;
+  right: var(--edge);
+  bottom: 32px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--film-ink-2);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.landing-cue::after {
   content: "";
-  width: 3px;
-  height: 28px;
-  background: var(--thread-v);
+  width: 1px;
+  height: 24px;
+  background: currentColor;
+}
+
+/* ---------- What it keeps ---------- */
+
+.landing-keeps {
+  width: min(100%, 1120px);
+  margin: 0 auto;
+  padding: 96px var(--edge) 120px;
 }
 
 .landing-chapter {
-  display: flex;
-  align-items: center;
-  min-height: 118dvh;
-  padding: 96px var(--edge);
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 24px 64px;
+  padding: 48px 0;
+  border-top: 1px solid var(--line);
 }
 
-.landing-chapter[data-side="right"] {
-  justify-content: flex-end;
-}
-
-.landing-copy {
-  width: min(100%, 440px);
+.landing-chapter:first-child {
+  border-top: 0;
+  padding-top: 0;
 }
 
 .landing-copy h2 {
-  font-size: clamp(34px, 3.4vw, 54px);
+  font-size: clamp(28px, 2.6vw, 40px);
   font-weight: 450;
   font-stretch: 110%;
-  line-height: 1.02;
-  letter-spacing: -0.026em;
+  line-height: 1.05;
+  letter-spacing: -0.024em;
   text-wrap: balance;
 }
 
-.landing-copy > p:first-of-type {
-  margin-top: 16px;
+.landing-copy p {
+  margin-top: 12px;
   color: var(--text-2);
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.55;
   text-wrap: pretty;
 }
 
 .landing-ledger {
-  margin-top: 32px;
+  align-self: start;
   border-bottom: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
 }
@@ -261,7 +230,6 @@
   flex-wrap: wrap;
   align-items: baseline;
   column-gap: 10px;
-  color: var(--text);
   font-size: 16px;
 }
 
@@ -271,165 +239,87 @@
 }
 
 .landing-row dd {
-  color: var(--text);
   font-size: 17px;
   font-weight: 500;
   white-space: nowrap;
 }
 
 .landing-sample {
-  margin-top: 12px;
+  margin-top: 32px;
   color: var(--text-3);
   font-size: 13px;
   line-height: 1.45;
 }
 
-/* ---------- The back of the note: the form on its clear panel ---------- */
-
-.landing-finale {
-  position: relative;
-  height: 100dvh;
-}
-
-.landing-form {
-  position: absolute;
-  top: var(--panel-top, 50%);
-  left: var(--panel-left, 50%);
-  display: grid;
-  place-items: center;
-  width: var(--panel-width, 0px);
-  height: var(--panel-height, 0px);
-  padding: clamp(20px, 3vw, 40px);
-}
-
-.landing-form-inner {
-  width: min(100%, 360px);
-}
-
-.landing-form h2 {
-  font-size: clamp(30px, 2.6vw, 40px);
-  font-weight: 450;
-  font-stretch: 110%;
-  line-height: 1.05;
-  letter-spacing: -0.022em;
-}
-
-.landing-form-inner > p {
-  margin: 8px 0 24px;
-  color: var(--text-2);
-  font-size: 16px;
-  line-height: 1.5;
-}
-
-/* Without WebGL there is no note: the form sits on a card of its own, in the middle. */
-.landing.no-scene .landing-form {
-  inset: 0;
-  width: auto;
-  height: auto;
-}
-
-.landing.no-scene .landing-form-inner {
-  border: 1px solid var(--line);
-  border-radius: var(--r-dialog);
-  background: var(--card);
-  padding: 32px;
-  box-shadow: var(--shadow-float);
-}
-
-/* ---------- Phones: the note above, the words under it ---------- */
+/* ---------- Phones: the film on top, the words and the form under it on the page ---------- */
 
 @media (max-width: 759px) {
-  .landing-bar {
-    padding: 14px 20px;
+  .landing-hero {
+    min-height: 0;
+    background: var(--deep);
   }
 
-  .landing-sheet,
-  .landing-thread {
-    display: none;
-  }
-
-  .landing-brand {
-    font-size: 16px;
-  }
-
-  .landing-opening,
-  .landing-chapter {
+  .landing-film {
     position: relative;
-    justify-content: flex-end;
-    min-height: 100svh;
-    padding: 96px 20px 32px;
+    inset: auto;
+    height: 34dvh;
+    min-height: 220px;
   }
 
-  .landing-chapter,
-  .landing-chapter[data-side="right"] {
-    align-items: flex-end;
-    justify-content: stretch;
+  .landing-film::after {
+    background: linear-gradient(180deg, rgb(12 13 12 / 0.55) 0%, rgb(12 13 12 / 0) 34%);
   }
 
-  /* The words sit on the page's own ground, so the note behind never runs under them. */
-  .landing-opening::before,
-  .landing-chapter::before {
-    content: "";
+  .landing-poster,
+  .landing-video {
+    object-position: 72% center;
+  }
+
+  .landing-bar {
     position: absolute;
+    top: 0;
     right: 0;
-    bottom: 0;
     left: 0;
-    z-index: -1;
-    height: 58%;
-    background: linear-gradient(to top, var(--deep) 78%, color-mix(in srgb, var(--deep) 0%, transparent));
+    padding-top: max(16px, env(safe-area-inset-top));
   }
 
-  .landing-opening h1 {
-    max-width: 12ch;
-    font-size: clamp(38px, 11vw, 48px);
-  }
-
-  .landing-opening > p {
-    margin-top: 16px;
-    font-size: 16px;
-  }
-
-  .landing-cue {
-    display: none;
-  }
-
-  .landing-copy {
+  .landing-front {
+    gap: 28px;
     width: 100%;
+    padding: 28px var(--edge) 40px;
   }
 
-  .landing-copy h2 {
-    font-size: 32px;
+  .landing-words h1 {
+    color: var(--text);
+    font-size: 36px;
   }
 
-  .landing-copy > p:first-of-type {
-    margin-top: 10px;
-    font-size: 16px;
-  }
-
-  .landing-ledger {
-    margin-top: 20px;
-  }
-
-  .landing-row {
-    padding: 9px 0;
-  }
-
-  .landing-row dt {
-    font-size: 15px;
-  }
-
-  .landing-row dd {
+  .landing-words p {
+    margin-top: 12px;
+    color: var(--text-2);
     font-size: 16px;
   }
 
   .landing-form {
-    padding: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  .landing-canvas,
-  .landing-bar-action.primary-action {
-    transition: none;
+  .landing-cue {
+    position: static;
+    align-self: flex-start;
+    margin: 0 var(--edge) 8px;
+    color: var(--text-3);
+  }
+
+  .landing-keeps {
+    padding-top: 56px;
+  }
+
+  .landing-chapter {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 36px 0;
   }
 }
