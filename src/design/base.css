@@ -177,6 +177,15 @@ summary::-webkit-details-marker {
   }
 }
 
+/* An empty page's object setting down: a little further and slower than a row, since it is the
+   one thing on the page. */
+@keyframes art-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
 @keyframes fade {
   from {
     opacity: 0;
@@ -677,6 +686,12 @@ body:has(> .modal-backdrop:not([data-ghost])) > .modal-backdrop[data-ghost] {
 
   @keyframes sheet-out {
     to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes art-in {
+    from {
       opacity: 0;
     }
   }

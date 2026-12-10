@@ -86,6 +86,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 - Quiet motion throughout: forms open out of the button that opened them (from the bottom on a phone), menus
   from their button, lists settle top to bottom, and closing is quicker than opening. Reduce Motion turns all of
   it into a plain fade.
+- A page you have not used yet shows one household object (a steel tin for the budget, a passbook for
+  investments), generated with Higgsfield and kept as small images in `src/assets/empty/`.
 - Automatic local backups, every 30 minutes and on shutdown.
 
 ## How it works
