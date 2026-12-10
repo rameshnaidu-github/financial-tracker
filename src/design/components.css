@@ -789,6 +789,19 @@ input[type="checkbox"]:checked::before {
   background-color: var(--bar-quiet);
 }
 
+/* A fill grows out from the start of its track the first time it is drawn -- the one moment a
+   bar says how far along something is, rather than just sitting at the answer. */
+.budget-bar-fill,
+.mix-bar-fill,
+.loan-progress-bar span,
+.vacation-budget-bar span,
+.vacation-breakdown-bar span,
+.outstanding-bar span,
+.budget-pace-track span:not(.expected) {
+  transform-origin: left center;
+  animation: fill-in 640ms var(--ease) 120ms both;
+}
+
 .budget-bar-fill.watch,
 .budget-bar-fill.critical,
 .mix-bar-fill.is-high,
@@ -1155,6 +1168,12 @@ button.budget-hint-chip:hover {
   transition: opacity var(--fast) var(--ease);
 }
 
+/* Slices sweep round in order, each from where it starts, so the ring reads clockwise once. */
+.donut-segment {
+  animation: donut-sweep 760ms var(--ease) both;
+  animation-delay: calc(80ms + var(--i, 0) * 70ms);
+}
+
 .donut-segment-link {
   cursor: pointer;
 }
@@ -1310,6 +1329,26 @@ button.donut-legend-item:hover .donut-legend-name {
   stroke-width: 2.5;
   stroke-linecap: round;
   stroke-linejoin: round;
+  /* pathLength=1 in the markup, so one dash is the whole line and the draw is length-free. */
+  stroke-dasharray: 1;
+  animation: line-draw 820ms var(--ease) 80ms both;
+}
+
+/* Bars rise from the baseline left to right; a line's points land once the line reaches them. */
+.chart-mark > rect {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: bar-grow 560ms var(--ease) both;
+  animation-delay: calc(60ms + var(--i, 0) * 45ms);
+}
+
+.chart-mark > circle {
+  animation: fade 280ms var(--ease) both;
+  animation-delay: calc(300ms + var(--i, 0) * 60ms);
+}
+
+.trend-value {
+  animation: fade 280ms var(--ease) 460ms both;
 }
 
 .trend-value {
