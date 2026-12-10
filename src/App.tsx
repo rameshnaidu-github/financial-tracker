@@ -5654,11 +5654,11 @@ function BudgetTrendChart({
       ))}
 
       {variant === "bar" ? (
-        centers.map((point) => {
+        centers.map((point, index) => {
           const barWidth = Math.min(step * 0.55, 52);
           const barHeight = Math.max(baseline - point.y, point.actualPaise > 0 ? 2 : 0);
           return (
-            <g key={point.label}>
+            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
               <title>{`${point.label}: ${formatINR(point.actualPaise)}${
                 point.budgetPaise !== null ? ` of ${formatINR(point.budgetPaise)} budget` : ""
               }`}</title>
@@ -5677,11 +5677,12 @@ function BudgetTrendChart({
         <>
           <polyline
             className="trend-line"
+            pathLength={1}
             stroke={withinColor}
             points={centers.map((point) => `${point.x},${point.y}`).join(" ")}
           />
-          {centers.map((point) => (
-            <g key={point.label}>
+          {centers.map((point, index) => (
+            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
               <title>{`${point.label}: ${formatINR(point.actualPaise)}${
                 point.budgetPaise !== null ? ` of ${formatINR(point.budgetPaise)} budget` : ""
               }`}</title>
@@ -5782,7 +5783,7 @@ function TrendChart({
            */
           const isLatest = index === centers.length - 1;
           return (
-            <g key={point.label}>
+            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
               <title>{`${point.label}: ${formatINR(point.amountPaise)}`}</title>
               <rect
                 x={point.x - barWidth / 2}
@@ -5800,11 +5801,12 @@ function TrendChart({
         <>
           <polyline
             className="trend-line"
+            pathLength={1}
             stroke={color}
             points={centers.map((point) => `${point.x},${point.y}`).join(" ")}
           />
-          {centers.map((point) => (
-            <g key={point.label}>
+          {centers.map((point, index) => (
+            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
               <title>{`${point.label}: ${formatINR(point.amountPaise)}`}</title>
               <circle cx={point.x} cy={point.y} r={4.5} fill={color} />
             </g>
@@ -11280,10 +11282,11 @@ function DonutChart({
     <div className={`donut-figure ${className}`.trim()} data-active={activeId ?? undefined}>
       <svg className="donut-chart" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={ariaLabel}>
         <circle className="donut-track" cx={center} cy={center} r={radius} />
-        {slices.map((segment) => (
+        {slices.map((segment, index) => (
           <circle
             key={segment.id}
             className={`donut-segment${segment.drillable ? " donut-segment-link" : ""}${sliceState(segment.id)}`}
+            style={{ "--i": index } as React.CSSProperties}
             cx={center}
             cy={center}
             r={radius}

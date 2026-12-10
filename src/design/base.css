@@ -177,6 +177,32 @@ summary::-webkit-details-marker {
   }
 }
 
+/* Charts drawing themselves the first time they appear. */
+@keyframes fill-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes line-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+/* 1000 is longer than any ring's circumference, so mid-sweep the gap never lets a second dash in. */
+@keyframes donut-sweep {
+  from {
+    stroke-dasharray: 0 1000;
+  }
+}
+
 /* An empty page's object setting down: a little further and slower than a row, since it is the
    one thing on the page. */
 @keyframes art-in {
@@ -686,6 +712,30 @@ body:has(> .modal-backdrop:not([data-ghost])) > .modal-backdrop[data-ghost] {
 
   @keyframes sheet-out {
     to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes fill-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes bar-grow {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes line-draw {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes donut-sweep {
+    from {
       opacity: 0;
     }
   }
