@@ -148,6 +148,14 @@ import { phoneReminders } from "./phone-reminders.ts";
 import { TopbarCalculator } from "./topbar-calculator";
 import { CustomFieldsEditor, CustomFieldsView } from "./custom-fields-editor";
 import { fromDraftFields, toDraftFields, type DraftField, type RemindableRecord } from "./custom-fields.ts";
+import autopayArt from "./assets/empty/autopay.webp";
+import budgetArt from "./assets/empty/budget.webp";
+import cardEmisArt from "./assets/empty/card-emis.webp";
+import insuranceArt from "./assets/empty/insurance.webp";
+import investmentsArt from "./assets/empty/investments.webp";
+import loansArt from "./assets/empty/loans.webp";
+import transactionsArt from "./assets/empty/transactions.webp";
+import vacationsArt from "./assets/empty/vacations.webp";
 import {
   PAYMENT_CADENCES,
   cadenceLabel,
@@ -2518,7 +2526,7 @@ function BudgetGuardrails({
     return <PanelLoader label="Loading budget guardrails" />;
   }
   if (plan.lines.length === 0) {
-    return <EmptyState text="Add budget lines to see month-to-date guardrails." />;
+    return <EmptyState text="Add budget lines to see month-to-date guardrails." art={budgetArt} />;
   }
 
   const usedPercent = boundedPercent(plan.totals.actualPaise, plan.totals.amountPaise);
@@ -4259,7 +4267,13 @@ function TransactionsPage({
         {loadingTransactions && visibleTransactions.length === 0 ? (
           <PanelLoader label="Loading transactions" />
         ) : visibleTransactions.length === 0 ? (
-          <EmptyState text="No matching transactions." />
+          /* With nothing narrowing the list, there are simply none yet: the first-run picture, not
+             "no matching", which would send the reader looking for a filter that is not set. */
+          hasActiveFilters || selectedAccountId ? (
+            <EmptyState text="No matching transactions." />
+          ) : (
+            <EmptyState text="No transactions yet. Add one, or import a statement." art={transactionsArt} />
+          )
         ) : (
           groupTransactionsByDay(visibleTransactions).map((day) => (
             <section className="ledger-day" key={day.date}>
@@ -7518,7 +7532,9 @@ function LoansPage({
               </div>
             </section>
           ))}
-          {loanGroups.length === 0 && <EmptyState text={`No ${noun}s yet. Add one to start tracking.`} />}
+          {loanGroups.length === 0 && (
+            <EmptyState text={`No ${noun}s yet. Add one to start tracking.`} art={isCardEmi ? cardEmisArt : loansArt} />
+          )}
 
           {!isCardEmi && lentLoans.length > 0 && (
             <section className="account-group">
@@ -8278,7 +8294,7 @@ function InvestmentsPage({
       <div className="accounts-split">
         <div className="accounts-split-main">
           {groups.length === 0 ? (
-            <EmptyState text="No investments yet. Add your first holding to start tracking." />
+            <EmptyState text="No investments yet. Add your first holding to start tracking." art={investmentsArt} />
           ) : (
             <div className="investment-groups">
               {groups.map((group) => (
@@ -9610,7 +9626,7 @@ function VacationsPage({
       {/* The Accounts page's shape. No column beside it: a trip has no chart of its own, and an
           empty side would be a hole rather than a space. */}
       {vacations.length === 0 ? (
-        <EmptyState text="No vacations yet. Add your first trip, then tag expenses to it." />
+        <EmptyState text="No vacations yet. Add your first trip, then tag expenses to it." art={vacationsArt} />
       ) : (
         <section className="account-group">
           <h2 className="account-group-title">Your trips</h2>
@@ -9960,7 +9976,9 @@ function InsurancePage({
         </section>
       ))}
 
-      {groups.length === 0 && <EmptyState text="No policies yet. Add one to keep its dates and premiums in view." />}
+      {groups.length === 0 && (
+        <EmptyState text="No policies yet. Add one to keep its dates and premiums in view." art={insuranceArt} />
+      )}
 
       {adding && (
         <FormDialog title="Add policy" onClose={() => setAdding(false)}>
@@ -10354,7 +10372,9 @@ function SubscriptionsPage({
         </section>
       ))}
 
-      {subscriptionGroups.length === 0 && <EmptyState text="No subscriptions yet. Add one to start tracking." />}
+      {subscriptionGroups.length === 0 && (
+        <EmptyState text="No subscriptions yet. Add one to start tracking." art={autopayArt} />
+      )}
 
       {adding && (
         <FormDialog title="Add subscription" onClose={() => setAdding(false)}>
@@ -13073,8 +13093,20 @@ function Metric({ label, value, warning = false }: { label: string; value: strin
   );
 }
 
-function EmptyState({ text }: { text: string }) {
-  return <div className="empty-state">{text}</div>;
+/**
+ * `art` is for a page meeting someone before they have added anything: one object from the
+ * household this page keeps track of (the steel tin for a budget, the passbook for investments).
+ * Never on an error, a filter that matched nothing or an empty period -- a picture there would
+ * read as all being well. Decorative, so it carries no alt text; the sentence says it all.
+ */
+function EmptyState({ text, art }: { text: string; art?: string }) {
+  if (!art) return <div className="empty-state">{text}</div>;
+  return (
+    <div className="empty-state has-art">
+      <img className="empty-art" src={art} alt="" width={128} height={128} decoding="async" />
+      <p>{text}</p>
+    </div>
+  );
 }
 
 /**
