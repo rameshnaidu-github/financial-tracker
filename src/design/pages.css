@@ -383,12 +383,15 @@
   margin-left: auto;
 }
 
+/* Says which period the tiles add up -- this month unless the reader set dates -- because it is
+   not the same as the list above them, which runs back through every month. */
 .ledger-totals-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  margin: 0;
+  padding: 0 24px 8px;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
 }
 
 /* Out is the ordinary direction; only the sum of the two has a verdict. */

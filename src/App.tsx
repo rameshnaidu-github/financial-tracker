@@ -101,7 +101,7 @@ import { WHATS_NEW, hasUnreadNews, newestNewsDate, type NewsEntry } from "./what
 import { NewsList } from "./whats-new-view";
 import { adjustmentDirection, adjustmentShiftPaise } from "./adjustment";
 import { flushSync } from "react-dom";
-import { prefersReducedMotion, useCountUp, useScrollReveal } from "./motion";
+import { leaveOnUnmount, markArrival, prefersReducedMotion, useCountUp, useExitRef, useScrollReveal } from "./motion";
 import { INFLOW_BEHAVIORS } from "./report-cashflow";
 import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
 import { Disti } from "./disti";
@@ -375,6 +375,7 @@ export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  const panelRef = useExitRef(panel);
   const listId = useId();
   const [at, setAt] = useState<{ top: number; left: number } | null>(null);
 
@@ -454,7 +455,7 @@ export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (
           id={listId}
           role="group"
           aria-label="Needs attention"
-          ref={panel}
+          ref={panelRef}
           style={{ top: at.top, left: at.left }}
         >
           {count === 0 ? (
@@ -502,7 +503,7 @@ export function MoreSheet({
   onClose: () => void;
 }) {
   return (
-    <div className="mobile-more-backdrop" onClick={onClose}>
+    <div className="mobile-more-backdrop" ref={leaveOnUnmount} onClick={onClose}>
       <div
         className="mobile-more-sheet"
         id="mobile-more-sheet"
@@ -618,7 +619,12 @@ function withPageTransition(update: () => void, direction: "forward" | "back" | 
   };
   // A hidden page cannot capture the snapshots a transition needs, so it would only throw.
   if (typeof doc.startViewTransition !== "function" || prefersReducedMotion() || document.hidden) {
-    update();
+    // Marked and drawn in one go: marked first and drawn later, the old page would fade out of
+    // view on its way out, for as long as the new one took to render.
+    flushSync(() => {
+      markArrival("load");
+      update();
+    });
     return;
   }
   if (direction !== "none") {
@@ -636,6 +642,11 @@ function withPageTransition(update: () => void, direction: "forward" | "back" | 
   const apply = () => {
     if (applied) return;
     applied = true;
+    // Marked here, inside the swap, and not before the transition: the browser photographs the
+    // old page after this call is queued, and a mark already on would have set the old page's
+    // sections fading from nothing, so the outgoing picture was blank. A directed transition
+    // slides the page itself; a plain cross-fade leaves the moving to the content.
+    markArrival(direction === "none" ? "load" : "page");
     update();
   };
   const transition = doc.startViewTransition(() => flushSync(apply));
@@ -777,6 +788,17 @@ const pagePaths: Record<Page, string> = {
 
 // The EMI page was called Card EMIs and lived at /card-emis. A bookmark from then still opens it.
 const legacyPagePaths: Record<string, Page> = { "/card-emis": "cardEmis" };
+
+/**
+ * The dates the Transactions tiles add up: the reader's own From and To when they set either,
+ * otherwise the whole of `month`, first day to last.
+ */
+function transactionTileRange(month: string, from?: string, to?: string) {
+  if (from || to) return { from: from || undefined, to: to || undefined };
+  const [year, monthNumber] = month.split("-").map(Number);
+  const lastDay = new Date(year, monthNumber, 0).getDate();
+  return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, "0")}` };
+}
 
 function pageFromPath(pathname: string): Page {
   const match = (Object.entries(pagePaths) as Array<[Page, string]>).find(([, path]) => path === pathname);
@@ -934,6 +956,11 @@ export default function App() {
   const [recordNonce, setRecordNonce] = useState(0);
   const contentRef = useRef<HTMLElement>(null);
   useScrollReveal(contentRef, activePage);
+  // The content area appearing (after sign-in, or on load) is an arrival; see markArrival.
+  const contentArrives = useCallback((node: HTMLElement | null) => {
+    contentRef.current = node;
+    if (node) markArrival("load");
+  }, []);
   const noticeTimer = useRef<number | undefined>(undefined);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -1766,7 +1793,7 @@ export default function App() {
           <div className="topbar-page-actions" id={PAGE_ACTIONS_SLOT} />
         </header>
 
-        <section className="content-area" ref={contentRef}>
+        <section className="content-area" ref={contentArrives}>
           {renderPage(activePage)}
         </section>
       </main>
@@ -1818,7 +1845,7 @@ export default function App() {
       />
 
       {notice && (
-        <div className="toast" role="status" aria-live="polite">
+        <div className="toast" role="status" aria-live="polite" ref={leaveOnUnmount}>
           <span>{notice.message}</span>
           {notice.action && (
             <button
@@ -3449,6 +3476,18 @@ function TransactionsPage({
     outflowPaise: number;
     inflowPaise: number;
   } | null>(null);
+  /*
+   * The Money out, Money in and Net tiles cover this month, not everything the list holds.
+   *
+   * The owner asked for it: a total over every transaction ever recorded is a number that only
+   * grows, and the question this page gets asked is how this month is going. The other filters
+   * still narrow it (an account, a search, a Type), and a From or To date the reader sets takes
+   * over, because then they have asked for a period of their own. The line under the filters
+   * still counts the whole list.
+   */
+  const [tileTotals, setTileTotals] = useState<typeof transactionTotals>(null);
+  const tileMonth = currentMonth();
+  const tileRange = transactionTileRange(tileMonth, rangeIsValid ? from : "", rangeIsValid ? to : "");
 
   const loadPage = useCallback(async (offset = 0, append = false) => {
     const pageSize = offset === 0 ? INITIAL_TRANSACTION_LIMIT : TRANSACTION_PAGE_SIZE;
@@ -3469,11 +3508,15 @@ function TransactionsPage({
         to: rangeIsValid ? to || undefined : undefined
       };
       // Totals cover every match, not just the rows loaded so far, so "More" never changes them.
-      const [rows, totals] = await Promise.all([
+      const [rows, totals, tiles] = await Promise.all([
         Api.transactions({ ...filters, limit: pageSize + 1, offset }),
-        offset === 0 ? Api.transactionTotals(filters) : Promise.resolve(null)
+        offset === 0 ? Api.transactionTotals(filters) : Promise.resolve(null),
+        offset === 0
+          ? Api.transactionTotals({ ...filters, ...transactionTileRange(tileMonth, filters.from, filters.to) })
+          : Promise.resolve(null)
       ]);
       if (totals) setTransactionTotals(totals);
+      if (tiles) setTileTotals(tiles);
       setHasMoreTransactions(rows.length > pageSize);
       setTransactions((current) => (append ? [...current, ...rows.slice(0, pageSize)] : rows.slice(0, pageSize)));
     } catch (err) {
@@ -3482,7 +3525,7 @@ function TransactionsPage({
       setLoadingTransactions(false);
       setLoadingMoreTransactions(false);
     }
-  }, [from, rangeIsValid, search, selectedAccountId, showNotice, statusFilter, subcategoryId, to, typeId]);
+  }, [from, rangeIsValid, search, selectedAccountId, showNotice, statusFilter, subcategoryId, tileMonth, to, typeId]);
 
   useEffect(() => {
     setEditDraft(null);
@@ -3672,6 +3715,20 @@ function TransactionsPage({
         inflowPaise:
           transactionTotals.inflowPaise -
           hiddenMoney.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + row.amountPaise, 0)
+      }
+    : null;
+  // The same for the tiles, counting only the hidden rows that fall inside the tiles' dates.
+  const hiddenTileMoney = hiddenMoney.filter(
+    (row) => (!tileRange.from || row.date >= tileRange.from) && (!tileRange.to || row.date <= tileRange.to)
+  );
+  const shownTileTotals = tileTotals
+    ? {
+        outflowPaise:
+          tileTotals.outflowPaise -
+          hiddenTileMoney.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + row.amountPaise, 0),
+        inflowPaise:
+          tileTotals.inflowPaise -
+          hiddenTileMoney.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + row.amountPaise, 0)
       }
     : null;
   const exportParams = new URLSearchParams(
@@ -4097,7 +4154,7 @@ function TransactionsPage({
         </a>
       </div>
 
-      {shownTotals && shownTotals.count > 0 && (
+      {shownTotals && shownTotals.count > 0 && shownTileTotals && (
         /*
          * The three figures are tiles, the same ones Budget Planner leads with.
          *
@@ -4113,11 +4170,15 @@ function TransactionsPage({
          */
         <section className="ledger-totals-tiles" aria-live="polite">
           <h3 className="ledger-totals-label">
-            {search.trim()
-              ? `Total for “${search.trim()}”`
-              : typeId || subcategoryId || from || to || selectedAccountId || statusFilter
-                ? "Total for these filters"
-                : "Total of all transactions"}
+            {from || to
+              ? search.trim()
+                ? `Total for “${search.trim()}”`
+                : "Total for these filters"
+              : search.trim()
+                ? `${formatMonth(tileMonth)} · “${search.trim()}”`
+                : typeId || subcategoryId || selectedAccountId || statusFilter
+                  ? `${formatMonth(tileMonth)} · these filters`
+                  : formatMonth(tileMonth)}
           </h3>
           <div className="summary-grid ledger-total-tiles">
             {/*
@@ -4131,30 +4192,30 @@ function TransactionsPage({
               */}
             <SummaryCard
               label="Money out"
-              value={formatINRWhole(shownTotals.outflowPaise)}
-              countPaise={shownTotals.outflowPaise}
+              value={formatINRWhole(shownTileTotals.outflowPaise)}
+              countPaise={shownTileTotals.outflowPaise}
               icon={<ArrowUpRight />}
               valueClassName="amount-out"
             />
-            {shownTotals.inflowPaise > 0 && (
+            {shownTileTotals.inflowPaise > 0 && (
               <SummaryCard
                 label="Money in"
-                value={formatINRWhole(shownTotals.inflowPaise)}
-                countPaise={shownTotals.inflowPaise}
+                value={formatINRWhole(shownTileTotals.inflowPaise)}
+                countPaise={shownTileTotals.inflowPaise}
                 icon={<ArrowDownRight />}
                 valueClassName="amount-in"
               />
             )}
-            {shownTotals.inflowPaise > 0 && shownTotals.outflowPaise > 0 && (
+            {shownTileTotals.inflowPaise > 0 && shownTileTotals.outflowPaise > 0 && (
               <SummaryCard
                 label="Net"
-                value={signedImpactWhole(shownTotals.inflowPaise - shownTotals.outflowPaise)}
+                value={signedImpactWhole(shownTileTotals.inflowPaise - shownTileTotals.outflowPaise)}
                 icon={<Scale />}
                 /* No caption under any of the three. The count is already on the line below
                    ("Showing 9 transactions"), and the sign and colour say which way Net runs --
                    captions here only wrapped to a second line and made the tiles ragged. */
                 valueClassName={
-                  shownTotals.inflowPaise - shownTotals.outflowPaise >= 0 ? "amount-in" : "amount-out"
+                  shownTileTotals.inflowPaise - shownTileTotals.outflowPaise >= 0 ? "amount-in" : "amount-out"
                 }
               />
             )}
@@ -4346,6 +4407,7 @@ function RowActionMenu({
   const [at, setAt] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuExitRef = useExitRef(menuRef);
   const menuId = useId();
 
   /* Closing has to put focus back where it came from, or a keyboard lands at the top of the
@@ -4473,7 +4535,7 @@ function RowActionMenu({
             className="row-menu"
             id={menuId}
             role="menu"
-            ref={menuRef}
+            ref={menuExitRef}
             aria-label={`Actions for ${label}`}
             /* Hidden until placed, so it is never painted at the top-left corner first. */
             style={at ? { top: at.top, left: at.left } : { top: 0, left: 0, visibility: "hidden" }}
@@ -5059,7 +5121,7 @@ function ImportTransactionsModal({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation">
+    <div className="modal-backdrop" role="presentation" ref={leaveOnUnmount}>
       <form className="import-modal" onSubmit={submit} role="dialog" aria-modal="true">
         <div className="modal-title-row">
           <div>
@@ -12854,6 +12916,7 @@ function FormDialog({
     <div
       className={`modal-backdrop form-dialog-backdrop${sheet ? " is-sheet-backdrop" : ""}`}
       role="presentation"
+      ref={leaveOnUnmount}
       /* mousedown rather than click: a drag that starts on a field and ends on the backdrop
          should not throw the form away. */
       onMouseDown={(event) => {
@@ -13175,7 +13238,7 @@ function ConfirmModal({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation">
+    <div className="modal-backdrop" role="presentation" ref={leaveOnUnmount}>
       <div className={`confirm-modal ${request.tone === "danger" ? "danger" : ""}`} role="dialog" aria-modal="true">
         <div className="confirm-icon">
           <Trash2 size={20} />

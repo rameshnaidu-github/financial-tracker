@@ -110,7 +110,11 @@
   padding: 0 12px;
   color: var(--text-2);
   text-align: left;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+
+.nav-item:active {
+  transform: scale(0.98);
 }
 
 .nav-item .ui-icon {
@@ -318,7 +322,8 @@
   background-color: var(--card);
   box-shadow: var(--shadow-float);
   padding: 8px;
-  animation: rise var(--mid) var(--ease);
+  transform-origin: top right;
+  animation: pop var(--mid) var(--ease);
 }
 
 .attention-empty {
@@ -385,7 +390,8 @@
   background-color: var(--card);
   box-shadow: var(--shadow-float);
   padding: 12px;
-  animation: rise var(--mid) var(--ease);
+  transform-origin: top right;
+  animation: pop var(--mid) var(--ease);
 }
 
 .calculator-display {
