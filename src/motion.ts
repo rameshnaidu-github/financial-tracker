@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 /** True when the person has asked their system for less motion. Every animation here checks it. */
 export function prefersReducedMotion() {
@@ -154,4 +154,142 @@ export function useScrollReveal(containerRef: RefObject<HTMLElement | null>, key
       root.querySelectorAll(".reveal-pending").forEach((element) => element.classList.remove("reveal-pending"));
     };
   }, [containerRef, key]);
+}
+
+/**
+ * A ref that lets an overlay fade out after React has already removed it.
+ *
+ * Nothing in this app keeps an overlay mounted while it closes: the parent simply stops rendering
+ * it, from dozens of places. So a close was a cut -- the dialog, the sheet, the menu or the toast
+ * was there, and then it was not. Rather than thread a "closing" state through every one of those
+ * places, the overlay leaves a copy of itself behind as it goes, and the stylesheet plays the copy
+ * out (the `[data-ghost]` rules in base.css) and the copy removes itself.
+ *
+ * The copy is a picture, not a second dialog: inert, hidden from assistive technology, with no
+ * ids and no roles, so nothing can find it, focus it, or announce it -- a screen reader does not
+ * hear the toast twice. Typed values and scroll positions are carried over, so a form does not
+ * empty or jump back to the top in the moment it fades.
+ *
+ * Only for overlays fixed to the viewport. The copy is appended to the body, so anything placed
+ * relative to an ancestor would leave from the wrong place.
+ *
+ * Pass it as the element's `ref`. React 19 calls the function it returns when the element goes.
+ */
+export function leaveOnUnmount(element: HTMLElement | null) {
+  if (!element) return;
+  return () => {
+    // A hidden page paints nothing, and the copy would wait out its whole floor for no one.
+    if (typeof document === "undefined" || document.hidden) return;
+    const { ghost, scrolled } = copyForExit(element);
+    /*
+     * StrictMode, and any re-render that hands the same node a new ref, detaches and reattaches
+     * the ref without the element ever leaving the page. By the end of the commit, a node that is
+     * really gone is out of the document; one that is not, stays, and gets no copy.
+     */
+    queueMicrotask(() => {
+      if (element.isConnected) return;
+      document.body.append(ghost);
+      // One dialog closing as the next opens (save, then the next one): the page is already under
+      // a scrim, so the new scrim starts dark rather than fading up from nothing, and the copy's
+      // own scrim is cleared by base.css. Otherwise the page flashed bright for a frame.
+      if (ghost.classList.contains("modal-backdrop")) {
+        for (const live of document.querySelectorAll("body > .modal-backdrop:not([data-ghost])")) {
+          for (const animation of live.getAnimations()) animation.finish();
+        }
+      }
+      for (const [node, top, left] of scrolled) {
+        node.scrollTop = top;
+        node.scrollLeft = left;
+      }
+      const remove = () => ghost.remove();
+      ghost.addEventListener("animationend", (event) => {
+        if (event.target === ghost) remove();
+      });
+      // A floor: a copy whose animation never runs must not sit over the page.
+      window.setTimeout(remove, 400);
+    });
+  };
+}
+
+function copyForExit(element: HTMLElement) {
+  const ghost = element.cloneNode(true) as HTMLElement;
+  const sources = [element, ...element.querySelectorAll<HTMLElement>("*")];
+  const copies = [ghost, ...ghost.querySelectorAll<HTMLElement>("*")];
+  const scrolled: [HTMLElement, number, number][] = [];
+  sources.forEach((source, index) => {
+    const copy = copies[index];
+    if (!copy) return;
+    for (const name of ["id", "role", "aria-live", "aria-modal", "aria-labelledby", "aria-describedby", "data-grown"]) {
+      copy.removeAttribute(name);
+    }
+    // cloneNode copies attributes, not what has been typed or ticked since.
+    if (source instanceof HTMLInputElement && copy instanceof HTMLInputElement) {
+      copy.value = source.value;
+      copy.checked = source.checked;
+    } else if (
+      (source instanceof HTMLTextAreaElement && copy instanceof HTMLTextAreaElement) ||
+      (source instanceof HTMLSelectElement && copy instanceof HTMLSelectElement)
+    ) {
+      copy.value = source.value;
+    }
+    // Scroll can only be set once the copy is in the document.
+    if (source.scrollTop || source.scrollLeft) scrolled.push([copy, source.scrollTop, source.scrollLeft]);
+  });
+  ghost.dataset.ghost = "";
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  return { ghost, scrolled };
+}
+
+/**
+ * `leaveOnUnmount` for an element that also needs its own ref, as a menu does to measure itself.
+ * The callback is stable, so a re-render does not detach and copy the element each time.
+ */
+export function useExitRef<T extends HTMLElement>(ref: { current: T | null }) {
+  return useCallback(
+    (node: T | null) => {
+      ref.current = node;
+      const leave = leaveOnUnmount(node);
+      return () => {
+        ref.current = null;
+        leave?.();
+      };
+    },
+    [ref]
+  );
+}
+
+/*
+ * A page arriving, as opposed to a page being drawn again.
+ *
+ * The cascade in base.css -- sections rising in order, rows settling top to bottom -- runs only
+ * while the root carries data-arriving. Without that gate it ran on every mount, so a list that
+ * was redrawn with the same rows blanked for a frame and arrived all over again, which says
+ * something changed when nothing had. "page" means a view transition is already moving the page,
+ * so the content inside only fades in order rather than moving a second and third time; "load"
+ * is the first appearance, where the content's own rise is the only movement.
+ *
+ * The mark stays for a short window, long enough for a page's first data to land and arrive with
+ * it, then lifts once nothing arriving is still moving: taking it away mid-animation would snap
+ * a row to its end state.
+ */
+const ARRIVALS = new Set(["rise", "settle", "fade"]);
+let arrivalTimer = 0;
+
+export function markArrival(kind: "page" | "load" = "load") {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.arriving = kind;
+  window.clearTimeout(arrivalTimer);
+  const lift = () => {
+    const moving = document
+      .getAnimations()
+      .some((animation) => animation.playState === "running" && ARRIVALS.has((animation as CSSAnimation).animationName));
+    if (moving) {
+      arrivalTimer = window.setTimeout(lift, 120);
+      return;
+    }
+    delete root.dataset.arriving;
+  };
+  arrivalTimer = window.setTimeout(lift, 900);
 }

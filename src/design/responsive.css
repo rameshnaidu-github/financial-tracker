@@ -134,11 +134,17 @@
     color: var(--text-3);
     font-size: 12px;
     line-height: 16px;
+    transition: color var(--fast) var(--ease);
   }
 
   .mobile-nav button .ui-icon {
     width: 22px;
     height: 22px;
+    transition: transform var(--fast) var(--ease);
+  }
+
+  .mobile-nav button:active .ui-icon {
+    transform: scale(0.9);
   }
 
   .mobile-nav button.active {
@@ -177,7 +183,7 @@
     display: grid;
     align-items: end;
     background-color: var(--scrim);
-    animation: fade var(--mid) var(--ease);
+    animation: scrim-in var(--mid) var(--ease);
   }
 
   .mobile-more-sheet {
@@ -187,7 +193,7 @@
     border-radius: 20px 20px 0 0;
     background-color: var(--card);
     padding: 16px 16px calc(84px + env(safe-area-inset-bottom));
-    animation: sheet-up var(--mid) var(--ease);
+    animation: sheet-in var(--enter) var(--ease);
   }
 
   .mobile-more-sheet button {
@@ -198,8 +204,13 @@
     border-radius: 10px;
     padding: 0 12px;
     color: var(--text-2);
+    transition: background-color var(--fast) var(--ease), transform var(--fast) var(--ease);
     font-size: 16px;
     text-align: left;
+  }
+
+  .mobile-more-sheet button:active {
+    transform: scale(0.98);
   }
 
   .mobile-more-sheet button.active {
@@ -651,6 +662,10 @@
     padding: 8px 16px;
   }
 
+  .ledger-totals-label {
+    padding: 0 16px 8px;
+  }
+
   .ledger-result-summary small {
     display: none;
   }
@@ -934,6 +949,15 @@
     max-height: 92dvh;
     border-radius: 20px 20px 0 0;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* Up from the edge, not out of the card that opened it: on a phone the sheet always lives at
+     the bottom, and a journey across the screen to get there would say the wrong thing. */
+  .form-dialog,
+  .form-dialog[data-grown="true"],
+  .import-modal,
+  .confirm-modal {
+    animation: sheet-in var(--enter) var(--ease) both;
   }
 
   .confirm-modal {

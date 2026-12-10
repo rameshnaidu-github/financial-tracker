@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { calculate, calculatorProblem, plainAmount } from "./calculator.ts";
 import { formatINR } from "./format.ts";
+import { useExitRef } from "./motion.ts";
 import { Backspace, Calculator, Check, Copy } from "./ui-icons";
 
 /** The keypad, row by row: what each key shows, what it types, and what a screen reader hears. */
@@ -70,6 +71,7 @@ export function TopbarCalculator() {
   const [at, setAt] = useState<{ top: number; left: number } | null>(null);
   const wrap = useRef<HTMLDivElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  const panelRef = useExitRef(panel);
   const field = useRef<HTMLInputElement | null>(null);
   const caret = useRef<number | null>(null);
   const panelId = useId();
@@ -212,7 +214,7 @@ export function TopbarCalculator() {
             id={panelId}
             role="group"
             aria-label="Calculator"
-            ref={panel}
+            ref={panelRef}
             style={{ top: at.top, left: at.left }}
           >
             <div className="calculator-display">
