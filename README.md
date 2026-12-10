@@ -90,12 +90,17 @@ is decided by a single environment variable, `DATABASE_URL`.
   investments), generated with Higgsfield and kept as small images in `src/assets/empty/`.
 - Charts draw in the first time they appear (rings sweep, bars rise, lines run, progress fills), once, not on
   every redraw.
+- **Last month as a story**: from the 1st to the 7th, the ₹ logo wears a ring; tapping it plays a few slides on
+  the month just ended (net against the month before, top categories, budget kept, the big spends, what is due
+  next). The ring goes grey once watched and disappears after the 7th.
+- A sign-in page that is one screen: a looping film of a morning desk with the form on it, and the intro film
+  after sign-in, both made with Higgsfield and kept in `public/film/` and `public/intro.mp4`.
 - Automatic local backups, every 30 minutes and on shutdown.
 
 ## How it works
 
-- **Frontend:** React 19 and Vite, with its own design system in `src/design`; the landing page uses three.js,
-  GSAP and Lenis in a separate chunk that signed-in visits never fetch
+- **Frontend:** React 19 and Vite, with its own design system in `src/design`; the landing page is a separate
+  chunk that signed-in visits never fetch
 - **Backend:** Node.js 24 and Fastify 5, with zod schemas shared with the client
 - **Database:** Postgres, either hosted (`DATABASE_URL`, Supabase in production) or PGlite in process under
   `data/` when that variable is unset. One schema serves both, so what the tests meet is the engine production

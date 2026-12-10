@@ -102,6 +102,7 @@ import { NewsList } from "./whats-new-view";
 import { adjustmentDirection, adjustmentShiftPaise } from "./adjustment";
 import { flushSync } from "react-dom";
 import { leaveOnUnmount, markArrival, prefersReducedMotion, useCountUp, useExitRef, useScrollReveal } from "./motion";
+import { MonthlyStory, StoryMark, useMonthlyStory } from "./monthly-story";
 import { INFLOW_BEHAVIORS } from "./report-cashflow";
 import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
 import { Disti } from "./disti";
@@ -887,9 +888,9 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 /*
- * The landing page, for whoever is signed out. Its own chunk, with three.js, GSAP and Lenis in
- * it, so nobody signed in ever downloads them. If the chunk cannot be fetched, the plain sign-in
- * screen stands in: being able to sign in matters more than the note.
+ * The landing page, for whoever is signed out. Its own chunk, so nobody signed in ever downloads
+ * it. If the chunk cannot be fetched, the plain sign-in screen stands in: being able to sign in
+ * matters more than the film.
  */
 const Landing = lazy(() => import("./landing/Landing").catch(() => ({ default: SignInScreen })));
 
@@ -984,6 +985,7 @@ export default function App() {
   // waits for the app's data; the owner can turn it off in Profile.
   const [introOnLaunch, setIntroOnLaunch] = useState(introWantedOnLaunch);
   const [introOpen, setIntroOpen] = useState(() => shouldPlayIntroNow());
+  const story = useMonthlyStory();
 
   // Follows the system light/dark setting until the person picks one on Profile.
   const [theme, setTheme] = useState<Theme>(() => (typeof window === "undefined" ? "light" : storedTheme() ?? systemTheme()));
@@ -1704,9 +1706,10 @@ export default function App() {
         Skip to content
       </a>
       {introOpen && <IntroVideo onClose={closeIntro} />}
+      {story.open && story.month && <MonthlyStory month={story.month} onClose={story.close} />}
       <aside className="sidebar">
         <div className="brand">
-          <RupeeMark />
+          <StoryMark story={story} />
           <div>
             <strong>Financial Tracker</strong>
             {/* The month this is all about, so the figure below the list has a period attached
@@ -1727,6 +1730,8 @@ export default function App() {
 
       <main className="main-shell" id="main-content" tabIndex={-1}>
         <header className="topbar">
+          {/* Phones only: the sidebar and its mark are hidden there, so the story needs a door. */}
+          <StoryMark story={story} className="topbar-mark" />
           <div className="topbar-title" id={PAGE_TITLE_SLOT}>
             {activePage === "overview" ? (
               <MonthTitle month={shellOverview?.month ?? todayISO().slice(0, 7)} />
@@ -13154,9 +13159,20 @@ function PanelLoader({ label }: { label: string }) {
  * A short look at the app, shown once on a new install and replayable from Profile. Muted so the
  * browser lets it start, and always skippable.
  */
+/*
+ * The words over the intro film, one per shot. The film itself carries no text: AI footage cannot
+ * letter reliably, and words set by the app stay sharp and in its own type.
+ */
+const INTRO_CAPTIONS = [
+  { from: 0.5, to: 4.2, title: "Every account and card, in one place", body: "Bank accounts, credit cards and food cards, with what each holds today" },
+  { from: 4.9, to: 8.5, title: "See where the month went", body: "Every spend has its category, and a budget warns before it is crossed" },
+  { from: 9.2, to: 12.8, title: "The household notebook, kept for you", body: "Loans, EMIs, SIPs and investments, each with what is left and what it is worth" },
+  { from: 13.5, to: 18, title: "Know what is due before it is due", body: "Bills, EMIs and AutoPay, soonest first" }
+];
+
 function IntroVideo({ onClose }: { onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [soundOn, setSoundOn] = useState(false);
+  const [caption, setCaption] = useState(-1);
   // Closing is a handoff, not an unmount: the overlay plays itself out and then goes.
   const [leaving, setLeaving] = useState(false);
   const leave = useCallback(() => setLeaving(true), []);
@@ -13203,27 +13219,24 @@ function IntroVideo({ onClose }: { onClose: () => void }) {
           className="intro-video"
           src="/intro.mp4"
           autoPlay
-          muted={!soundOn}
+          muted
           playsInline
           preload="auto"
+          onTimeUpdate={(event) => {
+            const time = event.currentTarget.currentTime;
+            setCaption(INTRO_CAPTIONS.findIndex((line) => time >= line.from && time < line.to));
+          }}
           onEnded={leave}
           onError={leave}
           onStalled={leave}
         />
+        {caption >= 0 && (
+          <div className="intro-caption" key={caption} aria-live="polite">
+            <strong>{INTRO_CAPTIONS[caption].title}</strong>
+            <span>{INTRO_CAPTIONS[caption].body}</span>
+          </div>
+        )}
         <div className="intro-actions">
-          <button
-            type="button"
-            className="secondary-action"
-            onClick={() => {
-              const video = videoRef.current;
-              if (!video) return;
-              video.muted = soundOn;
-              setSoundOn((value) => !value);
-              void video.play().catch(() => undefined);
-            }}
-          >
-            {soundOn ? "Mute" : "Sound on"}
-          </button>
           <button type="button" className="primary-action" onClick={leave}>
             Skip
           </button>
