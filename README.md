@@ -88,6 +88,8 @@ is decided by a single environment variable, `DATABASE_URL`.
   it into a plain fade.
 - A page you have not used yet shows one household object (a steel tin for the budget, a passbook for
   investments), generated with Higgsfield and kept as small images in `src/assets/empty/`.
+- Charts draw in the first time they appear (rings sweep, bars rise, lines run, progress fills), once, not on
+  every redraw.
 - Automatic local backups, every 30 minutes and on shutdown.
 
 ## How it works

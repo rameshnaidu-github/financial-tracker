@@ -25,7 +25,8 @@ export const WHATS_NEW: NewsEntry[] = [
     added: [
       "The app moves with you now. A form opens out of the button you pressed and closes back the way it came; on a phone it slides up from the bottom. Menus and panels open from their button, lists settle into place top to bottom, a message drops away when it is done, and buttons give a little as you press them. If your phone or computer is set to reduce motion, all of it becomes a plain fade.",
       "Money out, Money in and Net on Transactions now add up this month, and say which month above them. Search or pick an account and they still narrow to that; set your own From and To dates and they add up those dates instead.",
-      "A page you have not used yet now shows something from the household it keeps track of: a steel tin of coins for the budget, a passbook for investments, a train ticket for vacations, a bill spike for AutoPay. They go away as soon as you add the first one."
+      "A page you have not used yet now shows something from the household it keeps track of: a steel tin of coins for the budget, a passbook for investments, a train ticket for vacations, a bill spike for AutoPay. They go away as soon as you add the first one.",
+      "Charts draw themselves when they first appear: a spending ring sweeps round slice by slice, bars rise month by month, a trend line runs left to right and progress bars fill to where you are. With Reduce Motion on, they simply fade in."
     ]
   },
   {
