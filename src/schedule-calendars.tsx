@@ -8,7 +8,6 @@ import {
   autopayCalendar,
   dayISO,
   dayStatus,
-  heatLevel,
   initialDay,
   loanCalendar,
   monthRange,
@@ -19,7 +18,6 @@ import {
   CalendarDayHeading,
   CalendarDayItems,
   CalendarSums,
-  HeatKey,
   LegendKey,
   MonthCalendar,
   type CalendarCell
@@ -253,14 +251,11 @@ export function TransactionsCalendar({
     };
   }, [date, filterKey, refreshKey]);
 
-  const outs = daily.map((entry) => entry.outflowPaise);
+  /* One figure a day: what it came to, in less out. Self transfers are neither, so a day of only
+     those reads ₹0 rather than vanishing. */
   const cells = new Map<number, CalendarCell>();
   for (const entry of daily) {
-    cells.set(Number(entry.date.slice(8, 10)), {
-      amountPaise: entry.outflowPaise,
-      inflowPaise: entry.inflowPaise,
-      heat: heatLevel(entry.outflowPaise, outs)
-    });
+    cells.set(Number(entry.date.slice(8, 10)), { netPaise: entry.inflowPaise - entry.outflowPaise });
   }
   const dayTotals = daily.find((entry) => entry.date === date);
 
@@ -270,15 +265,14 @@ export function TransactionsCalendar({
       month={month}
       today={today}
       onMonthChange={onMonthChange}
-      subtitle="Money out by day. Pick a day to see it."
-      totalPaise={outs.reduce((sum, value) => sum + value, 0)}
+      subtitle="What each day came to: money in less money out. Pick a day to see it."
       cells={cells}
       selectedDay={day}
       onSelectDay={(next) => setPicked({ month, day: next })}
       legend={
         <>
-          <HeatKey>Less to more spent</HeatKey>
-          <LegendKey tone="in">Money in</LegendKey>
+          <LegendKey tone="gain">More in than out</LegendKey>
+          <LegendKey tone="loss">More out than in</LegendKey>
           <LegendKey tone="today">Today</LegendKey>
         </>
       }
@@ -301,8 +295,9 @@ export function TransactionsCalendar({
           )}
           <CalendarSums
             rows={[
-              { label: "Money out this day", paise: dayTotals?.outflowPaise ?? 0 },
-              { label: "Money in this day", paise: dayTotals?.inflowPaise ?? 0 }
+              { label: "Money in", paise: dayTotals?.inflowPaise ?? 0 },
+              { label: "Money out", paise: dayTotals?.outflowPaise ?? 0 },
+              { label: "Net this day", paise: (dayTotals?.inflowPaise ?? 0) - (dayTotals?.outflowPaise ?? 0), signed: true }
             ]}
           />
           {(dayTotals?.count ?? 0) > 0 && (

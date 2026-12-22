@@ -26,8 +26,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
   date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
   filters show, undo after delete, add again, and multi-select delete. Money out, Money in and Net above the
-  list cover this month, or the dates you set. **Calendar** shows the same filters as a month: what went out
-  each day, shaded by how much, with money in beneath it, and a day's transactions beside it.
+  list cover this month, or the dates you set. **Calendar** shows the same filters as a month: what each day
+  came to, money in less money out, green when ahead and red when behind, and a day's transactions beside it.
 - **Refunds** tied to the purchase they came from, so money back reduces that purchase's category instead of
   counting as income.
 - **Self transfers** between your own accounts move both balances and count as neither spending nor income.
