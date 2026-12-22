@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import "../design/landing.css";
 import { RupeeMark } from "../money-art";
 import { prefersReducedMotion } from "../motion";
-import { SignInForm } from "../sign-in-form";
+import { AUTH_COPY, SignInForm, type AuthMode } from "../sign-in-form";
 
 type Row = { name: string; value: string; detail?: string };
 type Chapter = { id: string; title: string; body: string; rows: Row[] };
@@ -87,6 +87,7 @@ export default function Landing({ onSignedIn, sessionEnded = false }: { onSigned
   const email = useRef<HTMLInputElement>(null);
   const [film] = useState(filmAllowed);
   const [playing, setPlaying] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("sign-in");
 
   /* Sent here because a session ran out mid-use: the form is already on screen, so only the
      cursor needs putting in it. */
@@ -125,19 +126,19 @@ export default function Landing({ onSignedIn, sessionEnded = false }: { onSigned
           <div className="landing-words">
             <h1>Every rupee the household has, owes and spends</h1>
             <p>
-              Accounts and cards, the month’s spending, loans and EMIs, investments and trips, in one place. For a few
-              people, by invitation.
+              Accounts and cards, the month’s spending, loans and EMIs, investments and trips, in one place. Each
+              person’s money is theirs alone.
             </p>
           </div>
 
           <div className="landing-form" id="sign-in">
-            <h2>Sign in</h2>
+            <h2>{AUTH_COPY[authMode].heading}</h2>
             <p role={sessionEnded ? "status" : undefined}>
-              {sessionEnded
+              {sessionEnded && authMode === "sign-in"
                 ? "Your session ended, so nothing after that point was saved. Sign in to carry on."
-                : "Use the email your account was made with."}
+                : AUTH_COPY[authMode].lead}
             </p>
-            <SignInForm ref={email} onSignedIn={onSignedIn} />
+            <SignInForm ref={email} onSignedIn={onSignedIn} mode={authMode} onModeChange={setAuthMode} />
           </div>
         </div>
 

@@ -16,6 +16,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 
 ### Every day
 
+- **Create account** from the sign-in page: anyone with the link can make one with a name, email and password,
+  and is signed straight in to a ledger that is theirs alone.
 - **Overview**: available cash on a seal that fills in as the month goes, card outstanding, outflow and inflow,
   the month's spending mix, budget guardrails, cashflow, net worth, asset allocation and an emergency-fund
   runway. A bell lists only what needs attention: a card near your own alert level, an EMI, bill, AutoPay or
@@ -118,7 +120,11 @@ is decided by a single environment variable, `DATABASE_URL`.
 
 ### Accounts and privacy
 
-There is no sign-up. An account exists only because the owner made one:
+Anyone with the link can make an account: **Create account** on the sign-in page asks for a name, an email and
+a password of at least 12 characters, and signs them straight in with the same default Types every account
+starts with. To keep a script from filling the database, one address can try five times an hour and the whole
+site accepts twenty new accounts an hour; the second count is kept in the database, so it holds across server
+instances. The owner can still make one from a terminal:
 
 ```bash
 node server/account.ts create someone@example.com
@@ -312,6 +318,7 @@ Two ways to share it, and they are not the same.
 **Their own copy.** Cloning this repo on another computer and running the steps above creates a brand-new, empty
 database on that machine. Nothing is shared or synced with any other install.
 
-**An account on yours.** Create one with `node server/account.ts create them@example.com`. They sign in to the
-same deployment and see only their own rows. Never hand anyone the `DATABASE_URL` itself: the application
-connects as a role that bypasses row-level security, so that string reads and writes everyone's money.
+**An account on yours.** Send them the link: they make their own with Create account on the sign-in page, or you
+make one with `node server/account.ts create them@example.com`. They sign in to the same deployment and see only
+their own rows. Never hand anyone `DATABASE_URL` or `DATABASE_ADMIN_URL`: they are passwords to the database, and
+the admin one bypasses row-level security, so it reads and writes everyone's money.

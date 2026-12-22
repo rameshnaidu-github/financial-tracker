@@ -486,10 +486,15 @@ async function schemaIsCurrent(): Promise<boolean> {
  * callable for anyone, and it is called wherever an account is made.
  */
 export async function seedPerson(userId: string): Promise<void> {
-  await runAsUserAsync(userId, async () => {
+  const seed = async () => {
     await seedTaxonomy();
     await seedSettings();
-  });
+  };
+  // Already that person -- a sign-up, inside its own request transaction -- stay in this scope:
+  // a fresh one has no connection, so the inserts would go out on the pool, where finance_app has
+  // not been told whose rows they are and row-level security refuses every one.
+  if (requestUser.getStore()?.id === userId) return seed();
+  await runAsUserAsync(userId, seed);
 }
 
 /**

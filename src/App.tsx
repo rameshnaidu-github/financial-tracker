@@ -62,7 +62,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
-import { SignInForm } from "./sign-in-form";
+import { SignInForm, type AuthMode } from "./sign-in-form";
 import { Api, SESSION_ENDED_EVENT, withoutCleared } from "./api";
 import { AutopayCalendar, LoanCalendar, TransactionsCalendar } from "./schedule-calendars";
 import { AccountMark, BrandChoicesProvider, BrandMark, BrandPicker, LoanMark, MerchantMark } from "./brand-logo";
@@ -879,10 +879,10 @@ const TRANSACTION_PAGE_SIZE = 10;
 
 /**
  * Everything the application does needs a person, so nothing is rendered until there is one.
- * There is no sign-up here on purpose: D5 is invite only, and accounts are made with
- * `node server/account.ts create <email>`.
+ * Somebody without an account makes one here; the form switches between the two.
  */
 function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
+  const [mode, setMode] = useState<AuthMode>("sign-in");
   return (
     <div className="sign-in-page">
       {/* The month's own seal, at the size of the wall: the first thing the app shows you is
@@ -893,8 +893,8 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
       <div className="sign-in-panel">
         <RupeeMark />
         <h1>Financial Tracker</h1>
-        <p className="sign-in-lead">Sign in to see your money.</p>
-        <SignInForm onSignedIn={onSignedIn} autoFocus />
+        <p className="sign-in-lead">{mode === "create" ? "Make an account to keep track of your money." : "Sign in to see your money."}</p>
+        <SignInForm onSignedIn={onSignedIn} autoFocus mode={mode} onModeChange={setMode} />
       </div>
     </div>
   );
