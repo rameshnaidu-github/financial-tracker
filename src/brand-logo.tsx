@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
-import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand, type Brand } from "../shared/brands";
+import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand, type Brand, type BrandKind } from "../shared/brands";
 import type { Account, AccountType, AutopaySubscription } from "./types";
 import { IconGlyph } from "./icons";
 import { CalendarClock, CreditCard, Landmark, Utensils } from "./ui-icons";
@@ -16,6 +16,20 @@ type BrandChoices = {
 };
 
 const BrandChoicesContext = createContext<BrandChoices>({ accounts: new Map(), subscriptions: new Map() });
+
+/** The Logo picker's groups, in the order they are listed. */
+const KIND_LABELS: Record<BrandKind, string> = {
+  bank: "Banks",
+  card: "Cards & payments",
+  invest: "Investing",
+  insurance: "Insurance",
+  bills: "Phone, power & fuel",
+  service: "Subscriptions",
+  shop: "Shopping",
+  food: "Food & groceries",
+  travel: "Travel & movies",
+  health: "Health & fitness"
+};
 
 export function BrandChoicesProvider({
   accounts,
@@ -109,17 +123,15 @@ export function BrandPicker({
   /** The name typed so far, which the automatic choice is guessed from. */
   name: string;
   /** The brands offered first: a bank form lists banks and cards before services. */
-  kinds: Brand["kind"][];
+  kinds: BrandKind[];
   onChange: (value: string | null) => void;
 }) {
   const guessed = guessBrand(name);
   const shown = resolveBrand(value, name);
-  const groups: Array<{ label: string; brands: Brand[] }> = [
-    { label: "Banks", brands: BRANDS.filter((brand) => brand.kind === "bank") },
-    { label: "Cards", brands: BRANDS.filter((brand) => brand.kind === "card") },
-    { label: "Services", brands: BRANDS.filter((brand) => brand.kind === "service") },
-    { label: "Shopping & food", brands: BRANDS.filter((brand) => brand.kind === "shop") }
-  ];
+  const groups = (Object.keys(KIND_LABELS) as BrandKind[]).map((kind) => ({
+    label: KIND_LABELS[kind],
+    brands: BRANDS.filter((brand) => brand.kind === kind)
+  }));
   const ordered = [
     ...groups.filter((group) => group.brands.some((brand) => kinds.includes(brand.kind))),
     ...groups.filter((group) => !group.brands.some((brand) => kinds.includes(brand.kind)))

@@ -11,6 +11,7 @@
 //   url:<address>    A PNG the brand publishes itself. With a `crop`, written as an SVG that shows
 //                    only that square of it.
 //   drawn            Drawn by hand in public/brands/; left alone here.
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { BRANDS } from "../shared/brands.ts";
@@ -20,6 +21,7 @@ const SIMPLE_ICONS = "https://cdn.jsdelivr.net/npm/simple-icons@16.41.0";
 const MIN_PIXELS = 32;
 const out = path.resolve(import.meta.dirname, "../public/brands");
 const only = new Set(process.argv.slice(2));
+const MAX_PIXELS = 128;
 
 async function get(url) {
   const response = await fetch(url, {
@@ -122,7 +124,13 @@ for (const brand of BRANDS) {
       continue;
     }
     if (best.width < MIN_PIXELS) throw new Error(`largest is ${best.width}px`);
-    await writeFile(path.join(out, `${brand.key}.${brand.file}`), best.bytes);
+    const file = path.join(out, `${brand.key}.${brand.file}`);
+    await writeFile(file, best.bytes);
+    // Nothing shows a logo past 32px, 96 pixels on the sharpest screen, and an app icon comes at 512:
+    // keep 128. sips ships with macOS; elsewhere the file stays full size.
+    if (best.width > MAX_PIXELS && process.platform === "darwin") {
+      execFileSync("sips", ["-Z", String(MAX_PIXELS), file], { stdio: "ignore" });
+    }
     console.log(`${brand.key}: ${best.width}px`);
   } catch (error) {
     failed.push(`${brand.key}: ${error.message}`);

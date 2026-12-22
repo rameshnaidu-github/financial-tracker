@@ -66,7 +66,7 @@ import { SignInForm } from "./sign-in-form";
 import { Api, SESSION_ENDED_EVENT, withoutCleared } from "./api";
 import { AutopayCalendar, LoanCalendar, TransactionsCalendar } from "./schedule-calendars";
 import { AccountMark, BrandChoicesProvider, BrandMark, BrandPicker, LoanMark, MerchantMark } from "./brand-logo";
-import { resolveBrand } from "../shared/brands";
+import { guessBrand, resolveBrand } from "../shared/brands";
 import {
   MONTH_CHOICES,
   currentMonth,
@@ -10372,8 +10372,9 @@ function InsuranceCard({
     <article className="loan-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon">
-            <IconGlyph name={insuranceKindIcon(policy.kind)} size={18} />
+          <span className="loan-icon brand-slot">
+            {/* The insurer, read from the policy's name: "Star Health family floater" is Star Health. */}
+            <BrandMark brand={guessBrand(policy.name)} size={32} fallback={<IconGlyph name={insuranceKindIcon(policy.kind)} size={18} />} />
           </span>
           <div>
             <strong>{policy.name}</strong>
@@ -10906,7 +10907,7 @@ function SubscriptionForm({
         Name
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Netflix, Spotify..." required />
       </label>
-      <BrandPicker value={logo} name={name} kinds={["service", "shop"]} onChange={setLogo} />
+      <BrandPicker value={logo} name={name} kinds={["service", "bills", "insurance"]} onChange={setLogo} />
       <label>
         Amount
         <input value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="₹0" inputMode="decimal" required />
