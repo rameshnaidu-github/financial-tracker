@@ -15,7 +15,6 @@ import {
   NEUTRAL_BEHAVIORS,
   OTHER_INCOME_SUBCATEGORY_ID,
   MUTUAL_FUNDS_SUBCATEGORY_ID,
-  PAYOUT_INVESTMENT_TYPES,
   builtInInvestmentType,
   holdingIsOfKind,
   isPayoutInvestmentType,
@@ -1906,32 +1905,17 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
 }
 
 export async function deleteInvestment(id: string) {
-  // The credits a paying holding wrote into the bank were never entered by hand, so they go with
-  // it. A SIP is the opposite -- the owner recorded it, and it stays whatever happens here.
-  const credits = asRecords<{ transaction_id: string }>(
-    (await db
-      .prepare(
-        `SELECT ip.transaction_id
-         FROM investment_payments ip
-         JOIN transactions t ON t.id = ip.transaction_id AND t.user_id = ip.user_id
-         JOIN investments iv ON iv.id = ip.investment_id AND iv.user_id = ip.user_id
-         WHERE ip.investment_id = ? AND ip.user_id = ? AND t.direction = 'inflow'
-           AND iv.type IN (${PAYOUT_INVESTMENT_TYPES.map(() => "?").join(", ")})`
-      )
-      .all(id, currentUserId(), ...PAYOUT_INVESTMENT_TYPES))
+  /*
+   * Only the holding goes. The interest a paying holding credited into the bank really arrived
+   * there, so it stays in Transactions and in the balance: a deposit is usually removed once it
+   * has matured, and taking its past interest with it would leave the bank's history no longer
+   * matching its statement. Each credit keeps the holding's name as its merchant, so it still
+   * says where it came from; only the link to the holding (investment_payments) goes, by cascade.
+   * A SIP payment was always the owner's own record and stays for the same reason.
+   */
+  const changed = Number(
+    (await db.prepare("DELETE FROM investments WHERE id = ? AND user_id = ?").run(id, currentUserId())).changes
   );
-
-  let changed = 0;
-  await transaction(async () => {
-    for (const credit of credits) {
-      (await db
-        .prepare("DELETE FROM transactions WHERE id = ? AND user_id = ?")
-        .run(credit.transaction_id, currentUserId()));
-    }
-    changed = Number(
-      (await db.prepare("DELETE FROM investments WHERE id = ? AND user_id = ?").run(id, currentUserId())).changes
-    );
-  });
   if (changed === 0) {
     throw notFound("Investment not found.");
   }
@@ -3363,6 +3347,84 @@ export async function summarizeTransactions(query: TransactionQuery = {}): Promi
       .get(SELF_TRANSFER_SUBCATEGORY_ID, SELF_TRANSFER_SUBCATEGORY_ID, ...params))
   );
   return { count: row.count, outflowPaise: row.outflow ?? 0, inflowPaise: row.inflow ?? 0 };
+}
+
+export type DailyTotals = TransactionTotals & { date: string };
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Money out and Money in for each day between two dates: what the Transactions calendar draws.
+ *
+ * The same filters and the same rule as the totals above, grouped by day, so the days of a month
+ * always add up to the Money out and Money in tiles over it. Days with nothing are left out.
+ */
+export async function summarizeTransactionsByDay(query: TransactionQuery): Promise<DailyTotals[]> {
+  if (!query.from || !query.to || !ISO_DAY.test(query.from) || !ISO_DAY.test(query.to)) {
+    throw badRequest("A calendar needs a From and a To date.");
+  }
+  const { where, params } = buildTransactionFilters(query);
+  const rows = asRecords<{ date: string; count: number; outflow: number | null; inflow: number | null }>(
+    (await db
+      .prepare(
+        `SELECT t.date AS date, COUNT(*) AS count,
+                SUM(CASE WHEN t.direction = 'outflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS outflow,
+                SUM(CASE WHEN t.direction = 'inflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS inflow
+         FROM transactions t
+         ${where}
+         GROUP BY t.date
+         ORDER BY t.date`
+      )
+      .all(SELF_TRANSFER_SUBCATEGORY_ID, SELF_TRANSFER_SUBCATEGORY_ID, ...params))
+  );
+  return rows.map((row) => ({
+    date: String(row.date).slice(0, 10),
+    count: Number(row.count),
+    outflowPaise: Number(row.outflow ?? 0),
+    inflowPaise: Number(row.inflow ?? 0)
+  }));
+}
+
+export type ScheduledPayment = {
+  date: string;
+  loanId: string | null;
+  subscriptionId: string | null;
+  amountPaise: number;
+};
+
+/**
+ * The EMIs and AutoPay debits recorded between two dates, each with the loan or subscription it
+ * paid: how the AutoPay, Loans and EMI calendars tell a day that was paid from one that was missed.
+ *
+ * Only an EMI counts for a loan, not a prepayment: paying extra in a month is not that month's
+ * instalment. A card EMI's instalment is charged when its card bill is paid, which is a loan
+ * payment like any other, so it is here too.
+ */
+export async function listScheduledPayments(from: string, to: string): Promise<ScheduledPayment[]> {
+  if (!ISO_DAY.test(from) || !ISO_DAY.test(to)) {
+    throw badRequest("Payments need a From and a To date.");
+  }
+  const rows = asRecords<{ date: string; loan_id: string | null; subscription_id: string | null; amount_paise: number }>(
+    (await db
+      .prepare(
+        `SELECT t.date, lp.loan_id, NULL AS subscription_id, t.amount_paise
+         FROM loan_payments lp JOIN transactions t ON t.id = lp.transaction_id AND t.user_id = lp.user_id
+         WHERE lp.user_id = ? AND lp.payment_type = 'emi' AND t.date >= ? AND t.date <= ?
+         UNION ALL
+         SELECT t.date, NULL AS loan_id, ap.subscription_id, t.amount_paise
+         FROM autopay_payments ap JOIN transactions t ON t.id = ap.transaction_id AND t.user_id = ap.user_id
+         WHERE ap.user_id = ? AND t.date >= ? AND t.date <= ?`
+      )
+      .all(currentUserId(), from, to, currentUserId(), from, to))
+  );
+  return rows
+    .map((row) => ({
+      date: String(row.date).slice(0, 10),
+      loanId: row.loan_id ?? null,
+      subscriptionId: row.subscription_id ?? null,
+      amountPaise: Number(row.amount_paise)
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /**

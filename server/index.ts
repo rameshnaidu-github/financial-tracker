@@ -90,6 +90,8 @@ import {
   listTransactions,
   listMerchants,
   summarizeTransactions,
+  summarizeTransactionsByDay,
+  listScheduledPayments,
   listVacations,
   saveBatch,
   updateAccount,
@@ -587,6 +589,26 @@ app.get("/api/transactions/totals", async (request) => {
     from: blankToUndefined(query.from),
     to: blankToUndefined(query.to)
   });
+});
+
+// The Transactions calendar: Money out and Money in per day, under the same filters as the list.
+app.get("/api/transactions/daily", async (request) => {
+  const query = request.query as Record<string, string | undefined>;
+  return summarizeTransactionsByDay({
+    accountId: blankToUndefined(query.accountId),
+    typeId: blankToUndefined(query.typeId),
+    subcategoryId: blankToUndefined(query.subcategoryId),
+    status: blankToUndefined(query.status),
+    search: blankToUndefined(query.search),
+    from: blankToUndefined(query.from),
+    to: blankToUndefined(query.to)
+  });
+});
+
+// The AutoPay, Loans and EMI calendars: which instalments and debits were recorded, and when.
+app.get("/api/scheduled-payments", async (request) => {
+  const query = request.query as { from?: string; to?: string };
+  return listScheduledPayments(query.from ?? "", query.to ?? "");
 });
 
 app.get("/api/merchants", async () => listMerchants());
