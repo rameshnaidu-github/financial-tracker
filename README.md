@@ -26,7 +26,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
   date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
   filters show, undo after delete, add again, and multi-select delete. Money out, Money in and Net above the
-  list cover this month, or the dates you set.
+  list cover this month, or the dates you set. **Calendar** shows the same filters as a month: what went out
+  each day, shaded by how much, with money in beneath it, and a day's transactions beside it.
 - **Refunds** tied to the purchase they came from, so money back reduces that purchase's category instead of
   counting as income.
 - **Self transfers** between your own accounts move both balances and count as neither spending nor income.
@@ -39,7 +40,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Reports**: inflow, outflow and savings, an outflow mix, per-Type breakdowns, week-, month- and year-on-year
   trends, and budget against actual for each SubType.
 - **AutoPay**: subscriptions that come out monthly, quarterly or yearly until an end date, paid from the
-  account you choose, only when it can cover them, and never back-dated.
+  account you choose, only when it can cover them, and never back-dated. A month calendar shows the day each
+  one leaves the bank: taken, still to come, or not taken.
 - **Insurance**: each policy's kind, number, dates, cadence and premium, paid by the same rules as AutoPay,
   with a warning on the card and in the bell before cover ends (30 days by default, set in Profile).
 - **Vacations**: tag a spend to a trip and it counts as normal spending while also adding up under the trip,
@@ -52,7 +54,8 @@ is decided by a single environment variable, `DATABASE_URL`.
   match your statement as a transaction of its own, which counts as neither spending nor income. Any account
   can be the default for new transactions.
 - **Loans and card EMIs**: a suggested EMI, the interest and principal of each payment on a reducing balance,
-  months left and the closure month. Paying a card bill settles that month's instalment of the EMIs on it, in
+  months left and the closure month. A month calendar shows when each instalment falls and whether it has been
+  paid; a missed loan EMI can be recorded from its day. Paying a card bill settles that month's instalment of the EMIs on it, in
   one ledger entry. Loans group into Active and Closed by what is still owed, and deleting one keeps every
   payment made towards it.
 - **Money lent**: who, how much and from which account; repayments come off what they owe. Neither counts as
@@ -63,6 +66,7 @@ is decided by a single environment variable, `DATABASE_URL`.
   - Gold is counted in grams (24K or 22K) and stocks in shares, valued at prices you set; **Update prices**
     shows each new value before you save.
   - Post Office schemes, fixed deposits and bonds credit their bank on schedule and show interest earned.
+    Removing one, once it has matured, leaves the interest it paid in Transactions and in the bank.
   - Any other holding can pay an income (rent, dividends, a fund's IDCW) monthly, quarterly, half-yearly or
     yearly. It is credited to the bank you choose as income from its next pay day, and the card shows what has
     come in.

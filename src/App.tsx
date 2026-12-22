@@ -64,6 +64,7 @@ import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
 import { SignInForm } from "./sign-in-form";
 import { Api, SESSION_ENDED_EVENT, withoutCleared } from "./api";
+import { AutopayCalendar, LoanCalendar, TransactionsCalendar } from "./schedule-calendars";
 import {
   MONTH_CHOICES,
   currentMonth,
@@ -99,7 +100,7 @@ import {
 import { IconGlyph } from "./icons";
 import { WHATS_NEW, hasUnreadNews, newestNewsDate, type NewsEntry } from "./whats-new";
 import { NewsList } from "./whats-new-view";
-import { adjustmentDirection, adjustmentShiftPaise } from "./adjustment";
+import { adjustmentDirection, adjustmentShiftPaise, savedDirection, savedKind } from "./adjustment";
 import { flushSync } from "react-dom";
 import { leaveOnUnmount, markArrival, prefersReducedMotion, useCountUp, useExitRef, useScrollReveal } from "./motion";
 import { MonthlyStory, StoryMark, useMonthlyStory } from "./monthly-story";
@@ -802,6 +803,16 @@ const legacyPagePaths: Record<string, Page> = { "/card-emis": "cardEmis" };
  * The dates the Transactions tiles add up: the reader's own From and To when they set either,
  * otherwise the whole of `month`, first day to last.
  */
+const LEDGER_VIEW_KEY = "ft.transactions.view";
+
+function readStoredLedgerView() {
+  try {
+    return window.localStorage.getItem(LEDGER_VIEW_KEY);
+  } catch {
+    return null;
+  }
+}
+
 function transactionTileRange(month: string, from?: string, to?: string) {
   if (from || to) return { from: from || undefined, to: to || undefined };
   const [year, monthNumber] = month.split("-").map(Number);
@@ -2898,7 +2909,7 @@ function TransactionEntryForm({
       }
       /* An instalment filed under Expense is still an instalment: it carries the EMI kind, which
          is what lets the server link it to the EMI and take it off the outstanding. */
-      const kind = lending?.kind ?? (isExpenseEmiSelected ? "emi" : kindForBehavior(behavior));
+      const kind = lending?.kind ?? (isExpenseEmiSelected ? "emi" : savedKind(behavior));
       const payload: CreateTransactionPayload = {
         batchId: batchId || undefined,
         date: form.date,
@@ -2909,7 +2920,7 @@ function TransactionEntryForm({
         typeId: form.typeId || undefined,
         subcategoryId: behavior === "card_payment" ? undefined : subcategoryId || undefined,
         amountPaise: parseAmountToPaise(form.amount),
-        direction: lending?.direction ?? directionForBehavior(behavior),
+        direction: lending?.direction ?? savedDirection(behavior),
         kind,
         transferAccountId:
           behavior === "card_payment" || isSelfTransferSelected ? form.transferAccountId : undefined,
@@ -3003,11 +3014,15 @@ function TransactionEntryForm({
           }
           required
         >
-          {categoryTypes.map((type) => (
-            <option key={type.id} value={type.id}>
-              {type.name}
-            </option>
-          ))}
+          {/* No Adjustment here: a correction needs a sign, and the account's own Adjust balance
+              field asks for one. Picked here it could only ever be guessed. */}
+          {categoryTypes
+            .filter((type) => type.behavior !== "adjustment")
+            .map((type) => (
+              <option key={type.id} value={type.id}>
+                {type.name}
+              </option>
+            ))}
         </select>
       </label>
       <label>
@@ -3460,6 +3475,23 @@ function TransactionsPage({
   const [subcategoryId, setSubcategoryId] = useState(() => initialFilters.get("subcategoryId") ?? "");
   const [from, setFrom] = useState(() => initialFilters.get("from") ?? "");
   const [to, setTo] = useState(() => initialFilters.get("to") ?? "");
+  /* List or Calendar, remembered on this device: someone who reads their month as a calendar
+     should not have to switch to it every visit. */
+  const [ledgerView, setLedgerViewState] = useState<"list" | "calendar">(() =>
+    readStoredLedgerView() === "calendar" ? "calendar" : "list"
+  );
+  const inCalendar = ledgerView === "calendar";
+  function setLedgerView(view: "list" | "calendar") {
+    setLedgerViewState(view);
+    try {
+      window.localStorage.setItem(LEDGER_VIEW_KEY, view);
+    } catch {
+      /* Storage refused (private mode): the choice holds for this visit, which is enough. */
+    }
+  }
+  /* The month the calendar shows. The tiles follow it, so the three figures above the calendar
+     are always the month below them. */
+  const [calendarMonth, setCalendarMonth] = useState(currentMonth);
   // Which rows are ticked for deleting together. Ids rather than indexes, so a reload or a filter
   // change cannot turn a tick into a different transaction.
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -3499,8 +3531,12 @@ function TransactionsPage({
    * still counts the whole list.
    */
   const [tileTotals, setTileTotals] = useState<typeof transactionTotals>(null);
-  const tileMonth = currentMonth();
-  const tileRange = transactionTileRange(tileMonth, rangeIsValid ? from : "", rangeIsValid ? to : "");
+  const tileMonth = inCalendar ? calendarMonth : currentMonth();
+  const tileRange = transactionTileRange(
+    tileMonth,
+    !inCalendar && rangeIsValid ? from : "",
+    !inCalendar && rangeIsValid ? to : ""
+  );
 
   const loadPage = useCallback(async (offset = 0, append = false) => {
     const pageSize = offset === 0 ? INITIAL_TRANSACTION_LIMIT : TRANSACTION_PAGE_SIZE;
@@ -3525,7 +3561,10 @@ function TransactionsPage({
         Api.transactions({ ...filters, limit: pageSize + 1, offset }),
         offset === 0 ? Api.transactionTotals(filters) : Promise.resolve(null),
         offset === 0
-          ? Api.transactionTotals({ ...filters, ...transactionTileRange(tileMonth, filters.from, filters.to) })
+          ? Api.transactionTotals({
+              ...filters,
+              ...(inCalendar ? transactionTileRange(tileMonth) : transactionTileRange(tileMonth, filters.from, filters.to))
+            })
           : Promise.resolve(null)
       ]);
       if (totals) setTransactionTotals(totals);
@@ -3538,7 +3577,7 @@ function TransactionsPage({
       setLoadingTransactions(false);
       setLoadingMoreTransactions(false);
     }
-  }, [from, rangeIsValid, search, selectedAccountId, showNotice, statusFilter, subcategoryId, tileMonth, to, typeId]);
+  }, [from, inCalendar, rangeIsValid, search, selectedAccountId, showNotice, statusFilter, subcategoryId, tileMonth, to, typeId]);
 
   useEffect(() => {
     setEditDraft(null);
@@ -3815,7 +3854,7 @@ function TransactionsPage({
       const selectedType = categoryTypes.find((type) => type.id === editDraft.typeId);
       const behavior = selectedType?.behavior ?? behaviorForKind(editDraft.kind);
       const lending = lendingMovement(editDraft.subcategoryId);
-      const kind = lending?.kind ?? kindForBehavior(behavior);
+      const kind = lending?.kind ?? savedKind(behavior);
       /* A lending keeps the loan it was written for, and only that one: a repayment changed into
          Lent must not start claiming to be the loan's own lending. */
       const original = transactions.find((item) => item.id === editDraft.id);
@@ -3843,7 +3882,8 @@ function TransactionsPage({
         typeId: editDraft.typeId,
         subcategoryId: behavior === "card_payment" ? "" : editDraft.subcategoryId,
         amountPaise,
-        direction: lending?.direction ?? directionForBehavior(behavior),
+        /* An adjustment keeps the way it already moved the balance; see savedDirection. */
+        direction: lending?.direction ?? savedDirection(behavior, original?.direction),
         kind,
         transferAccountId:
           behavior === "card_payment" || editDraft.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID
@@ -4145,13 +4185,22 @@ function TransactionsPage({
       )}
 
       <div className="ledger-result-summary">
-        <span>
-          Showing {visibleTransactions.length}
-          {shownTotals && shownTotals.count > visibleTransactions.length ? ` of ${shownTotals.count}` : ""}{" "}
-          transaction{(shownTotals?.count ?? visibleTransactions.length) === 1 ? "" : "s"}
-          {selectedAccount ? ` for ${selectedAccount.name}` : ""}
-        </span>
-        {hasMoreTransactions && <small>More history available</small>}
+        <div className="mix-switch ledger-view-switch" role="group" aria-label="Show transactions as">
+          {(["list", "calendar"] as const).map((view) => (
+            <button key={view} type="button" aria-pressed={ledgerView === view} onClick={() => setLedgerView(view)}>
+              {view === "list" ? "List" : "Calendar"}
+            </button>
+          ))}
+        </div>
+        {!inCalendar && (
+          <span>
+            Showing {visibleTransactions.length}
+            {shownTotals && shownTotals.count > visibleTransactions.length ? ` of ${shownTotals.count}` : ""}{" "}
+            transaction{(shownTotals?.count ?? visibleTransactions.length) === 1 ? "" : "s"}
+            {selectedAccount ? ` for ${selectedAccount.name}` : ""}
+          </span>
+        )}
+        {!inCalendar && hasMoreTransactions && <small>More history available</small>}
         {/*
           * Export sits with the line that says what is being shown, because that is exactly what
           * it writes out. It is hidden at phone width: a spreadsheet is opened at a desk, which
@@ -4167,7 +4216,7 @@ function TransactionsPage({
         </a>
       </div>
 
-      {shownTotals && shownTotals.count > 0 && shownTileTotals && (
+      {shownTileTotals && (inCalendar || (shownTotals && shownTotals.count > 0)) && (
         /*
          * The three figures are tiles, the same ones Budget Planner leads with.
          *
@@ -4183,7 +4232,7 @@ function TransactionsPage({
          */
         <section className="ledger-totals-tiles" aria-live="polite">
           <h3 className="ledger-totals-label">
-            {from || to
+            {(from || to) && !inCalendar
               ? search.trim()
                 ? `Total for “${search.trim()}”`
                 : "Total for these filters"
@@ -4268,6 +4317,27 @@ function TransactionsPage({
         </div>
       )}
 
+      {inCalendar && (
+        <TransactionsCalendar
+          month={calendarMonth}
+          onMonthChange={setCalendarMonth}
+          filters={{
+            accountId: selectedAccountId || undefined,
+            search: search || undefined,
+            typeId: typeId || undefined,
+            subcategoryId: subcategoryId || undefined,
+            status: statusFilter || undefined
+          }}
+          refreshKey={refreshKey}
+          onShowInList={(date) => {
+            setFrom(date);
+            setTo(date);
+            setLedgerView("list");
+          }}
+        />
+      )}
+
+      {!inCalendar && (
       <div className="ledger-list">
         {loadingTransactions && visibleTransactions.length === 0 ? (
           <PanelLoader label="Loading transactions" />
@@ -4373,7 +4443,8 @@ function TransactionsPage({
           ))
         )}
       </div>
-      {visibleTransactions.length > 0 && (
+      )}
+      {!inCalendar && visibleTransactions.length > 0 && (
         <div className="ledger-pagination">
           <span>
             {hasMoreTransactions
@@ -7395,6 +7466,8 @@ function LoansPage({
   const [adding, setAdding] = useState(false);
   const [lending, setLending] = useState(false);
   const [editingLent, setEditingLent] = useState<LentLoan | null>(null);
+  /* A missed instalment picked on the calendar, being recorded. */
+  const [recordingEmi, setRecordingEmi] = useState<{ loan: Loan; date: string } | null>(null);
   /*
    * Still owing, and finished with. The owner asked for the two to stand apart.
    *
@@ -7518,6 +7591,15 @@ function LoansPage({
         />
       </section>
 
+      {/* When each instalment falls this month, and whether it has been paid. */}
+      {activeLoans.length > 0 && (
+        <LoanCalendar
+          loans={loans}
+          kind={isCardEmi ? "card-emi" : "loan"}
+          onRecord={isCardEmi ? undefined : (loan, date) => setRecordingEmi({ loan, date })}
+        />
+      )}
+
       {/* The Accounts page's shape, which the owner asked every list page to wear: the cards are
           the page rather than the contents of a panel on it, grouped under named headings, with
           the chart in a column beside them. A loan and an EMI differ only in where the thing was
@@ -7592,6 +7674,22 @@ function LoansPage({
           <EmptyState text={`${isCardEmi ? "EMI" : "Loan"} needs a Type with Loan behavior. Add one in Categories first.`} />
         )}
       </FormDialog>
+      )}
+
+      {recordingEmi && (
+        <FormDialog title={`Record ${recordingEmi.loan.name} EMI`} onClose={() => setRecordingEmi(null)}>
+          <RecordEmiForm
+            loan={recordingEmi.loan}
+            dueDate={recordingEmi.date}
+            bankAccounts={bankAccounts}
+            onCancel={() => setRecordingEmi(null)}
+            onSaved={async (message) => {
+              setRecordingEmi(null);
+              await refresh();
+              showNotice(message);
+            }}
+          />
+        </FormDialog>
       )}
 
       {lending && (
@@ -8063,6 +8161,94 @@ function LentLoanForm({
   );
 }
 
+/**
+ * Records one missed loan instalment, from the Loans calendar.
+ *
+ * The same row Record would make under Loan, EMI, linked to the loan so its balance and interest
+ * move; asked for here only because a loan, unlike a card EMI, does not say which bank it is
+ * paid from.
+ */
+function RecordEmiForm({
+  loan,
+  dueDate,
+  bankAccounts,
+  onSaved,
+  onCancel
+}: {
+  loan: Loan;
+  dueDate: string;
+  bankAccounts: Account[];
+  onSaved: (message: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [amount, setAmount] = useState(amountInputFromPaise(loan.monthlyEmiPaise));
+  const [paidOn, setPaidOn] = useState(dueDate > todayISO() ? todayISO() : dueDate);
+  const [accountId, setAccountId] = useState(bankAccounts[0]?.id ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const amountPaise = parseAmountToPaise(amount);
+      await Api.createTransaction({
+        date: paidOn,
+        accountId,
+        method: "bank_transfer",
+        merchant: loan.name,
+        typeId: "type_loan",
+        subcategoryId: EMI_SUBCATEGORY_ID,
+        amountPaise,
+        direction: "outflow",
+        kind: "emi",
+        loanId: loan.id,
+        loanPaymentType: "emi"
+      });
+      await onSaved(`${formatINRWhole(amountPaise)} EMI recorded for ${loan.name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record the EMI.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="stack-form loan-form" onSubmit={submit}>
+      <label>
+        Amount
+        <input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" required />
+      </label>
+      <label>
+        Paid on
+        <input type="date" min={EARLIEST_DATE} max={todayISO()} value={paidOn} onChange={(event) => setPaidOn(event.target.value)} required />
+      </label>
+      <label>
+        From account
+        <select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
+          {bankAccounts.length === 0 && <option value="">Add a bank account first</option>}
+          {bankAccounts.map((account) => (
+            <option key={account.id} value={account.id}>
+              {account.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <small className="field-hint">Saved as Loan, EMI, and taken off what is left on the loan.</small>
+      {error && <p className="form-error">{error}</p>}
+      <div className="entry-form-actions">
+        <button type="submit" className="primary-action" disabled={saving || !accountId}>
+          {saving ? "Saving..." : "Record"}
+        </button>
+        <button type="button" className="secondary-action" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function LoanCard({
   loan,
   onEdit,
@@ -8249,7 +8435,12 @@ function InvestmentsPage({
   function remove(investment: Investment) {
     requestConfirm({
       message: "Remove this investment?",
-      detail: `${investment.name} will be removed from your portfolio.`,
+      /* Said out loud because it used to be otherwise: removing a holding once took the interest
+         it had paid in with it. */
+      detail:
+        investment.payoutCreditCount > 0
+          ? `${investment.name} will be removed from your portfolio. The ${investment.payoutCreditCount === 1 ? "interest credit" : `${investment.payoutCreditCount} interest credits`} it paid into ${investment.payoutAccountName ?? "your bank"} stay in Transactions.`
+          : `${investment.name} will be removed from your portfolio.`,
       confirmLabel: "Remove",
       tone: "danger",
       onConfirm: async () => {
@@ -10356,6 +10547,9 @@ function SubscriptionsPage({
         <SummaryCard label="Active subscriptions" value={String(activeCount)} icon={<CalendarClock />} />
         <SummaryCard label="Monthly total" value={formatINRWhole(monthlyTotal)} countPaise={monthlyTotal} icon={<ArrowDownUp />} />
       </section>
+
+      {/* Which day each debit leaves the bank: taken, still to come, or missed. */}
+      {subscriptions.some((subscription) => !subscription.isArchived) && <AutopayCalendar subscriptions={subscriptions} />}
 
       {/*
         * Laid out like the Accounts page, which is what the owner asked for: the cards are the
@@ -13516,21 +13710,8 @@ function behaviorForKind(kind: TransactionKind): TaxonomyBehavior {
   if (kind === "transfer") return "transfer";
   if (kind === "card_payment") return "card_payment";
   if (kind === "refund" || kind === "reversal") return "refund";
+  if (kind === "adjustment") return "adjustment";
   return "expense";
-}
-
-function kindForBehavior(behavior: TaxonomyBehavior): TransactionKind {
-  if (behavior === "income") return "income";
-  if (behavior === "investment") return "investment";
-  if (behavior === "loan") return "emi";
-  if (behavior === "transfer") return "transfer";
-  if (behavior === "card_payment") return "card_payment";
-  if (behavior === "refund") return "refund";
-  return "expense";
-}
-
-function directionForBehavior(behavior: TaxonomyBehavior) {
-  return behavior === "income" || behavior === "refund" ? "inflow" : "outflow";
 }
 
 function subcategoryToCategory(subcategory: Subcategory): Category {

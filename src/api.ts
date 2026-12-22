@@ -20,6 +20,7 @@ import type {
   Vacation,
   Loan,
   MonthlyReport,
+  ScheduledPayment,
   PaymentHistory,
   Subcategory,
   Overview,
@@ -365,6 +366,19 @@ export const Api = {
     });
     return api<{ count: number; outflowPaise: number; inflowPaise: number }>(`/api/transactions/totals?${params}`);
   },
+  /* Money out and Money in for each day in a range, under the ledger's filters. */
+  transactionsByDay: (query: Record<string, string | number | undefined> = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(query).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") params.set(key, String(value));
+    });
+    return api<Array<{ date: string; count: number; outflowPaise: number; inflowPaise: number }>>(
+      `/api/transactions/daily?${params}`
+    );
+  },
+  /* The EMIs and AutoPay debits recorded in a range, each with what it paid. */
+  scheduledPayments: (from: string, to: string) =>
+    api<ScheduledPayment[]>(`/api/scheduled-payments?${new URLSearchParams({ from, to })}`),
   createTransaction: (body: CreateTransactionPayload) =>
     api<{ transaction: Transaction; duplicateCandidates: Transaction[] }>("/api/transactions", {
       method: "POST",

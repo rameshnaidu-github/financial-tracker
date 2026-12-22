@@ -3645,6 +3645,53 @@ test("a correction typed on a card moves what is owed, and the sign is not inver
   }
 });
 
+test("an adjustment saves as an adjustment and keeps the way it moved the balance", async () => {
+  const { savedKind, savedDirection } = await import("../src/adjustment.ts");
+  /* The Adjustment Type admits only the adjustment kind. Sending "expense" for it is what made an
+     edited Balance adjustment fail with "Selected Type does not match the transaction behavior". */
+  assert(savedKind("adjustment") === "adjustment", "The Adjustment Type should save as an adjustment.");
+  assert(savedKind("income") === "income" && savedKind("expense") === "expense", "Other Types keep their own kind.");
+  assert(savedKind("loan") === "emi" && savedKind("refund") === "refund", "Loan and refund keep their kinds.");
+  /* An adjustment has no direction of its own: a correction can move a balance either way. */
+  assert(savedDirection("adjustment", "inflow") === "inflow", "A balance raised by an adjustment stays raised.");
+  assert(savedDirection("adjustment", "outflow") === "outflow", "A balance lowered by an adjustment stays lowered.");
+  assert(savedDirection("income", "outflow") === "inflow", "Income is always money in.");
+  assert(savedDirection("expense", "inflow") === "outflow", "An expense is always money out.");
+});
+
+test("an edited balance adjustment saves and stays money in", async () => {
+  const { savedKind, savedDirection } = await import("../src/adjustment.ts");
+  const bank = await services.createAccount({
+    name: `QA Adjust Edit ${Date.now().toString().slice(-5)}`, type: "bank", startingBalancePaise: 10_000_00
+  });
+  const adjustType = (await services.listCategoryTypes()).find((type) => type.behavior === "adjustment");
+  assert(adjustType, "The Adjustment Type should exist.");
+  const made = await services.createTransaction({
+    date: currentIsoDateForTests(), accountId: bank.id, method: "bank_transfer",
+    merchant: "Balance adjustment", typeId: adjustType.id, subcategoryId: "sub_adjustment_balance",
+    amountPaise: 1_000_00, direction: "inflow", kind: "adjustment"
+  });
+  const id = made.transaction.id;
+  // What the edit form now sends for it, amount changed to 3,436.
+  const edited = await services.updateTransaction(id, {
+    date: currentIsoDateForTests(), accountId: bank.id, method: "bank_transfer",
+    merchant: "Balance adjustment", typeId: adjustType.id, subcategoryId: "sub_adjustment_balance",
+    amountPaise: 3_436_00, direction: savedDirection("adjustment", "inflow"), kind: savedKind("adjustment")
+  });
+  const row = "transaction" in edited ? edited.transaction : edited;
+  assert(row.amountPaise === 3_436_00 && row.direction === "inflow" && row.kind === "adjustment",
+    `The edited adjustment should be 3,436 money in, got ${row.amountPaise} ${row.direction} ${row.kind}.`);
+  const balance = (await services.listAccounts()).find((account) => account.id === bank.id)?.balancePaise;
+  assert(balance === 13_436_00, `The bank should read 10,000 + 3,436, got ${balance}.`);
+  await assertRejects("an Adjustment sent as an expense", async () =>
+    await services.updateTransaction(id, {
+      date: currentIsoDateForTests(), accountId: bank.id, method: "bank_transfer",
+      merchant: "Balance adjustment", typeId: adjustType.id, subcategoryId: "sub_adjustment_balance",
+      amountPaise: 3_436_00, direction: "outflow", kind: "expense"
+    })
+  );
+});
+
 test("a request declares who it is for, and its transaction commits, rolls back and lets go", async () => {
   /*
    * The plumbing row-level security sits on.
@@ -5795,7 +5842,126 @@ test("a post office holding credits its bank on schedule and is worth principal 
   assert(again.created === 0, `Running the catch-up again wrote ${again.created} more credit(s).`);
 });
 
-test("a post office credit is counted once in net worth, and the holding takes its credits with it", async () => {
+test("the month calendars place each day where the server would", async () => {
+  const cal = await import("../src/calendar.ts");
+  /* Amounts short enough for a phone's cell. */
+  assert(cal.compactRupees(649_00) === "₹649", "Under a thousand stays whole.");
+  assert(cal.compactRupees(2_500_00) === "₹2.5k" && cal.compactRupees(2_000_00) === "₹2k", "Thousands get one decimal, dropped when .0.");
+  assert(cal.compactRupees(13_520_00) === "₹14k" && cal.compactRupees(27_770_00) === "₹28k", "Ten thousand and up drop the decimal so it fits a phone.");
+  assert(cal.compactRupees(1_42_500_00) === "₹1.4L", "Past a lakh it reads in lakhs.");
+  /* The grid. 1 December 2026 is a Tuesday: one blank before it in a Monday week. */
+  assert(cal.leadingBlanks("2026-12") === 1 && cal.leadingBlanks("2026-02") === 6, "Blanks before the 1st follow a Monday week.");
+  assert(cal.daysInMonth("2028-02") === 29 && cal.daysInMonth("2026-02") === 28, "Leap Februarys have 29 days.");
+  assert(cal.shiftMonth("2026-12", 1) === "2027-01" && cal.shiftMonth("2026-01", -1) === "2025-12", "Months roll over years.");
+
+  const sub = (over: Partial<AutopaySubscription>): AutopaySubscription => ({
+    id: "s", name: "Stream", amountPaise: 649_00, startDate: "2026-01-31", endDate: "2030-01-01", cadence: "monthly",
+    paymentCount: 0, status: "active", accountId: "bank", accountName: "SBI Savings", lastPaidOn: null, isArchived: false, ...over
+  });
+  /* The 31st lands on the last day of a short month, as the server's own month arithmetic does. */
+  const feb = cal.autopayCalendar([sub({})], "2026-02", "2026-02-10", []);
+  assert(feb.get(28)?.[0]?.status === "due", "A debit on the 31st falls on 28 February.");
+  /* Quarterly counts from the start month, so April has it and February does not. */
+  const quarterly = sub({ id: "q", startDate: "2026-01-07", cadence: "quarterly" });
+  assert(cal.autopayCalendar([quarterly], "2026-04", "2026-04-01", []).get(7)?.length === 1, "Quarterly falls three months on.");
+  assert(cal.autopayCalendar([quarterly], "2026-02", "2026-02-01", []).size === 0, "Quarterly skips the months between.");
+  /* The end date is exclusive, and an archived subscription shows nothing. */
+  assert(cal.autopayCalendar([sub({ startDate: "2026-01-15", endDate: "2026-03-15" })], "2026-03", "2026-03-01", []).size === 0, "Nothing on or after the end date.");
+  assert(cal.autopayCalendar([sub({ isArchived: true })], "2026-03", "2026-03-01", []).size === 0, "An archived subscription is not on the calendar.");
+  /* Past and paid, past and not, and still to come. */
+  const paid = [{ date: "2026-03-31", loanId: null, subscriptionId: "s", amountPaise: 649_00 }];
+  assert(cal.autopayCalendar([sub({})], "2026-03", "2026-04-02", paid).get(31)?.[0]?.status === "done", "A recorded debit is taken.");
+  const missed = cal.autopayCalendar([sub({})], "2026-03", "2026-04-02", []).get(31)?.[0];
+  assert(missed?.status === "missing" && missed.detail === "Not taken from SBI Savings", "A past debit with nothing recorded is not claimed as taken.");
+
+  const loan = (over: Partial<Loan>): Loan => ({
+    id: "l", name: "Home loan", startMonth: "2026-01", tenureMonths: 12, monthlyEmiPaise: 27_770_00, emiDueDay: 5,
+    outstandingPaise: 10_00_000_00, monthsLeft: 9, isArchived: false, accountId: null, accountName: null, ...over
+  } as Loan);
+  const emiPaid = [{ date: "2026-03-06", loanId: "l", subscriptionId: null, amountPaise: 27_770_00 }];
+  assert(cal.loanCalendar([loan({})], "2026-03", "2026-03-20", emiPaid, "loan").get(5)?.[0]?.status === "done", "An EMI paid that month marks its day paid, even a day late.");
+  assert(cal.loanCalendar([loan({})], "2026-03", "2026-03-20", [], "loan").get(5)?.[0]?.status === "missing", "A past EMI with no payment is not recorded.");
+  assert(cal.loanCalendar([loan({})], "2026-03", "2026-03-02", [], "loan").get(5)?.[0]?.status === "due", "An EMI still ahead is due.");
+  assert(cal.loanCalendar([loan({})], "2025-12", "2026-03-02", [], "loan").size === 0, "Nothing before the loan starts.");
+  assert(cal.loanCalendar([loan({})], "2027-01", "2026-03-02", [], "loan").size === 0, "Nothing after the last instalment.");
+  assert(cal.loanCalendar([loan({ outstandingPaise: 0 })], "2026-03", "2026-03-20", [], "loan").size === 0, "A paid-off loan asks for nothing more.");
+  const card = cal.loanCalendar([loan({ accountId: "c", accountName: "HDFC Millennia", emiDueDay: 31 })], "2026-04", "2026-05-02", [], "card-emi").get(30)?.[0];
+  assert(card?.status === "done" && card.detail === "On the HDFC Millennia bill", "A card EMI's past day is billed to the card, on the 30th in April.");
+
+  /* The worst status wins a shared day; spending is shaded by rank. */
+  assert(cal.dayStatus([{ status: "done" }, { status: "missing" }, { status: "due" }] as never) === "missing", "Missing outranks due and done.");
+  const spends = [100, 200, 300, 400, 50_000];
+  assert(cal.heatLevel(100, spends) === 1 && cal.heatLevel(50_000, spends) === 4 && cal.heatLevel(0, spends) === 0, "Shade by rank, none for no spending.");
+  assert(cal.relativeDay("2026-12-24", "2026-12-22") === "In 2 days" && cal.relativeDay("2026-12-21", "2026-12-22") === "Yesterday", "Days read relative to today.");
+});
+
+test("the Transactions calendar's days add up to the month's Money out and Money in", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const bank = await services.createAccount({ name: `QA Calendar ${suffix}`, type: "bank", startingBalancePaise: 1_00_000_00 });
+  const other = await services.createAccount({ name: `QA Calendar Other ${suffix}`, type: "bank", startingBalancePaise: 0 });
+  const range = { from: "2026-10-01", to: "2026-10-31", accountId: bank.id };
+  const spend = async (date: string, amountPaise: number, direction: "outflow" | "inflow" = "outflow") =>
+    services.createTransaction({
+      date, accountId: bank.id, method: "upi", merchant: "QA calendar",
+      typeId: await typeId(direction === "outflow" ? "Expense" : "Income"),
+      subcategoryId: await subcategoryId(direction === "outflow" ? "Expense" : "Income", direction === "outflow" ? "Groceries" : "Salary"),
+      amountPaise, direction, kind: direction === "outflow" ? "expense" : "income"
+    });
+  await spend("2026-10-03", 1_200_00);
+  await spend("2026-10-03", 300_00);
+  await spend("2026-10-09", 50_000_00, "inflow");
+  await spend("2026-11-01", 999_00);
+  await services.createTransaction({
+    date: "2026-10-09", accountId: bank.id, method: "bank_transfer", typeId: await typeId("Transfer"),
+    subcategoryId: SELF_TRANSFER_SUBCATEGORY_ID, amountPaise: 5_000_00, direction: "outflow", kind: "transfer", transferAccountId: other.id
+  });
+  const days = await services.summarizeTransactionsByDay(range);
+  const totals = await services.summarizeTransactions(range);
+  assert(days.length === 2, `Two days in October have rows, got ${days.length}.`);
+  const third = days.find((day) => day.date === "2026-10-03");
+  assert(third?.outflowPaise === 1_500_00 && third.count === 2, "Two spends on one day are one day's total.");
+  const ninth = days.find((day) => day.date === "2026-10-09");
+  assert(ninth?.inflowPaise === 50_000_00 && ninth.outflowPaise === 0, "A self transfer is neither money in nor out.");
+  assert(
+    days.reduce((sum, day) => sum + day.outflowPaise, 0) === totals.outflowPaise &&
+      days.reduce((sum, day) => sum + day.inflowPaise, 0) === totals.inflowPaise,
+    "The days add up to the month's tiles."
+  );
+  await assertRejects("a calendar without dates", async () => await services.summarizeTransactionsByDay({ accountId: bank.id }));
+});
+
+test("the AutoPay and Loans calendars see which instalments were recorded", async () => {
+  const suffix = randomUUID().slice(0, 6);
+  const bank = await services.createAccount({ name: `QA Sched ${suffix}`, type: "bank", startingBalancePaise: 5_00_000_00 });
+  const loan = await services.createLoan({
+    name: `QA Sched Loan ${suffix}`, subcategoryId: await subcategoryId("Loan", "Home"),
+    principalAmountPaise: 30_00_000_00, startingOutstandingPaise: 28_00_000_00, startMonth: "2011-01",
+    annualInterestRateBps: 850, tenureMonths: 240, monthlyEmiPaise: 27_770_00, emiDueDay: 5
+  });
+  const pay = async (date: string, loanPaymentType: "emi" | "prepayment") =>
+    services.createTransaction({
+      date, accountId: bank.id, method: "bank_transfer", merchant: loan.name, typeId: await typeId("Loan"),
+      subcategoryId: await subcategoryId("Loan", "EMI"), amountPaise: 27_770_00, direction: "outflow",
+      kind: "emi", loanId: loan.id, loanPaymentType
+    });
+  await pay("2011-03-06", "emi");
+  await pay("2011-03-20", "prepayment");
+  const subscription = await services.createAutopaySubscription({
+    name: `QA Sched Stream ${suffix}`, amountPaise: 649_00, startDate: "2011-01-24", endDate: "2057-01-24", cadence: "monthly"
+  });
+  await services.createTransaction({
+    date: "2011-03-24", accountId: bank.id, method: "bank_transfer", merchant: subscription.name,
+    typeId: await typeId("Expense"), subcategoryId: await subcategoryId("Expense", "AutoPay"),
+    amountPaise: 649_00, direction: "outflow", kind: "expense", subscriptionId: subscription.id
+  });
+  const payments = await services.listScheduledPayments("2011-03-01", "2011-03-31");
+  const forLoan = payments.filter((payment) => payment.loanId === loan.id);
+  assert(forLoan.length === 1 && forLoan[0].date === "2011-03-06", "Only the EMI counts for the loan, not the prepayment.");
+  assert(payments.some((payment) => payment.subscriptionId === subscription.id && payment.date === "2011-03-24"), "The AutoPay debit is there with its subscription.");
+  assert((await services.listScheduledPayments("2011-04-01", "2011-04-30")).every((payment) => payment.loanId !== loan.id), "Another month has none of it.");
+});
+
+test("a post office credit is counted once in net worth", async () => {
   const axis = await services.createAccount({
     name: `QA Post Office Net Worth Bank ${Date.now().toString().slice(-5)}`, type: "bank", startingBalancePaise: 0
   });
@@ -5821,11 +5987,50 @@ test("a post office credit is counted once in net worth, and the holding takes i
     `Net worth should rise by 1,04,000; 1,08,000 would mean each credit was counted twice. Got ${after.netWorthPaise - before.netWorthPaise}.`
   );
 
-  await services.deleteInvestment(made.id);
-  const left = (await services.listTransactions({ accountId: axis.id })).filter((row) => row.direction === "inflow");
-  assert(left.length === 0, "Removing the holding should take the credits it wrote with it.");
-  const finally_ = (await services.getWealthSummary()).netWorth;
-  assert(finally_.netWorthPaise === before.netWorthPaise, "Net worth should come back to where it started.");
+});
+
+test("removing a paying holding keeps the interest it credited", async () => {
+  /* A deposit is taken off once it has matured, but the interest it paid really did arrive in
+     the bank. Removing the holding must leave those credits in Transactions and in the balance,
+     or the bank's history stops matching its statement. */
+  for (const type of ["post_office", "fd", "bonds"] as const) {
+    const bank = await services.createAccount({
+      name: `QA Kept Interest ${type} ${Date.now().toString().slice(-5)}`, type: "bank", startingBalancePaise: 0
+    });
+    const name = `QA Matured ${type}`;
+    const made = await services.createInvestment({
+      type, name, investedPaise: 50_000_00,
+      purchaseDate: firstOfMonthsAgoForTests(2), payoutFrequency: "monthly",
+      payoutAmountPaise: 1_718_00, payoutDay: 1, payoutAccountId: bank.id,
+      payoutEndDate: fiveYearsOutForTests()
+    });
+    await runPayoutScheduleForTests(made.id);
+    const credited = (await services.listTransactions({ accountId: bank.id })).filter((row) => row.direction === "inflow");
+    assert(credited.length === 2, `${type}: the schedule should have written two credits, got ${credited.length}.`);
+    const balanceBefore = (await services.listAccounts()).find((account) => account.id === bank.id)?.balancePaise;
+    const netWorthBefore = (await services.getWealthSummary()).netWorth;
+
+    await services.deleteInvestment(made.id);
+
+    const kept = (await services.listTransactions({ accountId: bank.id })).filter((row) => row.direction === "inflow");
+    assert(kept.length === 2, `${type}: removing the holding left ${kept.length} of its 2 credits.`);
+    assert(kept.every((row) => row.amountPaise === 1_718_00), `${type}: the kept credits should keep their amounts.`);
+    assert(kept.every((row) => row.merchant === name), `${type}: each kept credit should still name the holding it came from.`);
+    assert(kept.every((row) => row.kind === "income"), `${type}: each kept credit should still be income.`);
+    assert(kept.every((row) => row.investmentId === null), `${type}: a kept credit must not point at a holding that is gone.`);
+    const balanceAfter = (await services.listAccounts()).find((account) => account.id === bank.id)?.balancePaise;
+    assert(balanceAfter === balanceBefore && balanceAfter === 3_436_00, `${type}: the bank should still hold the 3,436 of interest, got ${balanceAfter}.`);
+    const netWorthAfter = (await services.getWealthSummary()).netWorth;
+    assert(
+      netWorthBefore.investmentsPaise - netWorthAfter.investmentsPaise === 50_000_00 &&
+        netWorthAfter.liquidPaise === netWorthBefore.liquidPaise,
+      `${type}: only the principal should leave net worth; the interest stays in the bank.`
+    );
+    assert(
+      !(await services.listInvestments()).some((item) => item.id === made.id),
+      `${type}: the holding itself should be gone.`
+    );
+  }
 });
 
 test("a fixed deposit and a bond credit their bank on schedule, like a post office scheme", async () => {
