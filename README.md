@@ -33,6 +33,11 @@ is decided by a single environment variable, `DATABASE_URL`.
   counting as income.
 - **Self transfers** between your own accounts move both balances and count as neither spending nor income.
 - **Simple mode**, for a phone: Overview, Transactions, Budget Planner and Accounts, with less on each.
+- **Logos** for about 110 banks, cards, services, shops and food apps (HDFC, SBI, ICICI, Netflix, Spotify,
+  Jio, Swiggy, Zomato, Zepto, Amazon, Flipkart, Myntra and more), recognised from an account's, a
+  subscription's or a merchant's name and shown wherever it appears: account cards, card faces, ledger rows,
+  loans, EMIs and calendars. Pick another, or none, under Logo. The files ship with the
+  app in `public/brands/`; `node scripts/fetch-brand-logos.mjs` remakes them from the list in `shared/brands.ts`.
 
 ### Planning
 

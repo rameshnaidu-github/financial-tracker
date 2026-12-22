@@ -23,6 +23,7 @@ import {
   type CalendarCell
 } from "./month-calendar";
 import type { AutopaySubscription, Loan, ScheduledPayment, Transaction } from "./types";
+import { AccountTypeTile, autopayTile, glyphTile, LoanMark, SubscriptionMark, TransactionMark } from "./brand-logo";
 
 /** The EMIs and debits recorded in a month, fetched again whenever `version` changes. */
 function useScheduledPayments(month: string, version: unknown) {
@@ -99,7 +100,13 @@ export function AutopayCalendar({ subscriptions }: { subscriptions: AutopaySubsc
       panel={
         <>
           <CalendarDayHeading date={dayISO(month, day)} today={today} />
-          <CalendarDayItems items={days.get(day) ?? []} empty="Nothing goes out on this day" />
+          <CalendarDayItems
+            items={(days.get(day) ?? []).map((item) => ({
+              ...item,
+              mark: <SubscriptionMark subscriptionId={item.id} name={item.name} fallback={autopayTile()} />
+            }))}
+            empty="Nothing goes out on this day"
+          />
           <CalendarSums
             rows={[
               { label: "Taken so far", paise: sumWhere(days, "done") },
@@ -155,7 +162,13 @@ export function LoanCalendar({
       panel={
         <>
           <CalendarDayHeading date={dayISO(month, day)} today={today} />
-          <CalendarDayItems items={items} empty="No EMI on this day" />
+          <CalendarDayItems
+            items={items.map((item) => {
+              const loan = loans.find((candidate) => candidate.id === item.id);
+              return { ...item, mark: loan ? <LoanMark loan={loan} fallback={glyphTile(loan.subcategoryIcon)} /> : null };
+            })}
+            empty="No EMI on this day"
+          />
           {missingLoan && onRecord && (
             <button type="button" className="secondary-action" onClick={() => onRecord(missingLoan, dayISO(month, day))}>
               Record payment
@@ -308,7 +321,8 @@ export function TransactionsCalendar({
                     .join(" · "),
                   amountPaise: row.amountPaise,
                   inflow: row.direction === "inflow",
-                  actions: rowActions(row)
+                  actions: rowActions(row),
+                  mark: <TransactionMark transaction={row} fallback={<AccountTypeTile type={row.accountType} />} />
                 }))}
             />
           )}

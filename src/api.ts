@@ -191,6 +191,7 @@ export const Api = {
     paymentDueDay?: number | null;
     minimumBalancePaise?: number;
     customFields?: CustomField[];
+    logo?: string | null;
   }) => api<Account>("/api/accounts", { method: "POST", body }),
   updateAccount: (
     id: string,
@@ -201,6 +202,7 @@ export const Api = {
       paymentDueDay?: number | null;
       isArchived?: boolean;
       customFields?: CustomField[];
+      logo?: string | null;
     }
   ) =>
     api<Account>(`/api/accounts/${id}`, { method: "PATCH", body }),
@@ -263,6 +265,7 @@ export const Api = {
     endDate: string;
     cadence: string;
     accountId?: string;
+    logo?: string | null;
   }) => api<AutopaySubscription>("/api/subscriptions", { method: "POST", body }),
   updateSubscription: (
     id: string,
@@ -275,6 +278,7 @@ export const Api = {
       /** The bank it is taken from; null detaches it and it stops paying itself. */
       accountId: string | null;
       isArchived: boolean;
+      logo: string | null;
     }>
   ) => api<AutopaySubscription>(`/api/subscriptions/${id}`, { method: "PATCH", body }),
   deleteSubscription: (id: string) =>
