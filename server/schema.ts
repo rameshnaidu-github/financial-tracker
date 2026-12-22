@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS accounts (
   user_id TEXT NOT NULL DEFAULT '',
   -- Fields the person added themselves, as a JSON list. See customFieldSchema.
   custom_fields TEXT NOT NULL DEFAULT '[]',
+  -- The logo shown for it: a brand's key from shared/brands.ts, 'none' for no logo, or NULL to
+  -- guess one from the name.
+  logo TEXT,
   PRIMARY KEY (id, user_id)
 );
 
@@ -148,6 +151,8 @@ CREATE TABLE IF NOT EXISTS autopay_subscriptions (
   created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   user_id TEXT NOT NULL DEFAULT '',
+  -- As accounts.logo.
+  logo TEXT,
   PRIMARY KEY (id, user_id)
 );
 
@@ -646,6 +651,11 @@ ALTER TABLE insurance_policies ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT N
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE loans ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE vacations ADD COLUMN IF NOT EXISTS custom_fields TEXT NOT NULL DEFAULT '[]';
+
+-- The logo chosen for an account or an AutoPay, on a database that predates logos. NULL, the
+-- default, guesses one from the name, so nothing already stored needs a value.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS logo TEXT;
+ALTER TABLE autopay_subscriptions ADD COLUMN IF NOT EXISTS logo TEXT;
 
 -- ---------------------------------------------------------------------------------------------
 -- A cadence, and an end date where there used to be a count of months.

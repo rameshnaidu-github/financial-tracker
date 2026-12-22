@@ -44,6 +44,8 @@ export type Account = {
   isArchived: boolean;
   /** Fields the person added themselves, in the order they added them. */
   customFields: CustomField[];
+  /** A brand's key from shared/brands.ts, "none" for no logo, or null to guess one from the name. */
+  logo: string | null;
 };
 
 export type Category = {
@@ -175,6 +177,8 @@ export type AutopaySubscription = {
   /** The date of the latest payment linked to it. */
   lastPaidOn: string | null;
   isArchived: boolean;
+  /** As Account.logo. */
+  logo: string | null;
 };
 
 export type Loan = {

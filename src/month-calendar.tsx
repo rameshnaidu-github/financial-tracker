@@ -187,15 +187,23 @@ export function CalendarDayItems({
       inflow?: boolean;
       /** What can be done to this one, such as the ledger's Edit and Refund menu. */
       actions?: ReactNode;
+      /** The bank's or service's logo, drawn before the name. */
+      mark?: ReactNode;
     }
   >;
   empty?: string;
 }) {
   if (!items.length) return <p className="month-calendar-empty">{empty}</p>;
+  /* Once one row has a logo every row keeps the slot, so the names stay in one column. */
+  const marked = items.some((item) => item.mark);
   return (
     <ul className="month-calendar-items">
       {items.map((item) => (
-        <li key={item.id} className={item.actions ? "has-actions" : undefined}>
+        <li
+          key={item.id}
+          className={[item.actions ? "has-actions" : "", marked ? "has-mark" : ""].filter(Boolean).join(" ") || undefined}
+        >
+          {marked && <span className="month-calendar-item-mark">{item.mark}</span>}
           <strong>{item.name}</strong>
           <span className={`month-calendar-item-amount${item.inflow ? " in" : ""}`}>
             {item.inflow ? "+" : ""}

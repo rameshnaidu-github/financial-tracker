@@ -1,0 +1,96 @@
+/*
+ * Bank, card and service logos.
+ *
+ * Every logo sits on its own white tile with a hairline, whatever the theme: most are drawn for a
+ * white page, and a dark tile behind a transparent one would lose half its marks. The tile is the
+ * same shape everywhere, so a row of them reads as one set however different the brands are.
+ */
+.brand-mark,
+.mark-tile {
+  --brand-size: 28px;
+  display: block;
+  flex: none;
+  width: var(--brand-size);
+  height: var(--brand-size);
+  border-radius: calc(var(--brand-size) * 0.26);
+}
+
+.brand-mark {
+  background: #fff;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
+  user-select: none;
+}
+
+/* Where something has no logo: its old icon, on a tile the size of a logo. */
+.mark-tile {
+  display: grid;
+  place-items: center;
+  background: var(--raised);
+  color: var(--text-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* A card's or a list's lead column: the width of a logo whether or not one is drawn, so the
+   names after it start in one place. */
+.brand-slot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+}
+
+/* On the face of a card, top left where an issuer prints theirs. */
+.pay-card-top:has(.brand-mark) {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.pay-card-top .brand-mark {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+}
+
+.pay-card-top .brand-mark + strong {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Inside a line of text: the ledger's account tag, and the service before an AutoPay's name. */
+.transaction-tag .brand-mark {
+  border-radius: 4px;
+}
+
+.transaction-primary-cell strong .brand-mark {
+  display: inline-block;
+  margin-right: 8px;
+  border-radius: 6px;
+  vertical-align: -5px;
+}
+
+/* The Logo field: what will be drawn, then the choice. */
+.brand-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-picker-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.brand-picker-preview {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+
+.brand-picker-empty {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}

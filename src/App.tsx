@@ -65,6 +65,8 @@ import { MerchantField } from "./merchant-field";
 import { SignInForm } from "./sign-in-form";
 import { Api, SESSION_ENDED_EVENT, withoutCleared } from "./api";
 import { AutopayCalendar, LoanCalendar, TransactionsCalendar } from "./schedule-calendars";
+import { AccountMark, BrandChoicesProvider, BrandMark, BrandPicker, LoanMark, MerchantMark } from "./brand-logo";
+import { resolveBrand } from "../shared/brands";
 import {
   MONTH_CHOICES,
   currentMonth,
@@ -1704,6 +1706,7 @@ export default function App() {
        much a part of it as which pages exist. The flag itself is set on the root element in a
        layout effect above, because the type scale hangs off it. Read only at phone width; a
        laptop in simple mode is unchanged. */
+    <BrandChoicesProvider accounts={accounts} subscriptions={subscriptions}>
     <div className="app-shell">
       {/* The first thing a keyboard reaches: past the navigation, straight to the page. */}
       <a
@@ -1894,6 +1897,7 @@ export default function App() {
         />
       )}
     </div>
+    </BrandChoicesProvider>
   );
 }
 
@@ -4773,7 +4777,10 @@ function LedgerRow({
         />
       </label>
       <div className="transaction-primary-cell">
-        <strong>{transaction.merchant || transaction.note || "Untitled transaction"}</strong>
+        <strong>
+          <MerchantMark transaction={transaction} />
+          {transaction.merchant || transaction.note || "Untitled transaction"}
+        </strong>
         {/* The date is on the day's heading above; repeating it on every row said the same
             thing a dozen times down a page. What is left is how the money moved. */}
         <span>{methodLabel(transaction.method)}</span>
@@ -4793,7 +4800,14 @@ function LedgerRow({
       <div className="transaction-tag-strip" aria-label="Transaction tags">
         <TransactionTag
           tone="account"
-          icon={accountIconForType(transaction.accountType, 13)}
+          icon={
+            <AccountMark
+              accountId={transaction.accountId}
+              name={transaction.accountName}
+              size={14}
+              fallback={accountIconForType(transaction.accountType, 13)}
+            />
+          }
           label={transaction.accountName}
         />
         <TransactionTag
@@ -7070,6 +7084,7 @@ function PayCard({
     <div className="pay-card" data-face={CARD_FACES[face % CARD_FACES.length]}>
       <CardEngraving seed={(face % 5) + 1} />
       <div className="pay-card-top">
+        <BrandMark brand={resolveBrand(account.logo, account.name)} size={28} />
         <strong title={account.name}>{account.name}</strong>
         {(isDefault || due) && <span>{[isDefault ? "Default" : "", due].filter(Boolean).join(" · ")}</span>}
       </div>
@@ -7163,7 +7178,9 @@ export function AccountCard({
     return (
       <article className="bank-account">
         <div className="bank-account-head">
-          <span className="account-icon">{accountIconForType(account.type, 18)}</span>
+          <span className="account-icon brand-slot">
+            <BrandMark brand={resolveBrand(account.logo, account.name)} size={32} fallback={accountIconForType(account.type, 18)} />
+          </span>
           <div className="bank-account-name">
             <strong title={account.name}>{account.name}</strong>
             <span>
@@ -8384,8 +8401,8 @@ function LoanCard({
     <article className={`loan-card ${loan.isArchived ? "archived" : ""}`}>
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon">
-            <IconGlyph name={loan.subcategoryIcon} size={18} />
+          <span className="loan-icon brand-slot">
+            <LoanMark loan={loan} size={32} fallback={<IconGlyph name={loan.subcategoryIcon} size={18} />} />
           </span>
           <div>
             <strong>{loan.name}</strong>
@@ -10744,8 +10761,12 @@ function SubscriptionCard({
     <article className="loan-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon">
-            <IconGlyph name="calendar-clock" size={18} />
+          <span className="loan-icon brand-slot">
+            <BrandMark
+              brand={resolveBrand(subscription.logo, subscription.name)}
+              size={32}
+              fallback={<IconGlyph name="calendar-clock" size={18} />}
+            />
           </span>
           <div>
             <strong>{subscription.name}</strong>
@@ -10838,6 +10859,7 @@ function SubscriptionForm({
   const [endDate, setEndDate] = useState(subscription?.endDate ?? addYearsToISO(todayISO(), 1));
   const [cadence, setCadence] = useState(subscription?.cadence ?? "monthly");
   const [accountId, setAccountId] = useState(subscription?.accountId ?? "");
+  const [logo, setLogo] = useState<string | null>(subscription?.logo ?? null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -10852,7 +10874,8 @@ function SubscriptionForm({
         amountPaise: parseAmountToPaise(amount),
         startDate,
         endDate,
-        cadence
+        cadence,
+        logo
       };
 
       if (subscription) {
@@ -10867,6 +10890,7 @@ function SubscriptionForm({
         setStartDate(todayISO());
         setEndDate(addYearsToISO(todayISO(), 1));
         setCadence("monthly");
+        setLogo(null);
         await onSaved("Subscription added.");
       }
     } catch (err) {
@@ -10882,6 +10906,7 @@ function SubscriptionForm({
         Name
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Netflix, Spotify..." required />
       </label>
+      <BrandPicker value={logo} name={name} kinds={["service", "shop"]} onChange={setLogo} />
       <label>
         Amount
         <input value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="₹0" inputMode="decimal" required />
@@ -11208,6 +11233,7 @@ function AccountForm({
   const [dueDay, setDueDay] = useState("");
   // Blank and zero both mean no alert for this account, which is the default.
   const [minimumBalance, setMinimumBalance] = useState("");
+  const [logo, setLogo] = useState<string | null>(null);
   const [fields, setFields] = useState<DraftField[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -11222,6 +11248,7 @@ function AccountForm({
         customFields: fromDraftFields(fields),
         name,
         type,
+        logo,
         startingBalancePaise: strictAmountToPaise(starting, "Starting balance"),
         creditLimitPaise: type === "credit_card" ? strictAmountToPaise(limit, "Credit limit") : undefined,
         paymentDueDay: type === "credit_card" && dueDay.trim() ? Number.parseInt(dueDay, 10) : null,
@@ -11234,6 +11261,7 @@ function AccountForm({
       setLimit("");
       setDueDay("");
       setMinimumBalance("");
+      setLogo(null);
       setFields([]);
       await onCreated();
     } catch (err) {
@@ -11257,6 +11285,7 @@ function AccountForm({
         Name
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="HDFC Bank, ICICI Card..." required />
       </label>
+      <BrandPicker value={logo} name={name} kinds={type === "bank" ? ["bank"] : ["card", "bank"]} onChange={setLogo} />
       <label>
         {type === "credit_card" ? "Starting outstanding" : "Starting balance"}
         <input value={starting} onChange={(event) => setStarting(event.target.value)} placeholder="₹0" inputMode="decimal" />
@@ -12748,7 +12777,8 @@ export function AccountEditDialog({
     dueDay: account.paymentDueDay ? String(account.paymentDueDay) : "",
     // Blank and zero both mean no alert, which is what an account starts with.
     minimum: account.minimumBalancePaise ? amountInputFromPaise(account.minimumBalancePaise) : "",
-    isDefault
+    isDefault,
+    logo: account.logo
   }));
   /* Kept apart from the draft above on purpose. Everything else in this dialog describes the
      account; this writes a transaction, and it applies when it is pressed rather than riding
@@ -12841,7 +12871,8 @@ export function AccountEditDialog({
         startingBalancePaise: openingPaise,
         ...(limitPaise !== undefined ? { creditLimitPaise: limitPaise, paymentDueDay: dueDay } : {}),
         ...(minimumPaise !== undefined ? { minimumBalancePaise: minimumPaise } : {}),
-        customFields
+        customFields,
+        logo: draft.logo
       });
       /* Only when it changed: unticking this account must not clear a default that is another's. */
       if (draft.isDefault !== isDefault) {
@@ -12873,6 +12904,12 @@ export function AccountEditDialog({
           Name
           <input autoFocus value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
         </label>
+        <BrandPicker
+          value={draft.logo}
+          name={draft.name}
+          kinds={isCard ? ["card", "bank"] : ["bank"]}
+          onChange={(logo) => setDraft({ ...draft, logo })}
+        />
         <label>
           {isCard ? "Opening outstanding" : "Opening balance"}
           <input

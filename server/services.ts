@@ -100,6 +100,7 @@ export type AccountRow = {
   created_at: string;
   updated_at: string;
   custom_fields: string;
+  logo: string | null;
 };
 
 export type AccountSummary = {
@@ -122,6 +123,8 @@ export type AccountSummary = {
   lastPaymentOn: string | null;
   isArchived: boolean;  /** Fields the person added themselves, in the order they added them. */
   customFields: CustomField[];
+  /** A brand's key, "none" for no logo, or null to guess one from the name. */
+  logo: string | null;
 };
 
 export type CategoryRow = {
@@ -768,6 +771,7 @@ export type AutopaySubscriptionRow = {
   is_archived: number;
   created_at: string;
   updated_at: string;
+  logo: string | null;
 };
 
 export type AutopaySubscriptionSummary = {
@@ -786,6 +790,8 @@ export type AutopaySubscriptionSummary = {
   /** The date of the latest payment linked to it, taken automatically or recorded by hand. */
   lastPaidOn: string | null;
   isArchived: boolean;
+  /** A brand's key, "none" for no logo, or null to guess one from the name. */
+  logo: string | null;
 };
 
 export async function listAutopaySubscriptions(includeArchived = false): Promise<AutopaySubscriptionSummary[]> {
@@ -793,7 +799,7 @@ export async function listAutopaySubscriptions(includeArchived = false): Promise
     (await db
       .prepare(
         `SELECT id, name, amount_paise, start_date, duration_months, end_date, cadence, account_id, debited_through,
-                is_archived, created_at, updated_at
+                is_archived, created_at, updated_at, logo
          FROM autopay_subscriptions
          WHERE user_id = ?${includeArchived ? "" : " AND is_archived = 0"}
          ORDER BY is_archived ASC, name ASC`
@@ -814,8 +820,8 @@ export async function createAutopaySubscription(input: CreateAutopaySubscription
   (await db.prepare(
     `INSERT INTO autopay_subscriptions
       (id, name, amount_paise, start_date, duration_months, end_date, cadence, account_id,
-       debited_through, user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       debited_through, logo, user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id, parsed.name, parsed.amountPaise, parsed.startDate,
     monthsBetween(parsed.startDate, parsed.endDate),
@@ -825,6 +831,7 @@ export async function createAutopaySubscription(input: CreateAutopaySubscription
     // subscription that began two years ago must not drain the account with two years of
     // back-dated debits.
     parsed.accountId ? previousDay(laterOf(parsed.startDate, currentIsoDate())) : null,
+    parsed.logo ?? null,
     currentUserId()
   ));
   if (parsed.accountId) {
@@ -847,7 +854,8 @@ export async function updateAutopaySubscription(
     endDate: patch.endDate ??(await existing).end_date,
     cadence: patch.cadence ??(await existing).cadence,
     accountId: patched(patch, "accountId",(await existing).account_id),
-    isArchived: patch.isArchived ?? Boolean((await existing).is_archived)
+    isArchived: patch.isArchived ?? Boolean((await existing).is_archived),
+    logo: patch.logo === undefined ? (await existing).logo : patch.logo
   };
   if (merged.accountId) {
     await requireDebitAccount(merged.accountId);
@@ -874,7 +882,7 @@ export async function updateAutopaySubscription(
   (await db.prepare(
     `UPDATE autopay_subscriptions
      SET name = ?, amount_paise = ?, start_date = ?, duration_months = ?, end_date = ?,
-         cadence = ?, account_id = ?, debited_through = ?, is_archived = ?,
+         cadence = ?, account_id = ?, debited_through = ?, is_archived = ?, logo = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
   ).run(
@@ -887,6 +895,7 @@ export async function updateAutopaySubscription(
     merged.accountId ?? null,
     debitedThrough,
     merged.isArchived ? 1 : 0,
+    merged.logo,
     id,
     currentUserId()
   ));
@@ -3056,7 +3065,7 @@ export async function listAccounts(includeArchived = true): Promise<AccountSumma
     (await db
       .prepare(
         `SELECT id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day, minimum_balance_paise,
-                is_archived, created_at, updated_at, custom_fields
+                is_archived, created_at, updated_at, custom_fields, logo
          FROM accounts
          WHERE user_id = ?${includeArchived ? "" : " AND is_archived = 0"}
          ORDER BY is_archived, type, name`
@@ -3083,8 +3092,8 @@ export async function createAccount(input: CreateAccountInput) {
   (await db.prepare(
     `INSERT INTO accounts
       (id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day,
-       minimum_balance_paise, user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+       minimum_balance_paise, logo, user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     parsed.name,
@@ -3094,6 +3103,7 @@ export async function createAccount(input: CreateAccountInput) {
     parsed.type === "credit_card" ? parsed.paymentDueDay ?? null : null,
     // A card has an outstanding rather than a balance, so a minimum means nothing on one.
     parsed.type === "credit_card" ? 0 : parsed.minimumBalancePaise ?? 0,
+    parsed.logo ?? null,
     currentUserId()
   ));
 
@@ -3125,6 +3135,8 @@ export async function updateAccount(id: string, input: UpdateAccountInput) {
   const minimumBalance =existing.type === "credit_card"
       ? 0
       : parsed.minimumBalancePaise ??existing.minimum_balance_paise ?? 0;
+  // `undefined` keeps the stored choice; null goes back to guessing from the name.
+  const logo = parsed.logo === undefined ? existing.logo : parsed.logo;
 
   if (isArchived === 0) {
     const activeDuplicate = await getActiveAccountByName(name, id);
@@ -3136,9 +3148,9 @@ export async function updateAccount(id: string, input: UpdateAccountInput) {
   (await db.prepare(
     `UPDATE accounts
      SET name = ?, starting_balance_paise = ?, credit_limit_paise = ?, payment_due_day = ?,
-         minimum_balance_paise = ?, is_archived = ?, updated_at = CURRENT_TIMESTAMP
+         minimum_balance_paise = ?, is_archived = ?, logo = ?, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
-  ).run(name, startingBalance, creditLimit, paymentDueDay, minimumBalance, isArchived, id, currentUserId()));
+  ).run(name, startingBalance, creditLimit, paymentDueDay, minimumBalance, isArchived, logo, id, currentUserId()));
 
   await saveCustomFields("accounts", id, parsed.customFields);
   return getAccount(id);
@@ -6556,7 +6568,8 @@ async function mapAutopaySubscription(row: AutopaySubscriptionRow): Promise<Auto
     accountId: row.account_id,
     accountName: account?.name ?? null,
     lastPaidOn: payments.last ?? null,
-    isArchived: Boolean(row.is_archived)
+    isArchived: Boolean(row.is_archived),
+    logo: row.logo
   };
 }
 
@@ -6565,7 +6578,7 @@ async function requireAutopayRow(id: string) {
     (await db
       .prepare(
         `SELECT id, name, amount_paise, start_date, duration_months, end_date, cadence, account_id, debited_through,
-                is_archived, created_at, updated_at
+                is_archived, created_at, updated_at, logo
          FROM autopay_subscriptions
          WHERE id = ? AND user_id = ?`
       )
@@ -6921,7 +6934,7 @@ async function getAccountRow(id: string) {
     (await db
       .prepare(
         `SELECT id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day, minimum_balance_paise,
-                is_archived, created_at, updated_at, custom_fields
+                is_archived, created_at, updated_at, custom_fields, logo
          FROM accounts
          WHERE id = ? AND user_id = ?`
       )
@@ -7408,7 +7421,7 @@ async function buildImportContext(): Promise<ImportContext> {
     (await db
       .prepare(
         `SELECT id, name, type, starting_balance_paise, credit_limit_paise, payment_due_day, minimum_balance_paise,
-                is_archived, created_at, updated_at, custom_fields
+                is_archived, created_at, updated_at, custom_fields, logo
          FROM accounts
          WHERE is_archived = 0 AND user_id = ?`
       )
@@ -7488,7 +7501,8 @@ async function ensureImportAccount(
     is_archived: 0,
     created_at: now,
     updated_at: now,
-    custom_fields: "[]"
+    custom_fields: "[]",
+    logo: null
   };
   context.accountsByName.set(key, account);
   context.plannedAccounts.push(account);
@@ -7891,7 +7905,8 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
       paymentDueDay: account.payment_due_day ?? null,
       lastPaymentOn: lastPayment.last ?? null,
       isArchived: Boolean(account.is_archived),
-      customFields: parseStoredCustomFields(account.custom_fields)
+      customFields: parseStoredCustomFields(account.custom_fields),
+      logo: account.logo
     };
   }
 
@@ -7930,7 +7945,8 @@ async function mapAccountWithBalance(account: AccountRow, emiByCard?: Map<string
     paymentDueDay: account.payment_due_day ?? null,
     lastPaymentOn: null,
     isArchived: Boolean(account.is_archived),
-    customFields: parseStoredCustomFields(account.custom_fields)
+    customFields: parseStoredCustomFields(account.custom_fields),
+    logo: account.logo
   };
 }
 

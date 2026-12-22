@@ -32,6 +32,7 @@ import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import { customFieldReminders, fieldSuggestions, fromDraftFields, newDraftField, toDraftFields } from "../src/custom-fields.ts";
 import { customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
+import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand } from "../shared/brands.ts";
 import type { Account, AutopaySubscription, InsurancePolicy, Loan, ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
@@ -8029,6 +8030,98 @@ test("a refused save names the field and the reason, not just \"Validation error
   assert(message === "Amount: Too small: expected number to be >0 Transfer account: Required", `Unexpected message: ${message}`);
   assert(refusalMessage({ error: "That email already belongs to another account." }) === "That email already belongs to another account.", "A plain error should pass through.");
   assert(refusalMessage({}) === "Request failed.", "An empty body should still say something.");
+});
+
+test("a bank, card or service is recognised by name, narrowest name first", () => {
+  const cases: Array<[string, string | null]> = [
+    ["HDFC Millennia", "hdfc"],
+    ["ICICI Amazon Pay card", "icici"],
+    ["SBI Savings", "sbi"],
+    ["State Bank salary", "sbi"],
+    ["Post Office Savings", "india-post"],
+    ["Car loan · HDFC", "hdfc"],
+    ["Netflix Premium", "netflix"],
+    ["JioFiber", "jio"],
+    ["JioHotstar Super", "jiohotstar"],
+    ["JioSaavn Pro", "jiosaavn"],
+    ["YouTube Music", "youtube-music"],
+    ["YouTube Premium", "youtube"],
+    ["Amazon Prime", "prime-video"],
+    ["Google One 2TB", "google-one"],
+    ["Cult.fit", "cult"],
+    ["Airtel Postpaid", "airtel"],
+    ["Swiggy Instamart", "swiggy"],
+    ["Instamart", "swiggy"],
+    ["Zomato", "zomato"],
+    ["Zepto Cafe", "zepto"],
+    ["Blinkit", "blinkit"],
+    ["Refund: Blinkit", "blinkit"],
+    ["Amazon", "amazon"],
+    ["Amazon Pay", "amazon"],
+    ["Flipkart", "flipkart"],
+    ["Myntra", "myntra"],
+    ["JioMart", "jiomart"],
+    ["DMart", "dmart"],
+    ["Uber Eats", "uber-eats"],
+    ["Uber", "uber"],
+    ["Domino's Pizza", "dominos"],
+    ["McDonald's", "mcdonalds"],
+    ["Tata Starbucks", "starbucks"],
+    ["Salary account", null],
+    ["Loan to Bob", null],
+    ["Chai Point", null]
+  ];
+  for (const [name, key] of cases) {
+    const found = guessBrand(name)?.key ?? null;
+    assert(found === key, `"${name}" should be ${key ?? "no brand"}, got ${found ?? "no brand"}.`);
+  }
+  assert(resolveBrand(NO_BRAND, "HDFC Millennia") === null, "No logo should win over the name.");
+  assert(resolveBrand("axis", "HDFC Millennia")?.key === "axis", "A chosen logo should win over the name.");
+  assert(resolveBrand(null, "HDFC Millennia")?.key === "hdfc", "Automatic should guess from the name.");
+});
+
+test("every brand has its logo file, and nothing else is shipped", () => {
+  const folder = path.resolve("public/brands");
+  const files = new Set(readdirSync(folder));
+  const keys = new Set<string>();
+  for (const brand of BRANDS) {
+    assert(!keys.has(brand.key), `${brand.key} is listed twice.`);
+    keys.add(brand.key);
+    const file = brandLogoUrl(brand).replace("/brands/", "");
+    assert(files.delete(file), `${brand.name} has no file ${file}.`);
+  }
+  assert(files.size === 0, `Files no brand uses: ${[...files].join(", ")}`);
+});
+
+test("an account and an AutoPay keep a chosen logo, and refuse one the app does not have", async () => {
+  const suffix = Date.now().toString().slice(-5);
+  const account = await services.createAccount({ name: `QA Logo ${suffix}`, type: "bank", startingBalancePaise: 0, logo: "kotak" });
+  assert(account.logo === "kotak", "A logo chosen when adding should be kept.");
+  const renamed = await services.updateAccount(account.id, { name: `QA Logo renamed ${suffix}` });
+  assert(renamed.logo === "kotak", "A change that leaves the logo out should keep it.");
+  const cleared = await services.updateAccount(account.id, { logo: null });
+  assert(cleared.logo === null, "Null should go back to guessing from the name.");
+  await assertRejectsWithMessage(
+    "An unknown logo",
+    () => services.updateAccount(account.id, { logo: "not-a-bank" }),
+    "That logo is not one this app has."
+  );
+
+  const subscription = await services.createAutopaySubscription({
+    name: `QA Logo stream ${suffix}`,
+    amountPaise: 199_00,
+    startDate: "2026-01-01",
+    endDate: "2027-01-01",
+    cadence: "monthly",
+    logo: "spotify"
+  });
+  assert(subscription.logo === "spotify", "An AutoPay's chosen logo should be kept.");
+  const hidden = await services.updateAutopaySubscription(subscription.id, { logo: NO_BRAND });
+  assert(hidden.logo === NO_BRAND, "No logo should be stored as such.");
+  const kept = await services.updateAutopaySubscription(subscription.id, { amountPaise: 299_00 });
+  assert(kept.logo === NO_BRAND, "Changing the amount should not touch the logo.");
+  await services.deleteAutopaySubscription(subscription.id);
+  await services.deleteAccount(account.id);
 });
 
 await dbModule.asOwner(async () => {

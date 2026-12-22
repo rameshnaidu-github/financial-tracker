@@ -292,6 +292,37 @@
   margin-right: -8px;
 }
 
+/* A logo before the name: its own column, the height of the name and its detail line. */
+.month-calendar-items li.has-mark {
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+}
+
+.month-calendar-items li.has-mark.has-actions {
+  grid-template-columns: 32px minmax(0, 1fr) auto auto;
+}
+
+.month-calendar-item-mark {
+  display: grid;
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  place-items: center;
+}
+
+.month-calendar-items li.has-mark strong,
+.month-calendar-items li.has-mark small {
+  grid-column: 2;
+}
+
+.month-calendar-items li.has-mark .month-calendar-item-amount {
+  grid-column: 3;
+}
+
+.month-calendar-items li.has-mark .month-calendar-item-actions {
+  grid-column: 4;
+}
+
 /* The list's edit and refund forms, opened from the calendar in a dialog: the dialog is the
    frame, so the row's own band and padding go, and two columns fit its width. */
 .form-dialog .transaction-edit-row,
