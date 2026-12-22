@@ -91,8 +91,8 @@ export function passwordComplaint(password: string): string | null {
 // Sessions
 // ---------------------------------------------------------------------------
 
-import { createHash } from "node:crypto";
-import { db } from "./db.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { beginRequestTransaction, db, forUser, seedPerson } from "./db.ts";
 
 /** How long a browser stays signed in without signing in again. */
 export const SESSION_DAYS = 30;
@@ -212,3 +212,75 @@ export async function signIn(email: string, password: string): Promise<Session |
  * wrong-password path. Built once at start-up rather than per attempt.
  */
 const DECOY_HASH = await hashPassword(randomBytes(32).toString("base64url"));
+
+// ---------------------------------------------------------------------------
+// Creating an account
+// ---------------------------------------------------------------------------
+
+/*
+ * Anyone with the link may make an account. Two limits keep a script from filling the database:
+ * the route allows five attempts an hour from one address, counted in memory, and this caps new
+ * accounts across the whole site at twenty an hour. The cap is counted in the database, because
+ * on Vercel each function instance keeps its own memory and a cold start forgets it.
+ */
+export const SIGN_UP_HOURLY_CAP = 20;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const refuse = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+const sqlTime = (ms: number) => new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+
+/**
+ * Makes the account, gives it the defaults every account starts with and the name it gave, and
+ * signs it in.
+ *
+ * Must be called inside a request scope that has nobody in it yet. Everything after the checks
+ * runs in one transaction that has declared the new person, which is what lets the restricted
+ * database role write their rows at all -- and what makes a failure halfway leave nothing behind.
+ */
+export async function signUp(input: { name?: unknown; email?: unknown; password?: unknown }): Promise<Session> {
+  const name = String(input?.name ?? "").trim();
+  const email = String(input?.email ?? "").trim().toLowerCase();
+  const password = String(input?.password ?? "");
+
+  if (!name) throw refuse(400, "Enter your name.");
+  if (name.length > 80) throw refuse(400, "That name is longer than 80 characters.");
+  if (email.length > 120 || !EMAIL_PATTERN.test(email)) throw refuse(400, "Enter a valid email address.");
+  const complaint = passwordComplaint(password);
+  if (complaint) throw refuse(400, complaint);
+
+  // Bounded on both sides, so a row dated in the future cannot count against the hour.
+  const now = Date.now();
+  const recent = (await db
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE created_at > ? AND created_at <= ?")
+    .get(sqlTime(now - 60 * 60 * 1000), sqlTime(now + 1000))) as { n: number | string };
+  if (Number(recent.n) >= SIGN_UP_HOURLY_CAP) {
+    throw refuse(429, "A lot of accounts were made in the last hour. Try again later.");
+  }
+
+  // Asked before the transaction below: once it has declared the new person, row-level security
+  // shows that person only their own row, and every other account looks absent.
+  if (await db.prepare("SELECT 1 AS taken FROM users WHERE email = ?").get(email)) {
+    throw refuse(409, "That email already has an account. Sign in instead.");
+  }
+
+  // Hashed first: it takes a few hundred milliseconds, and the transaction should not be open for them.
+  const passwordHash = await hashPassword(password);
+  const id = randomUUID();
+  forUser(id);
+  await beginRequestTransaction();
+  try {
+    await db.prepare("INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)").run(id, email, passwordHash);
+  } catch (error) {
+    // Two sign-ups for one address at the same moment: the second loses here rather than above.
+    if ((error as { code?: string }).code === "23505") throw refuse(409, "That email already has an account. Sign in instead.");
+    throw error;
+  }
+  await seedPerson(id);
+  const setProfile = db.prepare(
+    `INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
+  );
+  await setProfile.run(id, "profile_name", name);
+  await setProfile.run(id, "profile_email", email);
+  return startSession(id);
+}

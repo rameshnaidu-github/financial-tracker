@@ -27,6 +27,7 @@ import {
   hashPassword,
   passwordComplaint,
   signIn,
+  signUp,
   startSession,
   userForToken,
   verifyPassword,
@@ -131,7 +132,7 @@ await initDatabase();
  * added later is closed until somebody deliberately opens it -- the opposite way round from a list
  * of things to protect, which is one forgotten line away from an exposed route.
  */
-const OPEN_PATHS = new Set(["/api/health", "/api/auth/sign-in", "/api/auth/sign-out", "/api/auth/me"]);
+const OPEN_PATHS = new Set(["/api/health", "/api/auth/sign-in", "/api/auth/sign-up", "/api/auth/sign-out", "/api/auth/me"]);
 
 /**
  * Prefixes only the owner of this installation may reach.
@@ -288,8 +289,8 @@ app.setErrorHandler((error, request, reply) => {
 app.get("/api/health", async () => ({ ok: true }));
 
 // --- signing in -------------------------------------------------------------
-// D5 is invite only, so there is no sign-up route here. Accounts are made by
-// `node server/account.ts create <email>`.
+// Anyone with the link can make an account from the sign-in page. The owner can still make one
+// from a terminal with `node server/account.ts create <email>`.
 
 const signInLimit = {
   config: {
@@ -334,6 +335,28 @@ app.post("/api/auth/sign-in", signInLimit, async (request, reply) => {
     // way, so neither the wording nor the timing says which email addresses have accounts.
     return reply.status(401).send({ error: "That email and password do not match." });
   }
+  return reply
+    .header("set-cookie", sessionCookie(request, session.token, SESSION_MAX_AGE))
+    .send({ ok: true });
+});
+
+/*
+ * Five attempts an hour from one address, counted in memory per instance. signUp also caps new
+ * accounts across the whole site, in the database, which is the limit that survives cold starts.
+ */
+const signUpLimit = {
+  config: {
+    rateLimit: { max: 5, timeWindow: "1 hour" }
+  }
+};
+
+app.post("/api/auth/sign-up", signUpLimit, async (request, reply) => {
+  // A signed-in request already runs as its person, and the new account would be made inside
+  // that person's transaction. Sign out first; this is not a way to add a second login.
+  if ((request as FastifyRequest & { person?: unknown }).person) {
+    return reply.status(409).send({ error: "You are already signed in. Sign out first to create another account." });
+  }
+  const session = await signUp((request.body ?? {}) as Record<string, unknown>);
   return reply
     .header("set-cookie", sessionCookie(request, session.token, SESSION_MAX_AGE))
     .send({ ok: true });

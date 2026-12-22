@@ -153,6 +153,8 @@ export const Api = {
   me: () => api<SignedIn>("/api/auth/me"),
   signIn: (email: string, password: string) =>
     api<{ ok: true }>("/api/auth/sign-in", { method: "POST", body: { email, password } }),
+  signUp: (name: string, email: string, password: string) =>
+    api<{ ok: true }>("/api/auth/sign-up", { method: "POST", body: { name, email, password } }),
   signOut: () => api<{ ok: true }>("/api/auth/sign-out", { method: "POST" }),
   changePassword: (currentPassword: string, newPassword: string) =>
     api<{ ok: true; sessionsEnded: number }>("/api/auth/password", {
