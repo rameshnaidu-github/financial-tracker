@@ -181,20 +181,28 @@ export function CalendarDayItems({
   items,
   empty = "Nothing on this day"
 }: {
-  items: Array<Pick<CalendarItem, "id" | "name" | "detail" | "amountPaise"> & { status?: CalendarStatus; inflow?: boolean }>;
+  items: Array<
+    Pick<CalendarItem, "id" | "name" | "detail" | "amountPaise"> & {
+      status?: CalendarStatus;
+      inflow?: boolean;
+      /** What can be done to this one, such as the ledger's Edit and Refund menu. */
+      actions?: ReactNode;
+    }
+  >;
   empty?: string;
 }) {
   if (!items.length) return <p className="month-calendar-empty">{empty}</p>;
   return (
     <ul className="month-calendar-items">
       {items.map((item) => (
-        <li key={item.id}>
+        <li key={item.id} className={item.actions ? "has-actions" : undefined}>
           <strong>{item.name}</strong>
           <span className={`month-calendar-item-amount${item.inflow ? " in" : ""}`}>
             {item.inflow ? "+" : ""}
             {formatINRWhole(item.amountPaise)}
           </span>
           <small className={item.status && item.status !== "done" ? item.status : undefined}>{item.detail}</small>
+          {item.actions && <div className="month-calendar-item-actions">{item.actions}</div>}
         </li>
       ))}
     </ul>

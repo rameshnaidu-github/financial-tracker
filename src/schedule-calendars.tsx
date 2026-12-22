@@ -2,7 +2,7 @@
  * The calendars each page shows: AutoPay's debits, Loans' and EMIs' instalments, and the money
  * that moved each day on Transactions. Each works out its month and hands MonthCalendar the cells.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Api } from "./api";
 import {
   autopayCalendar,
@@ -13,7 +13,7 @@ import {
   monthRange,
   type CalendarDays
 } from "./calendar";
-import { currentMonth, todayISO } from "./format";
+import { currentMonth, formatINRWhole, todayISO } from "./format";
 import {
   CalendarDayHeading,
   CalendarDayItems,
@@ -198,7 +198,9 @@ export function TransactionsCalendar({
   onMonthChange,
   filters,
   refreshKey,
-  onShowInList
+  onShowInList,
+  hiddenIds,
+  rowActions
 }: {
   month: string;
   onMonthChange: (month: string) => void;
@@ -206,6 +208,10 @@ export function TransactionsCalendar({
   refreshKey: number;
   /** Switches to the list, narrowed to the picked day. */
   onShowInList: (date: string) => void;
+  /** Deleted but still inside the undo window: gone from the day at once, as from the list. */
+  hiddenIds: string[];
+  /** The ledger's own Edit and Refund menu for a transaction, so the calendar opens the same forms. */
+  rowActions: (transaction: Transaction) => ReactNode;
 }) {
   const today = todayISO();
   const [daily, setDaily] = useState<Array<{ date: string; count: number; outflowPaise: number; inflowPaise: number }>>([]);
@@ -284,13 +290,26 @@ export function TransactionsCalendar({
           ) : (
             <CalendarDayItems
               empty="Nothing recorded on this day"
-              items={rows.map((row) => ({
-                id: row.id,
-                name: row.merchant || row.subcategoryName || row.typeName || "Transaction",
-                detail: [row.subcategoryName ?? row.typeName, row.accountName].filter(Boolean).join(" · "),
-                amountPaise: row.amountPaise,
-                inflow: row.direction === "inflow"
-              }))}
+              items={rows
+                .filter((row) => !hiddenIds.includes(row.id))
+                .map((row) => ({
+                  id: row.id,
+                  name: row.merchant || row.subcategoryName || row.typeName || "Transaction",
+                  detail: [
+                    row.subcategoryName ?? row.typeName,
+                    row.accountName,
+                    row.refundedPaise > 0
+                      ? row.refundedPaise >= row.amountPaise
+                        ? "Fully refunded"
+                        : `${formatINRWhole(row.refundedPaise)} refunded`
+                      : null
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                  amountPaise: row.amountPaise,
+                  inflow: row.direction === "inflow",
+                  actions: rowActions(row)
+                }))}
             />
           )}
           <CalendarSums

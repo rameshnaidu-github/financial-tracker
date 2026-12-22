@@ -3482,6 +3482,11 @@ function TransactionsPage({
   );
   const inCalendar = ledgerView === "calendar";
   function setLedgerView(view: "list" | "calendar") {
+    /* A form open in one view has nowhere to be in the other: the list's sits in its row, the
+       calendar's in a dialog. */
+    setEditDraft(null);
+    setRefundDraft(null);
+    setCalendarTarget(null);
     setLedgerViewState(view);
     try {
       window.localStorage.setItem(LEDGER_VIEW_KEY, view);
@@ -3511,6 +3516,10 @@ function TransactionsPage({
   const [loadingTransactions, setLoadingTransactions] = useState(false);
   const [loadingMoreTransactions, setLoadingMoreTransactions] = useState(false);
   const [editDraft, setEditDraft] = useState<TransactionEditDraft | null>(null);
+  /* The transaction the calendar's Edit or Refund was opened on. The list keeps only the rows it
+     has loaded, and a day picked on the calendar can be one it never loaded, so the edit and the
+     refund are handed the row itself. */
+  const [calendarTarget, setCalendarTarget] = useState<Transaction | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const categories = flattenSubcategories(categoryTypes);
   const selectedFilterType = categoryTypes.find((type) => type.id === typeId);
@@ -3857,7 +3866,9 @@ function TransactionsPage({
       const kind = lending?.kind ?? savedKind(behavior);
       /* A lending keeps the loan it was written for, and only that one: a repayment changed into
          Lent must not start claiming to be the loan's own lending. */
-      const original = transactions.find((item) => item.id === editDraft.id);
+      const original =
+        transactions.find((item) => item.id === editDraft.id) ??
+        (calendarTarget?.id === editDraft.id ? calendarTarget : undefined);
       const lentLoanId =
         editDraft.subcategoryId === LOAN_REPAID_SUBCATEGORY_ID
           ? editDraft.lentLoanId
@@ -4334,7 +4345,79 @@ function TransactionsPage({
             setTo(date);
             setLedgerView("list");
           }}
+          hiddenIds={pendingDeleteIds}
+          rowActions={(transaction) => (
+            <RowActionMenu
+              label={transaction.merchant || transaction.note || "this transaction"}
+              actions={[
+                {
+                  key: "edit",
+                  text: "Edit",
+                  icon: <Pencil size={16} />,
+                  onSelect: () => {
+                    setRefundDraft(null);
+                    setCalendarTarget(transaction);
+                    setEditDraft(draftFromTransaction(transaction, categoryTypes, accounts));
+                  }
+                },
+                ...(canRefund(transaction)
+                  ? [
+                      {
+                        key: "refund",
+                        text: "Refund",
+                        icon: <RotateCcw size={16} />,
+                        onSelect: () => {
+                          setCalendarTarget(transaction);
+                          startRefund(transaction);
+                        }
+                      }
+                    ]
+                  : [])
+              ]}
+            />
+          )}
         />
+      )}
+
+      {/* The list's own forms, opened from the calendar. The list shows them in place of the row;
+          the calendar's day panel is a column too narrow for them, so they come up in a dialog. */}
+      {inCalendar && calendarTarget && editDraft?.id === calendarTarget.id && (
+        <FormDialog title="Edit transaction" wide onClose={() => setEditDraft(null)}>
+          <TransactionEditRow
+            draft={editDraft}
+            vacations={vacations}
+            lentLoans={lentLoans}
+            accounts={accounts}
+            loans={loans}
+            subscriptions={subscriptions}
+            holdings={holdings}
+            categoryTypes={categoryTypes}
+            cardAccounts={cardAccounts}
+            saving={savingEdit}
+            onChange={setEditDraft}
+            onCancel={() => setEditDraft(null)}
+            onSave={saveEdit}
+            onDelete={() => remove(calendarTarget)}
+            onRefund={canRefund(calendarTarget) ? () => startRefund(calendarTarget) : undefined}
+            onAddAgain={canAddAgain(calendarTarget) ? () => void addAgain(calendarTarget) : undefined}
+          />
+        </FormDialog>
+      )}
+      {inCalendar && calendarTarget && refundDraft?.id === calendarTarget.id && (
+        <FormDialog
+          title={`Refund for ${calendarTarget.merchant || "this purchase"}`}
+          onClose={() => setRefundDraft(null)}
+        >
+          <RefundForm
+            transaction={calendarTarget}
+            draft={refundDraft}
+            saving={savingRefund}
+            onChange={setRefundDraft}
+            onSave={() => void saveRefund(calendarTarget)}
+            onCancel={() => setRefundDraft(null)}
+            inDialog
+          />
+        </FormDialog>
       )}
 
       {!inCalendar && (
@@ -4399,42 +4482,14 @@ function TransactionsPage({
                   />
                 )}
                 {refundDraft?.id === transaction.id && (
-                  <form
-                    className="refund-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void saveRefund(transaction);
-                    }}
-                  >
-                    <strong>Refund for {transaction.merchant || "this purchase"}</strong>
-                    <label className="control-field">
-                      <span className="control-label">Amount back</span>
-                      <input
-                        inputMode="decimal"
-                        value={refundDraft.amount}
-                        onChange={(event) => setRefundDraft({ ...refundDraft, amount: event.target.value })}
-                        autoFocus
-                      />
-                    </label>
-                    <label className="control-field">
-                      <span className="control-label">Date</span>
-                      <input
-                        type="date"
-                        value={refundDraft.date}
-                        onChange={(event) => setRefundDraft({ ...refundDraft, date: event.target.value })}
-                        min={EARLIEST_DATE}
-                        max={todayISO()}
-                      />
-                    </label>
-                    <div className="refund-form-actions">
-                      <button type="submit" className="primary-action" disabled={savingRefund}>
-                        {savingRefund ? "Saving..." : "Save refund"}
-                      </button>
-                      <button type="button" className="secondary-action" onClick={() => setRefundDraft(null)}>
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
+                  <RefundForm
+                    transaction={transaction}
+                    draft={refundDraft}
+                    saving={savingRefund}
+                    onChange={setRefundDraft}
+                    onSave={() => void saveRefund(transaction)}
+                    onCancel={() => setRefundDraft(null)}
+                  />
                 )}
               </div>
             );
@@ -4778,6 +4833,67 @@ function LedgerRow({
       </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Money back on a purchase: how much and when. Under its row in the list, and in a dialog when
+ * opened from the calendar, where the dialog's title already names the purchase.
+ */
+function RefundForm({
+  transaction,
+  draft,
+  saving,
+  onChange,
+  onSave,
+  onCancel,
+  inDialog = false
+}: {
+  transaction: Transaction;
+  draft: { id: string; amount: string; date: string };
+  saving: boolean;
+  onChange: (draft: { id: string; amount: string; date: string }) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  inDialog?: boolean;
+}) {
+  return (
+    <form
+      className="refund-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave();
+      }}
+    >
+      {!inDialog && <strong>Refund for {transaction.merchant || "this purchase"}</strong>}
+      <label className="control-field">
+        <span className="control-label">Amount back</span>
+        <input
+          inputMode="decimal"
+          value={draft.amount}
+          onChange={(event) => onChange({ ...draft, amount: event.target.value })}
+          autoFocus
+        />
+      </label>
+      <label className="control-field">
+        <span className="control-label">Date</span>
+        <input
+          type="date"
+          value={draft.date}
+          onChange={(event) => onChange({ ...draft, date: event.target.value })}
+          min={EARLIEST_DATE}
+          max={todayISO()}
+        />
+      </label>
+      <div className="refund-form-actions">
+        <button type="submit" className="primary-action" disabled={saving}>
+          {saving ? "Saving..." : "Save refund"}
+        </button>
+        <button type="button" className="secondary-action" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 
