@@ -8067,9 +8067,50 @@ test("a bank, card or service is recognised by name, narrowest name first", () =
     ["Domino's Pizza", "dominos"],
     ["McDonald's", "mcdonalds"],
     ["Tata Starbucks", "starbucks"],
+    // Named after a bank or an app, with a logo of their own.
+    ["HDFC Life Click 2 Protect", "hdfc-life"],
+    ["ICICI Lombard car", "icici-lombard"],
+    ["SBI Life eShield", "sbi-life"],
+    ["Paytm Money", "paytm-money"],
+    ["Paytm", "paytm"],
+    ["Airtel Payments Bank", "airtel-payments-bank"],
+    ["India Post Payments Bank", "ippb"],
+    ["Jio-bp fuel", "jio-bp"],
+    ["GPay", "google-pay"],
+    ["Air India Express", "air-india-express"],
+    ["Bajaj Allianz", "bajaj-allianz"],
+    ["Bajaj Finserv EMI", "bajaj-finserv"],
+    // Bank names that hold other bank names.
+    ["Central Bank of India", "central-bank"],
+    ["South Indian Bank", "south-indian-bank"],
+    ["Indian Bank", "indian-bank"],
+    ["Indian Overseas Bank", "iob"],
+    // Sectors.
+    ["Indane gas", "indian-oil"],
+    ["Hindustan Petroleum", "hpcl"],
+    ["BESCOM", "bescom"],
+    ["FASTag recharge", "fastag"],
+    ["Star Health family floater", "star-health"],
+    ["Max Life term", "axis-max-life"],
+    ["Max Hospital", "max-healthcare"],
+    ["Parag Parikh Flexi Cap", "ppfas"],
+    ["UTI Nifty Index Fund", "uti"],
+    ["IRCTC", "irctc"],
+    ["PVR Cinemas", "pvr-inox"],
+    ["Apollo Pharmacy", "apollo"],
+    ["Reliance Smart Bazaar", "reliance-retail"],
+    ["Chai Point", "chai-point"],
+    // People and ordinary words that share a brand's name are nobody.
+    ["Bhim Singh", null],
+    ["Utkarsh Sharma", null],
+    ["Ravi Saraswat", null],
+    ["Dhan Singh", null],
+    ["Jupiter Hospital", null],
+    ["Nippon Paint", null],
+    ["Apollo Tyres", null],
+    ["Coca Cola", null],
     ["Salary account", null],
-    ["Loan to Bob", null],
-    ["Chai Point", null]
+    ["Loan to Bob", null]
   ];
   for (const [name, key] of cases) {
     const found = guessBrand(name)?.key ?? null;
