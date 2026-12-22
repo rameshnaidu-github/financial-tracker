@@ -129,13 +129,6 @@
   white-space: nowrap;
 }
 
-.month-calendar-amount small {
-  display: block;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--positive);
-}
-
 /* A check mark drawn in CSS: two borders of a small box, turned. */
 .month-calendar-tick {
   position: absolute;
@@ -169,15 +162,11 @@
   color: var(--warning);
 }
 
-.month-calendar-cell.heat-1 { background: color-mix(in srgb, var(--thread) 6%, var(--raised)); }
-.month-calendar-cell.heat-2 { background: color-mix(in srgb, var(--thread) 12%, var(--raised)); }
-.month-calendar-cell.heat-3 { background: color-mix(in srgb, var(--thread) 19%, var(--raised)); }
-.month-calendar-cell.heat-4 { background: color-mix(in srgb, var(--thread) 27%, var(--raised)); }
-
-.month-calendar-cell.heat-3 .month-calendar-amount,
-.month-calendar-cell.heat-4 .month-calendar-amount {
-  color: var(--text);
-}
+/* Transactions: a day that came out ahead in green, one that came out behind in red. */
+.month-calendar-cell.gain { background: color-mix(in srgb, var(--positive) 11%, var(--raised)); }
+.month-calendar-cell.loss { background: color-mix(in srgb, var(--negative) 11%, var(--raised)); }
+.month-calendar-cell.gain .month-calendar-amount { color: var(--positive); }
+.month-calendar-cell.loss .month-calendar-amount { color: var(--negative); }
 
 .month-calendar-cell.today {
   border-color: var(--thread);
@@ -221,23 +210,11 @@
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
-.month-calendar-key i[class^="heat-"] {
-  margin-right: -4px;
-  box-shadow: none;
-}
-
-.month-calendar-key i.heat-4 {
-  margin-right: 2px;
-}
-
 .month-calendar-key i.due { background: color-mix(in srgb, var(--thread) 40%, transparent); box-shadow: none; }
 .month-calendar-key i.missing { background: color-mix(in srgb, var(--warning) 45%, transparent); box-shadow: none; }
 .month-calendar-key i.today { background: transparent; box-shadow: inset 0 0 0 1px var(--thread); }
-.month-calendar-key i.in { width: 8px; height: 8px; border-radius: 50%; background: var(--positive); box-shadow: none; }
-.month-calendar-key i.heat-1 { background: color-mix(in srgb, var(--thread) 6%, var(--raised)); }
-.month-calendar-key i.heat-2 { background: color-mix(in srgb, var(--thread) 12%, var(--raised)); }
-.month-calendar-key i.heat-3 { background: color-mix(in srgb, var(--thread) 19%, var(--raised)); }
-.month-calendar-key i.heat-4 { background: color-mix(in srgb, var(--thread) 27%, var(--raised)); }
+.month-calendar-key i.gain { background: color-mix(in srgb, var(--positive) 55%, transparent); box-shadow: none; }
+.month-calendar-key i.loss { background: color-mix(in srgb, var(--negative) 55%, transparent); box-shadow: none; }
 
 .month-calendar-panel {
   align-self: stretch;
@@ -337,6 +314,8 @@
 .month-calendar-sums dt { margin: 0; }
 .month-calendar-sums dd { margin: 0; font-weight: 500; color: var(--text-2); }
 .month-calendar-sums .warning dd { color: var(--warning); }
+.month-calendar-sums .gain dd { color: var(--positive); }
+.month-calendar-sums .loss dd { color: var(--negative); }
 
 .ledger-view-switch {
   margin-right: 12px;
@@ -376,8 +355,8 @@
     font-size: 11px;
   }
 
-  .month-calendar-amount small {
-    font-size: 10px;
+  .month-calendar-rupee {
+    display: none;
   }
 
   .month-calendar-tick {

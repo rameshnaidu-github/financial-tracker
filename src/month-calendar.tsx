@@ -9,6 +9,7 @@ import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { formatINRWhole } from "./format";
 import {
   compactRupees,
+  signedCompactRupees,
   dayISO,
   daysInMonth,
   leadingBlanks,
@@ -20,13 +21,12 @@ import {
 } from "./calendar";
 
 export type CalendarCell = {
-  /** Money out on the day, or what is scheduled on it. */
+  /** What is scheduled on the day. AutoPay, Loans and EMI. */
   amountPaise?: number;
-  /** Money in, shown as a second, green line. Transactions only. */
-  inflowPaise?: number;
+  /** Money in less money out on the day, shown signed: green when positive, red when negative.
+      Transactions only. */
+  netPaise?: number;
   status?: CalendarStatus | null;
-  /** 1-4: how much was spent, against the rest of the month. Transactions only. */
-  heat?: number;
 };
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -115,11 +115,11 @@ export function MonthCalendar({
               if (date > today) classes.push("future");
               if (date === today) classes.push("today");
               if (cell?.status && cell.status !== "done") classes.push(cell.status);
-              if (cell?.heat) classes.push(`heat-${cell.heat}`);
+              if (cell?.netPaise) classes.push(cell.netPaise > 0 ? "gain" : "loss");
               const label = [
                 new Date(`${date}T00:00:00`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" }),
                 cell?.amountPaise ? formatINRWhole(cell.amountPaise) : "",
-                cell?.inflowPaise ? `${formatINRWhole(cell.inflowPaise)} in` : "",
+                cell?.netPaise !== undefined ? `net ${signedWholeRupees(cell.netPaise)}` : "",
                 cell?.status ? STATUS_WORD[cell.status] : "",
                 date === today ? "today" : ""
               ]
@@ -138,11 +138,17 @@ export function MonthCalendar({
                 >
                   <span className="month-calendar-day">{day}</span>
                   {cell?.status === "done" && <span className="month-calendar-tick" aria-hidden="true" />}
-                  {(cell?.amountPaise || cell?.inflowPaise) ? (
+                  {cell?.netPaise !== undefined ? (
+                    /* The ₹ is its own span so a phone can drop it: "+1.4L" fits a seventh of a
+                       phone's width where "+₹1.4L" does not, and the sign and colour already
+                       say it is money. The label above still reads the whole amount. */
                     <span className="month-calendar-amount">
-                      {cell.amountPaise ? compactRupees(cell.amountPaise) : ""}
-                      {cell.inflowPaise ? <small>+{compactRupees(cell.inflowPaise)}</small> : null}
+                      {signedCompactRupees(cell.netPaise).replace(/₹.*/, "")}
+                      <span className="month-calendar-rupee">₹</span>
+                      {signedCompactRupees(cell.netPaise).replace(/^.*?₹/, "")}
                     </span>
+                  ) : cell?.amountPaise ? (
+                    <span className="month-calendar-amount">{compactRupees(cell.amountPaise)}</span>
                   ) : null}
                 </button>
               );
@@ -196,13 +202,18 @@ export function CalendarDayItems({
 }
 
 /** The few totals under the day's list: Taken so far, Still to come and the like. */
-export function CalendarSums({ rows }: { rows: Array<{ label: string; paise: number; tone?: "warning" }> }) {
+export function CalendarSums({
+  rows
+}: {
+  /** A signed row (a net) is written with its sign and coloured by it. */
+  rows: Array<{ label: string; paise: number; tone?: "warning"; signed?: boolean }>;
+}) {
   return (
     <dl className="month-calendar-sums">
       {rows.map((row) => (
-        <div key={row.label} className={row.tone}>
+        <div key={row.label} className={row.signed ? (row.paise > 0 ? "gain" : row.paise < 0 ? "loss" : undefined) : row.tone}>
           <dt>{row.label}</dt>
-          <dd>{formatINRWhole(row.paise)}</dd>
+          <dd>{row.signed ? signedWholeRupees(row.paise) : formatINRWhole(row.paise)}</dd>
         </div>
       ))}
     </dl>
@@ -210,7 +221,7 @@ export function CalendarSums({ rows }: { rows: Array<{ label: string; paise: num
 }
 
 /** One swatch and its word, for the line under the grid. */
-export function LegendKey({ tone, children }: { tone: "done" | "due" | "missing" | "today" | "in"; children: ReactNode }) {
+export function LegendKey({ tone, children }: { tone: "done" | "due" | "missing" | "today" | "gain" | "loss"; children: ReactNode }) {
   return (
     <span className="month-calendar-key">
       <i className={tone} aria-hidden="true" />
@@ -219,14 +230,8 @@ export function LegendKey({ tone, children }: { tone: "done" | "due" | "missing"
   );
 }
 
-/** The four steps of spending shade, least to most, for the Transactions legend. */
-export function HeatKey({ children }: { children: ReactNode }) {
-  return (
-    <span className="month-calendar-key">
-      {[1, 2, 3, 4].map((level) => (
-        <i key={level} className={`heat-${level}`} aria-hidden="true" />
-      ))}
-      {children}
-    </span>
-  );
+/** +₹1,234 / -₹1,234 / ₹0, the way the Net tile above the calendar writes it. */
+function signedWholeRupees(paise: number) {
+  if (paise === 0) return formatINRWhole(0);
+  return `${paise > 0 ? "+" : "-"}${formatINRWhole(Math.abs(paise))}`;
 }

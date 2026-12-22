@@ -24,7 +24,7 @@ export const WHATS_NEW: NewsEntry[] = [
     date: "2026-12-22",
     added: [
       "AutoPay, Loans and EMI each have a month calendar now. Every debit or instalment sits on the day it leaves, in teal while it is still to come and grey once it is taken; a loan EMI with no payment recorded shows amber, and Record payment on that day adds it. Pick a day to see what goes out on it, with what has gone and what is still to come this month.",
-      "Transactions can be read as a calendar: switch List to Calendar above the totals. Each day shows what went out, shaded by how much, with any money in beneath it in green; pick a day for its transactions, and Show in the list to see just that day in the list. The search, Type and account filters still apply, and the totals follow the month on screen."
+      "Transactions can be read as a calendar: switch List to Calendar above the totals. Each day shows what it came to, money in less money out: +₹3 in green when more came in, -₹3 in red when more went out. Pick a day for its transactions, and Show in the list to see just that day in the list. The search, Type and account filters still apply, and the totals follow the month on screen."
     ],
     fixed: [
       "Removing a Post Office scheme, fixed deposit or bond, say once it has matured, no longer takes the interest it paid with it. Each credit stays in Transactions and in the bank's balance, still under the scheme's name, and the confirmation now says so before you remove it.",

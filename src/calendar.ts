@@ -75,6 +75,12 @@ export function compactRupees(paise: number) {
   return `₹${Math.round(rupees)}`;
 }
 
+/** A day's net in a cell: +₹3 when more came in than went out, -₹3 the other way, ₹0 when even. */
+export function signedCompactRupees(paise: number) {
+  if (paise === 0) return compactRupees(0);
+  return `${paise > 0 ? "+" : "-"}${compactRupees(paise)}`;
+}
+
 /** The day a monthly date lands on in a given month: the 31st is the 30th in a 30-day month. */
 function clampDay(day: number, month: string) {
   return Math.min(Math.max(day, 1), daysInMonth(month));
@@ -181,18 +187,6 @@ export function dayStatus(items: CalendarItem[]): CalendarStatus | null {
   if (items.some((item) => item.status === "missing")) return "missing";
   if (items.some((item) => item.status === "due")) return "due";
   return "done";
-}
-
-/**
- * How strongly a day of spending is shaded, 1 (least) to 4 (most), against the other days of
- * the month with spending. By rank rather than by size, so one large rent day does not leave
- * every other day looking the same.
- */
-export function heatLevel(amountPaise: number, allAmounts: number[]) {
-  const spent = allAmounts.filter((value) => value > 0);
-  if (amountPaise <= 0 || !spent.length) return 0;
-  const below = spent.filter((value) => value < amountPaise).length;
-  return Math.min(4, 1 + Math.floor((below / spent.length) * 4));
 }
 
 /**

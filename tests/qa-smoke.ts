@@ -5890,8 +5890,11 @@ test("the month calendars place each day where the server would", async () => {
 
   /* The worst status wins a shared day; spending is shaded by rank. */
   assert(cal.dayStatus([{ status: "done" }, { status: "missing" }, { status: "due" }] as never) === "missing", "Missing outranks due and done.");
-  const spends = [100, 200, 300, 400, 50_000];
-  assert(cal.heatLevel(100, spends) === 1 && cal.heatLevel(50_000, spends) === 4 && cal.heatLevel(0, spends) === 0, "Shade by rank, none for no spending.");
+  assert(
+    cal.signedCompactRupees(300_00) === "+₹300" && cal.signedCompactRupees(-300_00) === "-₹300" && cal.signedCompactRupees(0) === "₹0",
+    "A day's net carries its sign: +₹300 ahead, -₹300 behind, ₹0 even."
+  );
+  assert(cal.signedCompactRupees(-13_520_00) === "-₹14k", "A large net is as short as any other amount.");
   assert(cal.relativeDay("2026-12-24", "2026-12-22") === "In 2 days" && cal.relativeDay("2026-12-21", "2026-12-22") === "Yesterday", "Days read relative to today.");
 });
 
