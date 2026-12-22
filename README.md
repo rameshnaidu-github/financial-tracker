@@ -138,7 +138,9 @@ Every row in every table carries whose it is, and three things keep one person's
   such as Supabase's `postgres`, is exempt and the query scoping above is then the only protection. The
   `finance_app` role exists for this and carries no such exemption; switching to it is what turns the
   policies on. `DATABASE_ADMIN_URL` then names a role that may change the schema, because the role the
-  policies apply to deliberately cannot alter the tables they sit on.
+  policies apply to deliberately cannot alter the tables they sit on. Start-up runs entirely on that
+  second credential: it updates the schema and writes new defaults for every account before any
+  request has said whose rows it may touch.
 
 Every account starts with the same shipped Types and SubTypes, and keeps receiving them: a default added in
 a later release reaches an account created before it existed. Which defaults an account has been given is

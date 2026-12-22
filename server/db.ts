@@ -520,10 +520,18 @@ async function widenValueConstraints() {
 }
 
 export async function initDatabase() {
+  /* All of start-up runs on the admin credential when there is one, not only the schema.
+
+     The role that serves requests is the role the policies apply to: it may not alter the tables
+     those policies sit on, and it sees one person's rows only once a request has said whose. The
+     seeding below writes defaults for every account before any request exists, so as that role it
+     was refused on the first insert, and the server never started -- which is what switching the
+     hosted DATABASE_URL to finance_app did. */
+  await db.asAdmin(startUp);
+}
+
+async function startUp() {
   if (!(await schemaIsCurrent())) {
-    /* Schema work on the admin credential when there is one: the role that serves requests is
-       the role the policies apply to, and it is deliberately not allowed to alter the tables
-       those policies sit on. */
     await db.asAdmin(async () => {
     await db.transaction(async () => {
       await db.prepare(`SELECT pg_advisory_xact_lock(${SCHEMA_LOCK_ID})`).get();

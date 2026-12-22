@@ -133,6 +133,52 @@ test("allows only same-origin browser requests", async () => {
   assert(!security.isTrustedRequestOrigin("not-a-url", "192.168.1.4:4000"), "Malformed origins must be rejected.");
 });
 
+test("the hosted page carries the same security headers as the API", async () => {
+  // On Vercel the page and its scripts are served by Vercel, not by this server, so the server's
+  // onSend hook never sees them: without these the page could be framed by another site.
+  const vercel = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../vercel.json"), "utf8")) as {
+    headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  };
+  const page = vercel.headers?.find((rule) => new RegExp(`^${rule.source}$`).test("/index.html"));
+  assert(page, "vercel.json should give the page its own headers.");
+  assert(!new RegExp(`^${page.source}$`).test("/api/transactions"), "The API sets its own headers; the page rule should leave it alone.");
+  const sent = Object.fromEntries(page.headers.map(({ key, value }) => [key.toLowerCase(), value]));
+  for (const [name, value] of Object.entries(security.securityHeaders)) {
+    assert(sent[name] === value, `The page should send the API's ${name} header unchanged.`);
+  }
+});
+
+test("start-up does all its work on the admin connection, none on the role the policies apply to", async () => {
+  // In production DATABASE_URL is finance_app, which sees nobody's rows before a request says
+  // whose, and start-up writes defaults for every account. One statement left outside asAdmin
+  // was enough to keep the server from starting at all.
+  const { db } = dbModule;
+  const original = { asAdmin: db.asAdmin, prepare: db.prepare, exec: db.exec };
+  let depth = 0;
+  let inside = 0;
+  const outside: string[] = [];
+  const note = (sql: string) => (depth > 0 ? inside++ : outside.push(sql.replace(/\s+/g, " ").slice(0, 80)));
+  Object.assign(db, {
+    asAdmin: async <T,>(fn: () => T | Promise<T>) => {
+      depth += 1;
+      try {
+        return await original.asAdmin(fn);
+      } finally {
+        depth -= 1;
+      }
+    },
+    prepare: (sql: string) => (note(sql), original.prepare(sql)),
+    exec: (sql: string) => (note(sql), original.exec(sql))
+  });
+  try {
+    await dbModule.initDatabase();
+  } finally {
+    Object.assign(db, original);
+  }
+  assert(inside > 0, "Start-up should have issued statements for this check to mean anything.");
+  assert(outside.length === 0, `Start-up ran these outside the admin connection: ${outside.join(" | ")}`);
+});
+
 test("seeds INR, Monday week start, and Type/SubType taxonomy", async () => {
   const settings = await services.getSettings();
   const taxonomy = await services.listCategoryTypes();
