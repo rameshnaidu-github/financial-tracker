@@ -21,6 +21,17 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-22",
+    added: [
+      "AutoPay, Loans and EMI each have a month calendar now. Every debit or instalment sits on the day it leaves, in teal while it is still to come and grey once it is taken; a loan EMI with no payment recorded shows amber, and Record payment on that day adds it. Pick a day to see what goes out on it, with what has gone and what is still to come this month.",
+      "Transactions can be read as a calendar: switch List to Calendar above the totals. Each day shows what went out, shaded by how much, with any money in beneath it in green; pick a day for its transactions, and Show in the list to see just that day in the list. The search, Type and account filters still apply, and the totals follow the month on screen."
+    ],
+    fixed: [
+      "Removing a Post Office scheme, fixed deposit or bond, say once it has matured, no longer takes the interest it paid with it. Each credit stays in Transactions and in the bank's balance, still under the scheme's name, and the confirmation now says so before you remove it.",
+      "A balance adjustment can be edited again. Saving one used to stop with \"Selected Type does not match the transaction behavior\"; now it saves, and an adjustment that raised a balance still raises it. Adjust balance on the account is where new adjustments are made, so Adjustment is no longer offered as a Type when adding a transaction."
+    ]
+  },
+  {
     date: "2026-12-10",
     added: [
       "The app moves with you now. A form opens out of the button you pressed and closes back the way it came; on a phone it slides up from the bottom. Menus and panels open from their button, lists settle into place top to bottom, a message drops away when it is done, and buttons give a little as you press them. If your phone or computer is set to reduce motion, all of it becomes a plain fade.",

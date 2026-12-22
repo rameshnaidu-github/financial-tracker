@@ -1,0 +1,393 @@
+/*
+ * Month calendar: AutoPay, Loans, EMI and Transactions.
+ *
+ * Quiet cells on the raised step; the accent only for what is still to come, the warning only for
+ * what was missed, and today drawn as an outline so it never competes with either.
+ */
+.month-calendar {
+  padding: 20px 24px 24px;
+}
+
+.month-calendar.panel {
+  overflow: visible;
+}
+
+.month-calendar:not(.panel) {
+  padding: 20px 21px 21px;
+  border-top: 1px solid var(--line);
+}
+
+.month-calendar-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.month-calendar-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.month-calendar-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.month-calendar-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.month-calendar-total {
+  margin-right: 8px;
+  font-size: 15px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.month-calendar-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 24px;
+  align-items: start;
+}
+
+.month-calendar-week,
+.month-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.month-calendar-week {
+  margin-bottom: 6px;
+}
+
+.month-calendar-week span {
+  font-size: 12px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.month-calendar-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  min-width: 0;
+  aspect-ratio: 1 / 0.7;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text-2);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+
+.month-calendar-cell.blank {
+  background: transparent;
+}
+
+.month-calendar-cell:not(.blank):hover {
+  border-color: var(--line-strong);
+}
+
+.month-calendar-cell:focus-visible {
+  outline: 2px solid var(--thread);
+  outline-offset: 2px;
+}
+
+.month-calendar-day {
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.month-calendar-cell.future .month-calendar-day {
+  opacity: 0.7;
+}
+
+.month-calendar-amount {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.month-calendar-amount small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--positive);
+}
+
+/* A check mark drawn in CSS: two borders of a small box, turned. */
+.month-calendar-tick {
+  position: absolute;
+  top: 9px;
+  right: 10px;
+  width: 9px;
+  height: 5px;
+  border-bottom: 1.5px solid var(--text-3);
+  border-left: 1.5px solid var(--text-3);
+  transform: rotate(-45deg);
+}
+
+.month-calendar-cell.due {
+  background: color-mix(in srgb, var(--thread) 13%, transparent);
+}
+
+.month-calendar-cell.due .month-calendar-day {
+  color: var(--text);
+  opacity: 1;
+}
+
+.month-calendar-cell.due .month-calendar-amount {
+  color: var(--thread);
+}
+
+.month-calendar-cell.missing {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+
+.month-calendar-cell.missing .month-calendar-amount {
+  color: var(--warning);
+}
+
+.month-calendar-cell.heat-1 { background: color-mix(in srgb, var(--thread) 6%, var(--raised)); }
+.month-calendar-cell.heat-2 { background: color-mix(in srgb, var(--thread) 12%, var(--raised)); }
+.month-calendar-cell.heat-3 { background: color-mix(in srgb, var(--thread) 19%, var(--raised)); }
+.month-calendar-cell.heat-4 { background: color-mix(in srgb, var(--thread) 27%, var(--raised)); }
+
+.month-calendar-cell.heat-3 .month-calendar-amount,
+.month-calendar-cell.heat-4 .month-calendar-amount {
+  color: var(--text);
+}
+
+.month-calendar-cell.today {
+  border-color: var(--thread);
+}
+
+.month-calendar-cell.today .month-calendar-day {
+  color: var(--text);
+  opacity: 1;
+}
+
+.month-calendar-cell[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--line-strong);
+  border-color: var(--line-strong);
+}
+
+.month-calendar-cell.today[aria-pressed="true"] {
+  border-color: var(--thread);
+}
+
+.month-calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.month-calendar-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.month-calendar-key i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.month-calendar-key i[class^="heat-"] {
+  margin-right: -4px;
+  box-shadow: none;
+}
+
+.month-calendar-key i.heat-4 {
+  margin-right: 2px;
+}
+
+.month-calendar-key i.due { background: color-mix(in srgb, var(--thread) 40%, transparent); box-shadow: none; }
+.month-calendar-key i.missing { background: color-mix(in srgb, var(--warning) 45%, transparent); box-shadow: none; }
+.month-calendar-key i.today { background: transparent; box-shadow: inset 0 0 0 1px var(--thread); }
+.month-calendar-key i.in { width: 8px; height: 8px; border-radius: 50%; background: var(--positive); box-shadow: none; }
+.month-calendar-key i.heat-1 { background: color-mix(in srgb, var(--thread) 6%, var(--raised)); }
+.month-calendar-key i.heat-2 { background: color-mix(in srgb, var(--thread) 12%, var(--raised)); }
+.month-calendar-key i.heat-3 { background: color-mix(in srgb, var(--thread) 19%, var(--raised)); }
+.month-calendar-key i.heat-4 { background: color-mix(in srgb, var(--thread) 27%, var(--raised)); }
+
+.month-calendar-panel {
+  align-self: stretch;
+  min-width: 0;
+  padding-left: 24px;
+  border-left: 1px solid var(--line);
+}
+
+.month-calendar-date {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.month-calendar-when {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.month-calendar-items {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.month-calendar-items li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.month-calendar-items li:first-child {
+  border-top: 0;
+}
+
+.month-calendar-items strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.month-calendar-items small {
+  grid-column: 1;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.month-calendar-items small.missing { color: var(--warning); }
+.month-calendar-items small.due { color: var(--thread); }
+
+.month-calendar-item-amount {
+  grid-row: 1;
+  grid-column: 2;
+  font-size: 14px;
+  color: var(--text);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-calendar-item-amount.in {
+  color: var(--positive);
+}
+
+.month-calendar-empty {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.month-calendar-panel .secondary-action {
+  margin-top: 6px;
+}
+
+.month-calendar-sums {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.month-calendar-sums div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.month-calendar-sums dt { margin: 0; }
+.month-calendar-sums dd { margin: 0; font-weight: 500; color: var(--text-2); }
+.month-calendar-sums .warning dd { color: var(--warning); }
+
+.ledger-view-switch {
+  margin-right: 12px;
+}
+
+@media (max-width: 720px) {
+  .month-calendar,
+  .month-calendar:not(.panel) {
+    padding: 16px;
+  }
+
+  .month-calendar-body {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .month-calendar-panel {
+    padding-top: 14px;
+    padding-left: 0;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .month-calendar-week,
+  .month-calendar-grid {
+    gap: 4px;
+  }
+
+  .month-calendar-cell {
+    aspect-ratio: 1 / 1.12;
+    padding: 5px 5px 6px;
+    border-radius: 8px;
+  }
+
+  .month-calendar-day,
+  .month-calendar-amount {
+    font-size: 11px;
+  }
+
+  .month-calendar-amount small {
+    font-size: 10px;
+  }
+
+  .month-calendar-tick {
+    top: 6px;
+    right: 6px;
+    width: 7px;
+    height: 4px;
+  }
+
+  .month-calendar-total {
+    display: none;
+  }
+}

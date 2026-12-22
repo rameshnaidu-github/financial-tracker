@@ -617,3 +617,11 @@ export type CreateTransactionPayload = {
     amountPaise: number;
   }>;
 };
+
+/** An EMI or AutoPay debit that was recorded, and the loan or subscription it paid. */
+export type ScheduledPayment = {
+  date: string;
+  loanId: string | null;
+  subscriptionId: string | null;
+  amountPaise: number;
+};
