@@ -24,9 +24,11 @@ const result = await build({
   platform: "node",
   format: "esm",
   target: "node22",
-  // Nothing is external. A dependency left out here is a module the deployed function would have
-  // to resolve on its own, which is the failure this file exists to remove.
-  external: [],
+  // Nothing the handler uses is external. A dependency left out here is a module the deployed
+  // function would have to resolve on its own, which is the failure this file exists to remove.
+  // The one exception is never installed: unzipper (under exceljs) requires the AWS S3 client
+  // only inside Open.s3_v3, for reading a zip straight from S3, which exceljs never calls.
+  external: ["@aws-sdk/client-s3"],
   // esbuild's shim for a CommonJS dependency's require() defers to a real global require when
   // there is one. An ESM bundle has none unless it is created.
   banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
