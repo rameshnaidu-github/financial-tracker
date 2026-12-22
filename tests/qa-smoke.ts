@@ -7878,6 +7878,158 @@ test("ten failed sign-ins lock that email for a while, wherever the attempts lan
   assert((await auth.signIn(email, "right-horse-battery")) !== undefined, "old failures still locked the account");
 });
 
+/* ---------- creating an account from the sign-in page ---------- */
+
+const signUpAs = async (input: { name?: string; email?: string; password?: string }) => {
+  const auth = await import("../server/auth.ts");
+  // A request scope with nobody in it yet, as the server opens one for every request.
+  return dbModule.beginRequestScope(() => auth.signUp(input));
+};
+const signUpStatus = async (input: { name?: string; email?: string; password?: string }) => {
+  try {
+    await signUpAs(input);
+    return 200;
+  } catch (error) {
+    return (error as { statusCode?: number }).statusCode ?? 500;
+  }
+};
+const userIdFor = async (email: string) =>
+  ((await dbModule.db.prepare("SELECT id FROM users WHERE email = ?").get(email)) as { id: string } | undefined)?.id;
+
+test("anyone can create an account and is signed in with their name and the shipped defaults", async () => {
+  const auth = await import("../server/auth.ts");
+  const suffix = randomUUID().slice(0, 8);
+  const email = `new.person-${suffix}@example.test`;
+  const session = await signUpAs({ name: "  Asha Rao ", email: `  New.Person-${suffix}@Example.TEST `, password: "twelve-chars-or-more" });
+
+  const id = await userIdFor(email);
+  assert(id, "The account should be stored under the lower-cased address.");
+  const signedIn = await auth.userForToken(session.token);
+  assert(signedIn?.id === id, "The session handed back should belong to the new account.");
+  assert(id !== (await dbModule.ownerId()), "A new account must not become the owner.");
+
+  await dbModule.runAsUserAsync(id, async () => {
+    const profile = await services.getProfile();
+    assert(profile.name === "Asha Rao", `The name given should be in the profile, trimmed: ${JSON.stringify(profile.name)}`);
+    assert(profile.email === email, `The profile email should be the sign-in email: ${JSON.stringify(profile.email)}`);
+    const types = await services.listCategoryTypes();
+    assert(types.some((type) => type.name === "Expense"), "A new account should start with the default Types.");
+    assert((await services.listAccounts()).length === 0, "A new account should start with no accounts of anyone else's.");
+  });
+  assert((await auth.signIn(email, "twelve-chars-or-more")) !== undefined, "The new account should be able to sign in again.");
+});
+
+test("an email that already has an account cannot be signed up again", async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const email = `taken-${suffix}@example.test`;
+  await signUpAs({ name: "First", email, password: "twelve-chars-or-more" });
+  const status = await signUpStatus({ name: "Second", email: email.toUpperCase(), password: "another-long-password" });
+  assert(status === 409, `A taken address in another case should be refused with 409, got ${status}.`);
+  const rows = (await dbModule.db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = ?").get(email)) as { n: number };
+  assert(Number(rows.n) === 1, "Refusing the second sign-up must leave exactly one account.");
+});
+
+test("sign-up refuses a missing name, a malformed email and a short password", async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const cases: Array<[string, { name?: string; email?: string; password?: string }]> = [
+    ["no name", { name: "   ", email: `noname-${suffix}@example.test`, password: "twelve-chars-or-more" }],
+    ["a long name", { name: "x".repeat(81), email: `longname-${suffix}@example.test`, password: "twelve-chars-or-more" }],
+    ["a malformed email", { name: "Ravi", email: "ravi-at-example", password: "twelve-chars-or-more" }],
+    ["a short password", { name: "Ravi", email: `short-${suffix}@example.test`, password: "eleven-char" }],
+    ["a password of spaces", { name: "Ravi", email: `spaces-${suffix}@example.test`, password: " ".repeat(14) }]
+  ];
+  for (const [label, input] of cases) {
+    const status = await signUpStatus(input);
+    assert(status === 400, `Sign-up with ${label} should be refused with 400, got ${status}.`);
+    if (input.email?.includes("@")) assert(!(await userIdFor(input.email)), `Sign-up with ${label} must not leave an account behind.`);
+  }
+});
+
+test("sign-up stops for an hour once twenty accounts were made in the last hour", async () => {
+  const auth = await import("../server/auth.ts");
+  const now = new Date().toISOString().replace("T", " ").slice(0, 19);
+  const hourAgo = new Date(Date.now() - 3_600_000).toISOString().replace("T", " ").slice(0, 19);
+  const recent = Number(((await dbModule.db
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE created_at > ? AND created_at <= ?")
+    .get(hourAgo, now)) as { n: number }).n);
+  const planted: string[] = [];
+  try {
+    for (let i = recent; i < auth.SIGN_UP_HOURLY_CAP; i += 1) {
+      const id = randomUUID();
+      planted.push(id);
+      await dbModule.db.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)").run(id, `burst-${id}@example.test`, now);
+    }
+    const suffix = randomUUID().slice(0, 8);
+    const status = await signUpStatus({ name: "One Too Many", email: `over-${suffix}@example.test`, password: "twelve-chars-or-more" });
+    assert(status === 429, `The ${auth.SIGN_UP_HOURLY_CAP + 1}th account within the hour should be refused with 429, got ${status}.`);
+    assert(!(await userIdFor(`over-${suffix}@example.test`)), "A refused sign-up must not leave an account behind.");
+  } finally {
+    for (const id of planted) await dbModule.db.prepare("DELETE FROM users WHERE id = ?").run(id);
+  }
+  // The positive control: with the burst gone the same request goes through.
+  const suffix = randomUUID().slice(0, 8);
+  const status = await signUpStatus({ name: "After The Burst", email: `after-${suffix}@example.test`, password: "twelve-chars-or-more" });
+  assert(status === 200, `Once the hour has room again sign-up should work, got ${status}.`);
+});
+
+test("sign-up works as finance_app, the role row-level security applies to", async () => {
+  /*
+   * Production connects as finance_app, which sees nobody's rows until a transaction says whose.
+   * Start-up hit exactly that and could not write a single default. Here the whole sign-up runs as
+   * that role, with the request transaction production opens, against the same policies.
+   *
+   * What this cannot show: in process there is one connection, so a statement that escaped the
+   * request transaction onto the pool would still land inside it. That half is proved on the
+   * hosted database after a deploy.
+   */
+  const { db } = dbModule;
+  const { SCHEMA_SQL } = await import("../server/schema.ts");
+  const block = /DO \$policies\$[\s\S]*?\$policies\$;/.exec(SCHEMA_SQL)?.[0];
+  assert(block, "The schema should carry the finance_app policy block.");
+  await db.exec(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'finance_app') THEN CREATE ROLE finance_app NOLOGIN NOBYPASSRLS; END IF;
+  END $$;`);
+  await db.exec("GRANT USAGE ON SCHEMA public TO finance_app; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO finance_app;");
+  await db.exec(block);
+
+  const auth = await import("../server/auth.ts");
+  const suffix = randomUUID().slice(0, 8);
+  const email = `rls-signup-${suffix}@example.test`;
+  process.env.FINANCE_REQUEST_TX = "1";
+  let refusedAsRole = "";
+  let token = "";
+  try {
+    await db.exec("SET ROLE finance_app");
+    // The control: as this role, with nobody declared, a person's row is refused outright.
+    try {
+      await db.prepare("INSERT INTO user_settings (user_id, key, value) VALUES (?, 'probe', 'x')").run(randomUUID());
+    } catch (error) {
+      refusedAsRole = String((error as Error).message);
+    }
+    await dbModule.beginRequestScope(async () => {
+      try {
+        token = (await auth.signUp({ name: "Row Level", email, password: "twelve-chars-or-more" })).token;
+        await dbModule.endRequestTransaction(true);
+      } catch (error) {
+        await dbModule.endRequestTransaction(false);
+        throw error;
+      }
+    });
+  } finally {
+    await db.exec("RESET ROLE");
+    delete process.env.FINANCE_REQUEST_TX;
+  }
+  assert(/row-level security/i.test(refusedAsRole), `As finance_app an undeclared write should be refused: ${refusedAsRole || "it was allowed"}.`);
+
+  const id = await userIdFor(email);
+  assert(id, "The account made as finance_app should have been committed.");
+  assert((await auth.userForToken(token))?.id === id, "Its session should have been committed with it.");
+  const name = (await db.prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = 'profile_name'").get(id)) as { value: string } | undefined;
+  assert(name?.value === "Row Level", "Its name should have been written under the policies.");
+  const types = Number(((await db.prepare("SELECT COUNT(*) AS n FROM category_types WHERE user_id = ?").get(id)) as { n: number }).n);
+  assert(types > 0, "Its default Types should have been written under the policies.");
+});
+
 /* ---------- review fix 8: a counting figure lands on its own label ---------- */
 
 test("a counting tile ends on exactly the text its label carries, in every format", async () => {
