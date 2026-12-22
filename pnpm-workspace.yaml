@@ -7,3 +7,13 @@ allowBuilds:
 # (missing buffer bounds check in v3/v5/v6). Force the patched line.
 overrides:
   uuid: ^11.1.1
+  # exceljs 4.4.0 (still the latest) pins unzipper ^0.10.11, open to a Zip Slip file write
+  # (GHSA-2756-j7rr-9464, fixed in 0.12.5). Only exceljs's streaming reader uses it, through unzipper.Parse,
+  # which 0.12 keeps; the app reads workbooks with xlsx.load and never reaches it.
+  unzipper: ^0.12.5
+  # @fastify/static's glob allows minimatch 11.0.6-11.0.9, whose shared matcher cache a
+  # "__proto__" pattern can bypass (GHSA-3924-r96c-gp9w); 11.0.10 fixes it, inside glob's own ^11.0.5.
+  minimatch: ^11.0.10
+  # fastify allows semver ^7.6.0; below 7.8.6 its range parser has a ReDoS
+  # (GHSA-rfgr-cjwv-66j6).
+  semver: ^7.8.6
