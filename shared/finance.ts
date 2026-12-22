@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBrandChoice } from "./brands.ts";
 
 export const CURRENCY = "INR";
 export const CURRENCY_SYMBOL = "₹";
@@ -705,6 +706,16 @@ export function withoutSensitiveValues(fields: CustomField[]): CustomField[] {
   return fields.filter((field) => field.type !== "sensitive");
 }
 
+/**
+ * The logo chosen for an account or an AutoPay: a brand's key, "none", or null to guess one from
+ * the name. Left out, nothing changes.
+ */
+const logoSchema = z
+  .string()
+  .refine(isBrandChoice, "That logo is not one this app has.")
+  .nullable()
+  .optional();
+
 export const createAccountSchema = z
   .object({
     name: z.string().trim().min(2).max(80),
@@ -714,7 +725,8 @@ export const createAccountSchema = z
     paymentDueDay: dueDaySchema.nullish(),
     // Zero, and the default, means no alert for this account.
     minimumBalancePaise: paiseSchema.optional(),
-    customFields: customFieldsSchema.optional()
+    customFields: customFieldsSchema.optional(),
+    logo: logoSchema
   })
   .superRefine((value, ctx) => {
     if (value.type === "credit_card" && value.minimumBalancePaise) {
@@ -749,7 +761,8 @@ export const updateAccountSchema = z
     paymentDueDay: dueDaySchema.nullish(),
     minimumBalancePaise: paiseSchema.optional(),
     isArchived: z.boolean().optional(),
-    customFields: customFieldsSchema.optional()
+    customFields: customFieldsSchema.optional(),
+    logo: logoSchema
   })
   .refine((value) => Object.keys(value).length > 0, "No account changes provided.");
 
@@ -833,7 +846,8 @@ export const createAutopaySubscriptionSchema = z
     endDate: dateSchema,
     cadence: paymentCadenceSchema.default("monthly"),
     /** The bank it is taken from. Without one it is a reminder; with one it pays itself. */
-    accountId: idSchema.optional()
+    accountId: idSchema.optional(),
+    logo: logoSchema
   })
   .refine((value) => value.endDate > value.startDate, {
     message: "The end date has to be after the start date.",
@@ -848,7 +862,8 @@ export const updateAutopaySubscriptionSchema = z
     endDate: dateSchema.optional(),
     cadence: paymentCadenceSchema.optional(),
     accountId: clearable(idSchema),
-    isArchived: z.boolean().optional()
+    isArchived: z.boolean().optional(),
+    logo: logoSchema
   })
   .refine((value) => Object.keys(value).length > 0, "No subscription changes provided.")
   /* Only when both are being set at once. One of them alone is checked against the stored

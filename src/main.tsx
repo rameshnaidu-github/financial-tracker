@@ -12,6 +12,7 @@ import "./design/responsive.css";
 import "./design/disti.css";
 import "./design/story.css";
 import "./design/calendar.css";
+import "./design/brands.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
