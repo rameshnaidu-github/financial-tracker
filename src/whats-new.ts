@@ -21,6 +21,16 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-25",
+    added: [
+      "A new account now gets a short welcome tour: six stops that light up where to record a spend, Overview, Transactions, the planning and owning sections, and your profile, each with a line on what it is for. Skip it at any point, and take it again whenever you like from Take the tour again at the top of the FAQ.",
+      "A new account's Overview opens with Get started: record a first transaction, set a budget, add an AutoPay and add a card or second account. Each step ticks itself once you have done it, from anywhere in the app, and has a button that takes you there. Put it away with Don't show this again.",
+      "The first time a new account opens Reports, Budgets, AutoPay, Insurance, Vacations, Accounts, Loans, Investments or EMI, one line at the top says what the page is for. Close it and it stays closed.",
+      "Forgot password? on the sign-in page sends a link to your email to choose a new password. The link works once, for 30 minutes, and every device you were signed in on is signed out.",
+      "Delete account at the bottom of Profile removes your account and everything you have recorded in it, once you confirm with your password. It cannot be undone, so download the report first if you want a copy."
+    ]
+  },
+  {
     date: "2026-12-22",
     added: [
       "Somebody without an account can make one now: Create account on the sign-in page asks for a name, an email and a password of at least 12 characters, and signs them straight in. What they keep is theirs alone, and they start with the same Types and SubTypes as everyone else.",

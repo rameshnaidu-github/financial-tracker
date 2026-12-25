@@ -282,5 +282,194 @@ export async function signUp(input: { name?: unknown; email?: unknown; password?
   );
   await setProfile.run(id, "profile_name", name);
   await setProfile.run(id, "profile_email", email);
+  // The welcome tour waits for them; finishing or skipping it clears this.
+  await setProfile.run(id, "tour_pending", "1");
+  await setProfile.run(id, "checklist", "1");
+  await setProfile.run(id, "page_hints", "1");
   return startSession(id);
+}
+
+// ---------------------------------------------------------------------------
+// Forgotten passwords
+// ---------------------------------------------------------------------------
+
+/*
+ * A reset link goes by email. The application sends through Resend's HTTP API when
+ * RESEND_API_KEY and MAIL_FROM are set; without them there is no way to reach a person who
+ * cannot sign in, and the sign-in page does not offer "Forgot password?" at all. For development,
+ * FINANCE_MAIL_OUTBOX names a folder each message is written into instead -- never on Vercel,
+ * where nobody could read it.
+ */
+export type MailMessage = { to: string; subject: string; text: string; html: string };
+
+export const RESET_LINK_MINUTES = 30;
+/** Emails a single address can be sent in an hour, so the form cannot be used to flood an inbox. */
+export const RESET_EMAILS_PER_HOUR = 3;
+
+function outboxDirectory(): string | undefined {
+  if (process.env.VERCEL) return undefined;
+  return process.env.FINANCE_MAIL_OUTBOX?.trim() || undefined;
+}
+
+function resendConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.MAIL_FROM?.trim());
+}
+
+/*
+ * Where the link in the email points. Never taken from the request: a forged Host header would
+ * otherwise have the email carry somebody's reset token to a site of the forger's choosing.
+ */
+function publicAppUrl(): string | undefined {
+  const configured = process.env.PUBLIC_APP_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (vercel) return `https://${vercel}`;
+  if (!process.env.VERCEL) return `http://localhost:${Number(process.env.PORT ?? 4000)}`;
+  return undefined;
+}
+
+export function passwordResetAvailable(): boolean {
+  return Boolean((resendConfigured() || outboxDirectory()) && publicAppUrl());
+}
+
+/** Replaceable so the tests can read what would have been sent. */
+export const mailer = {
+  async send(message: MailMessage): Promise<void> {
+    const outbox = outboxDirectory();
+    if (!resendConfigured() && outbox) {
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      const path = await import("node:path");
+      await mkdir(outbox, { recursive: true });
+      await writeFile(path.join(outbox, `${Date.now()}-${randomUUID()}.json`), JSON.stringify(message, null, 2));
+      return;
+    }
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${process.env.RESEND_API_KEY?.trim()}`,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        from: process.env.MAIL_FROM?.trim(),
+        to: [message.to],
+        subject: message.subject,
+        text: message.text,
+        html: message.html
+      })
+    });
+    if (!response.ok) throw new Error(`The email service answered ${response.status}.`);
+  }
+};
+
+const isoNow = () => new Date().toISOString();
+
+/**
+ * Sends a reset link if the address has an account, and says nothing either way: whoever asks
+ * learns the same thing whether or not the address is known. At most three links an hour reach
+ * one address. A link already sent stays valid until it is used or runs out.
+ */
+export async function requestPasswordReset(input: { email?: unknown }): Promise<void> {
+  if (!passwordResetAvailable()) {
+    throw refuse(503, "Resetting a password by email is not set up on this site.");
+  }
+  const email = String(input?.email ?? "").trim().toLowerCase();
+  if (email.length > 120 || !EMAIL_PATTERN.test(email)) throw refuse(400, "Enter a valid email address.");
+
+  const person = (await db.prepare("SELECT id, email FROM users WHERE email = ?").get(email)) as
+    | { id: string; email: string }
+    | undefined;
+  if (!person) return;
+
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const recent = (await db
+    .prepare("SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at > ?")
+    .get(person.id, hourAgo)) as { n: number | string };
+  if (Number(recent.n) >= RESET_EMAILS_PER_HOUR) return;
+
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + RESET_LINK_MINUTES * 60 * 1000).toISOString();
+  await db
+    .prepare("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
+    .run(tokenHash(token), person.id, isoNow(), expiresAt);
+
+  const link = `${publicAppUrl()}/?reset=${encodeURIComponent(token)}`;
+  try {
+    await mailer.send({
+      to: person.email,
+      subject: "Reset your Financial Tracker password",
+      text:
+        `Somebody asked to reset the password for the Financial Tracker account under this address.\n\n` +
+        `To choose a new one, open this link within ${RESET_LINK_MINUTES} minutes:\n${link}\n\n` +
+        `If it was not you, ignore this email. Your password stays as it is.`,
+      html:
+        `<p>Somebody asked to reset the password for the Financial Tracker account under this address.</p>` +
+        `<p><a href="${link}">Choose a new password</a>. The link works once, for ${RESET_LINK_MINUTES} minutes.</p>` +
+        `<p>If it was not you, ignore this email. Your password stays as it is.</p>`
+    });
+  } catch (error) {
+    // Logged, not shown: telling the asker the send failed would tell them the address is known.
+    console.error("Could not send a password reset email:", (error as Error).message);
+  }
+}
+
+/**
+ * Spends a reset link: sets the new password, ends every session the person had (the old
+ * password may be why they are here), clears the sign-in lockout on their address, and signs
+ * this browser in. Each step is safe to stop after: the link is claimed first, so it cannot be
+ * used twice even by two requests at once.
+ */
+export async function resetPassword(input: { token?: unknown; password?: unknown }): Promise<Session> {
+  const token = String(input?.token ?? "");
+  const password = String(input?.password ?? "");
+  const complaint = passwordComplaint(password);
+  if (complaint) throw refuse(400, complaint);
+
+  const dead = refuse(400, "This reset link has expired or has already been used. Ask for a new one.");
+  if (!token || token.length > 200) throw dead;
+  const hash = tokenHash(token);
+  const row = (await db
+    .prepare("SELECT user_id, expires_at, used_at FROM password_resets WHERE token_hash = ?")
+    .get(hash)) as { user_id: string; expires_at: string; used_at: string | null } | undefined;
+  if (!row || row.used_at || row.expires_at <= isoNow()) throw dead;
+
+  const passwordHash = await hashPassword(password);
+  const claimed = await db
+    .prepare("UPDATE password_resets SET used_at = ? WHERE token_hash = ? AND used_at IS NULL")
+    .run(isoNow(), hash);
+  if (Number(claimed.changes ?? 0) !== 1) throw dead;
+  // Any other link still out for this person dies with this one.
+  await db.prepare("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(isoNow(), row.user_id);
+
+  await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, row.user_id);
+  await db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.user_id);
+  const person = (await db.prepare("SELECT email FROM users WHERE id = ?").get(row.user_id)) as { email: string } | undefined;
+  if (person) await db.prepare("DELETE FROM sign_in_failures WHERE email = ?").run(String(person.email).toLowerCase());
+  return startSession(row.user_id);
+}
+
+// ---------------------------------------------------------------------------
+// Deleting your own account
+// ---------------------------------------------------------------------------
+
+/**
+ * Removes the person and everything of theirs. Every table that holds a person's rows refers to
+ * them with ON DELETE CASCADE, so the one delete takes the lot -- accounts, transactions, plans,
+ * sessions, reset links -- in the request's transaction, all or nothing.
+ *
+ * Asks for the password even though they are signed in: a session left open is not enough to
+ * erase somebody. The owner cannot do this here. Their account holds the installation's own
+ * settings and the backups, and removing it would quietly make the next-oldest account the owner.
+ */
+export async function deleteOwnAccount(personId: string, input: { password?: unknown }, isOwner: boolean): Promise<void> {
+  if (isOwner) {
+    throw refuse(403, "This is the owner's account, which runs the site, so it cannot be deleted from here.");
+  }
+  const password = String(input?.password ?? "");
+  const row = (await db.prepare("SELECT password_hash FROM users WHERE id = ?").get(personId)) as
+    | { password_hash: string | null }
+    | undefined;
+  if (!row?.password_hash || !(await verifyPassword(password, row.password_hash))) {
+    throw refuse(403, "That is not your password.");
+  }
+  await db.prepare("DELETE FROM users WHERE id = ?").run(personId);
 }

@@ -156,6 +156,14 @@ export const Api = {
   signUp: (name: string, email: string, password: string) =>
     api<{ ok: true }>("/api/auth/sign-up", { method: "POST", body: { name, email, password } }),
   signOut: () => api<{ ok: true }>("/api/auth/sign-out", { method: "POST" }),
+  authOptions: () => api<{ passwordReset: boolean }>("/api/auth/options"),
+  forgotPassword: (email: string) => api<{ ok: true }>("/api/auth/forgot", { method: "POST", body: { email } }),
+  resetPassword: (token: string, password: string) =>
+    api<{ ok: true }>("/api/auth/reset", { method: "POST", body: { token, password } }),
+  deleteMyAccount: (password: string) =>
+    api<{ ok: true }>("/api/auth/delete-account", { method: "POST", body: { password } }),
+  onboarding: () =>
+    api<{ transaction: boolean; budget: boolean; autopay: boolean; secondAccount: boolean }>("/api/onboarding"),
   changePassword: (currentPassword: string, newPassword: string) =>
     api<{ ok: true; sessionsEnded: number }>("/api/auth/password", {
       method: "POST",
@@ -172,6 +180,9 @@ export const Api = {
     holdingGrouping?: HoldingGrouping;
     simpleMode?: boolean;
     defaultAccountId?: string | null;
+    tourPending?: false;
+    checklistDismissed?: true;
+    pageHintSeen?: string;
   }) =>
     api<Record<string, string>>("/api/settings", { method: "PATCH", body }),
   wealth: (accountId?: string) =>
