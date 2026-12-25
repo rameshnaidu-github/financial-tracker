@@ -28,6 +28,9 @@ export const WHATS_NEW: NewsEntry[] = [
       "The first time a new account opens Reports, Budgets, AutoPay, Insurance, Vacations, Accounts, Loans, Investments or EMI, one line at the top says what the page is for. Close it and it stays closed.",
       "Forgot password? on the sign-in page sends a link to your email to choose a new password. The link works once, for 30 minutes, and every device you were signed in on is signed out.",
       "Delete account at the bottom of Profile removes your account and everything you have recorded in it, once you confirm with your password. It cannot be undone, so download the report first if you want a copy."
+    ],
+    fixed: [
+      "Downloading the report, or opening several pages quickly, could fail with \"The application could not start\" and keep failing for a while afterwards. It starts every time now, and a start that does fail is tried again on your next click instead of repeating the same error."
     ]
   },
   {
