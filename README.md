@@ -55,6 +55,11 @@ is decided by a single environment variable, `DATABASE_URL`.
   month can copy last month's plan in one press; the offer shows only while some of last month's lines are missing.
 - **Reports**: inflow, outflow and savings, an outflow mix, per-Type breakdowns, week-, month- and year-on-year
   trends, and budget against actual for each SubType.
+- **Monthly report**: one month on three A4 pages, to print or save as a PDF from Profile. The four figures
+  that matter, up to three plain sentences on what stood out, six months of money in and out, and a health check
+  (savings rate, EMIs against income, months of spending in the bank); then spending by SubType against the
+  three-month average, budgets and the biggest one-off payments; then loans, cards, savings, investments and
+  insurance, and what falls due next month. Every transaction can follow as an appendix.
 - **AutoPay**: subscriptions that come out monthly, quarterly or yearly until an end date, paid from the
   account you choose, only when it can cover them, and never back-dated. A month calendar shows the day each
   one leaves the bank: taken, still to come, or not taken.

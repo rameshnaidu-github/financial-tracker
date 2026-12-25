@@ -930,6 +930,15 @@
     margin-top: 8px;
   }
 
+  /* The report's month fills the row; the switch and Download share the line under it. */
+  .report-row-controls {
+    justify-content: space-between;
+  }
+
+  .report-row-controls .settings-select {
+    flex-basis: 100%;
+  }
+
   .profile-page-card {
     gap: 28px;
   }
@@ -1085,64 +1094,6 @@
     max-width: none;
     margin: 0;
     padding: 0;
-  }
-
-  .print-report {
-    display: block;
-    background: #fff;
-    color: #191b19;
-  }
-
-  .print-report-head {
-    margin-bottom: 18px;
-    border-bottom: 1px solid #ccc;
-    padding-bottom: 10px;
-  }
-
-  .print-report-head h1 {
-    font-size: 20pt;
-  }
-
-  .print-report-head p {
-    margin-top: 4px;
-    color: #555;
-    font-size: 10pt;
-  }
-
-  .print-page {
-    break-after: page;
-  }
-
-  .print-page:last-child {
-    break-after: auto;
-  }
-
-  .print-page-title {
-    margin-bottom: 10px;
-    font-size: 14pt;
-  }
-
-  .print-report button,
-  .print-report .primary-action,
-  .print-report .secondary-action,
-  .print-report .icon-button,
-  .print-report .month-seal {
-    display: none !important;
-  }
-
-  .print-report .panel,
-  .print-report .loan-card,
-  .print-report .pay-account,
-  .print-report .budget-card {
-    break-inside: avoid;
-  }
-
-  .print-report .pay-card {
-    print-color-adjust: exact;
-  }
-
-  @page {
-    margin: 12mm;
   }
 }
 
