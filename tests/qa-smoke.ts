@@ -8545,6 +8545,127 @@ test("every brand has its logo file, and nothing else is shipped", () => {
   assert(files.size === 0, `Files no brand uses: ${[...files].join(", ")}`);
 });
 
+test("the monthly report adds up, leaves transfers out and states what stood out", async () => {
+  const statementModule = await import("../server/statement.ts");
+  const person = randomUUID();
+  await dbModule.db
+    .prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)")
+    .run(person, `report-${person.slice(0, 8)}@example.test`, "x", new Date().toISOString());
+  try {
+    await dbModule.seedPerson(person);
+    await dbModule.runAsUserAsync(person, async () => {
+      const bank = await services.createAccount({ name: "Report Bank", type: "bank", startingBalancePaise: 100_000_00 });
+      const savings = await services.createAccount({ name: "Report Savings", type: "bank", startingBalancePaise: 0 });
+      const card = await services.createAccount({
+        name: "Report Card",
+        type: "credit_card",
+        startingBalancePaise: 0,
+        creditLimitPaise: 100_000_00,
+        paymentDueDay: 18
+      } as Parameters<typeof services.createAccount>[0]);
+      const spend = (date: string, subcategoryId: string, rupees: number, merchant: string, accountId = card.id) =>
+        services.createTransaction({
+          date,
+          accountId,
+          method: accountId === card.id ? "credit_card" : "upi",
+          merchant,
+          typeId: "type_expense",
+          subcategoryId,
+          amountPaise: rupees * 100,
+          direction: "outflow",
+          kind: "expense"
+        } as Parameters<typeof services.createTransaction>[0]);
+      for (const month of ["2026-01", "2026-02", "2026-03", "2026-04"]) {
+        await services.createTransaction({
+          date: `${month}-01`,
+          accountId: bank.id,
+          method: "bank_transfer",
+          merchant: "Payroll",
+          typeId: "type_income",
+          subcategoryId: "sub_salary",
+          amountPaise: 100_000_00,
+          direction: "inflow",
+          kind: "income"
+        } as Parameters<typeof services.createTransaction>[0]);
+        await spend(`${month}-05`, "sub_groceries", 10_000, "Grocer");
+      }
+      for (const month of ["2026-03", "2026-04"]) {
+        await spend(`${month}-12`, "sub_dining_food", 5_000, "Diner");
+        await services.createBudgetLine({ month, scopeType: "subcategory", scopeId: "sub_dining_food", amountPaise: 3_000_00 });
+      }
+      await spend("2026-04-14", "sub_travel", 20_000, "Airline");
+      /* Neither of these is spending: one moves money between her own accounts, the other pays
+         a card whose purchases are already counted. */
+      await services.createTransaction({
+        date: "2026-04-20",
+        accountId: bank.id,
+        method: "bank_transfer",
+        merchant: "To savings",
+        typeId: "type_transfer",
+        subcategoryId: SELF_TRANSFER_SUBCATEGORY_ID,
+        amountPaise: 50_000_00,
+        direction: "outflow",
+        kind: "transfer",
+        transferAccountId: savings.id
+      } as Parameters<typeof services.createTransaction>[0]);
+      await services.createTransaction({
+        date: "2026-04-18",
+        accountId: bank.id,
+        method: "bank_transfer",
+        merchant: "Card bill",
+        typeId: "type_card_payment",
+        amountPaise: 15_000_00,
+        direction: "outflow",
+        kind: "card_payment",
+        transferAccountId: card.id
+      } as Parameters<typeof services.createTransaction>[0]);
+
+      const april = await statementModule.getMonthlyStatement("2026-04", { today: "2026-05-20", appendix: true });
+      assert(!april.partial && april.end === "2026-04-30", `A finished month runs to its last day: ${april.end}`);
+      assert(april.glance.inflowPaise === 100_000_00, `Money in: ${april.glance.inflowPaise}`);
+      assert(april.glance.outflowPaise === 35_000_00, `Money out leaves the transfer and card bill out: ${april.glance.outflowPaise}`);
+      assert(april.glance.savedPaise === 65_000_00 && april.glance.savingsRatePercent === 65, `Saved: ${JSON.stringify(april.glance)}`);
+      assert(april.trend.length === 6, "Six months of trend.");
+      const last = april.trend[5];
+      assert(
+        last.month === "2026-04" && last.inflowPaise === april.glance.inflowPaise && last.outflowPaise === april.glance.outflowPaise,
+        `The chart's last bar is the month on page 1: ${JSON.stringify(last)}`
+      );
+      assert(april.spending.totalPaise === april.glance.outflowPaise, "Page 2 starts from page 1's money out.");
+      const categorised = april.spending.categories.reduce((sum, row) => sum + row.amountPaise, 0);
+      assert(categorised === april.spending.totalPaise, `SubTypes add up to the total: ${categorised}`);
+      assert(
+        !april.spending.biggest.some((payment) => payment.label === "To savings" || payment.label === "Card bill"),
+        "Neither a transfer nor a card bill is a payment."
+      );
+      assert(april.spending.biggest[0]?.label === "Airline", `The biggest one-off: ${april.spending.biggest[0]?.label}`);
+      const dining = april.spending.budgets.find((row) => row.name === "Dining/Food");
+      assert(dining?.status === "over", `A budget is named by its SubType alone: ${JSON.stringify(april.spending.budgets)}`);
+      assert(/^Travel was the biggest change/.test(april.standouts[0]?.lead ?? ""), `First: ${JSON.stringify(april.standouts)}`);
+      assert(
+        april.standouts.some((line) => line.lead === "Dining/Food went over budget for the second month running:"),
+        `A habit is named as one: ${JSON.stringify(april.standouts)}`
+      );
+      assert(april.standouts.length <= 3, "Three things at most.");
+      assert(april.transactions?.some((row) => row.label === "To savings"), "The appendix lists every transaction.");
+
+      const soFar = await statementModule.getMonthlyStatement("2026-04", { today: "2026-04-10" });
+      assert(soFar.partial && soFar.end === "2026-04-10", `This month runs to today: ${soFar.end}`);
+      assert(soFar.glance.previous.throughDay === 10, "Compared with last month to the same day.");
+      assert(soFar.glance.outflowPaise === 10_000_00, `Only what has happened so far: ${soFar.glance.outflowPaise}`);
+      assert(!soFar.standouts.some((line) => /biggest change|came down the most/.test(line.lead)), "No swing is judged on half a month.");
+      assert(soFar.transactions === null, "No appendix unless asked.");
+
+      const future = await statementModule.getMonthlyStatement("2026-09", { today: "2026-05-20" });
+      assert(future.month === "2026-05", `A month that has not started falls back to the default: ${future.month}`);
+    });
+    assert(statementModule.defaultStatementMonth("2026-05-03") === "2026-04", "In the first week, last month.");
+    assert(statementModule.defaultStatementMonth("2026-05-20") === "2026-05", "After it, this month.");
+  } finally {
+    await dbModule.db.prepare("DELETE FROM users WHERE id = ?").run(person);
+  }
+});
+
 test("an account and an AutoPay keep a chosen logo, and refuse one the app does not have", async () => {
   const suffix = Date.now().toString().slice(-5);
   const account = await services.createAccount({ name: `QA Logo ${suffix}`, type: "bank", startingBalancePaise: 0, logo: "kotak" });

@@ -45,14 +45,12 @@ import {
   X
 } from "./ui-icons";
 import {
-  createContext,
   Fragment,
   FormEvent,
   lazy,
   Suspense,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -108,6 +106,8 @@ import { adjustmentDirection, adjustmentShiftPaise, savedDirection, savedKind } 
 import { flushSync } from "react-dom";
 import { leaveOnUnmount, markArrival, prefersReducedMotion, useCountUp, useExitRef, useScrollReveal } from "./motion";
 import { MonthlyStory, StoryMark, useMonthlyStory } from "./monthly-story";
+import { MonthlyReportPrint, defaultReportMonth, monthLabel, reportMonthOptions } from "./monthly-report";
+import type { MonthlyStatement } from "../shared/statement.ts";
 import { INFLOW_BEHAVIORS } from "./report-cashflow";
 import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
 import { Disti } from "./disti";
@@ -1035,27 +1035,16 @@ export default function App() {
   });
 
   /**
-   * The whole application as one document, for printing or saving as a PDF.
+   * The monthly report: one month on three pages, printed or saved as a PDF.
    *
-   * Every page is mounted at once only while this is true. Mounting all thirteen permanently
-   * would mean thirteen sets of requests on every visit for a button most people never press.
-   *
-   * The pages fetch their own data, so there is a wait before the dialog opens -- a print dialog
-   * freezes the page as it finds it, and without the wait the report would be a stack of loading
-   * states. afterprint puts the application back whether the reader saved or cancelled.
+   * The server assembles every figure in one request; the report is mounted only once they are
+   * here, opens the print dialog itself, and is taken away again when the dialog closes.
    */
-  const [printing, setPrinting] = useState(false);
-
-  useEffect(() => {
-    if (!printing) return undefined;
-    const done = () => setPrinting(false);
-    const timer = window.setTimeout(() => window.print(), 1400);
-    window.addEventListener("afterprint", done);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("afterprint", done);
-    };
-  }, [printing]);
+  const [reportMonth, setReportMonth] = useState(() => defaultReportMonth(todayISO()));
+  const [reportAppendix, setReportAppendix] = useState(false);
+  const [preparingReport, setPreparingReport] = useState(false);
+  const [statement, setStatement] = useState<MonthlyStatement | null>(null);
+  const closeReport = useCallback(() => setStatement(null), []);
   // Null until the first request answers: rendering the sign-in screen before knowing would
   // flash it at somebody who is already signed in.
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
@@ -1250,6 +1239,17 @@ export default function App() {
     setNotice({ message, action: options.action });
     noticeTimer.current = window.setTimeout(() => setNotice(null), options.durationMs ?? 3200);
   }, []);
+
+  const downloadReport = useCallback(async () => {
+    setPreparingReport(true);
+    try {
+      setStatement(await Api.statement(reportMonth, reportAppendix));
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not prepare the report.");
+    } finally {
+      setPreparingReport(false);
+    }
+  }, [reportMonth, reportAppendix, showNotice]);
 
   const dismissNotice = useCallback(() => {
     window.clearTimeout(noticeTimer.current);
@@ -1900,8 +1900,12 @@ export default function App() {
                       simpleMode={simpleMode}
                       onSaveHoldingGrouping={saveHoldingGrouping}
                       onSaveSimpleMode={saveSimpleMode}
-              onDownloadReport={() => setPrinting(true)}
-              preparingReport={printing}
+                      reportMonth={reportMonth}
+                      onReportMonthChange={setReportMonth}
+                      reportAppendix={reportAppendix}
+                      onReportAppendixChange={setReportAppendix}
+                      onDownloadReport={downloadReport}
+                      preparingReport={preparingReport}
                       onThemeToggle={toggleTheme}
                     />
         );
@@ -2041,31 +2045,7 @@ export default function App() {
         </section>
       </main>
 
-      {printing && (
-        <div className="print-report">
-          <header className="print-report-head">
-            <h1>Financial Tracker</h1>
-            <p>
-              {profileDraft.name ? `${profileDraft.name} · ` : ""}
-              {new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
-            </p>
-          </header>
-          {/* Derived from the navigation rather than a second list, so a page added to the app is
-              in the report without anybody remembering to add it here.
-
-              Deliberately the whole list, not the sections simple mode leaves. The report is a
-              record of the money, not a view of the application: a PDF quietly missing your loans
-              because a display setting was on is a worse thing than a report longer than the app. */}
-          <PrintingContext.Provider value={true}>
-          {navItems.map((item) => (
-            <section key={item.page} className="print-page">
-              <h2 className="print-page-title">{item.label}</h2>
-              {renderPage(item.page)}
-            </section>
-          ))}
-          </PrintingContext.Provider>
-        </div>
-      )}
+      {statement && <MonthlyReportPrint statement={statement} onDone={closeReport} />}
 
       {moreOpen && navigationModel.more.length > 1 && (
         <MoreSheet
@@ -6582,8 +6562,6 @@ export function PreviousMonthHints({
 /** Where a page's title and its actions land in the shell. */
 const PAGE_TITLE_SLOT = "page-title-slot";
 const PAGE_ACTIONS_SLOT = "page-actions-slot";
-/** True inside the printed report, which has no shell for a header to land in. */
-const PrintingContext = createContext(false);
 
 /** The Overview is titled with the month it is about, the year a step quieter. */
 function MonthTitle({ month }: { month: string }) {
@@ -6608,17 +6586,16 @@ export function PageHeader({
    * -- and the owner asked for it gone: the tiles under it already carry those readings as
    * figures, so the sentence was saying a second time what the page was about to show.
    */
-  const printing = useContext(PrintingContext);
   const [slots, setSlots] = useState<{ title: HTMLElement; actions: HTMLElement } | null>(null);
   useLayoutEffect(() => {
     const titleSlot = document.getElementById(PAGE_TITLE_SLOT);
     const actionsSlot = document.getElementById(PAGE_ACTIONS_SLOT);
-    setSlots(!printing && titleSlot && actionsSlot ? { title: titleSlot, actions: actionsSlot } : null);
-  }, [printing]);
+    setSlots(titleSlot && actionsSlot ? { title: titleSlot, actions: actionsSlot } : null);
+  }, []);
 
   /* Every page's title and actions sit on the one line at the top of the shell, beside the
-     controls that line already carries. Printed, or rendered off the browser, there is no shell
-     to put them in, so they stay where they are. */
+     controls that line already carries. Rendered off the browser, there is no shell to put them
+     in, so they stay where they are. */
   if (slots) {
     return (
       <>
@@ -8805,11 +8782,10 @@ function InvestmentsPage({
     });
   }
 
-  /* Disti runs each time the page opens, and never in the printed copy of it. */
-  const printing = useContext(PrintingContext);
+  /* Disti runs each time the page opens. */
   return (
     <div className="page-grid loans-page">
-      {!printing && <Disti />}
+      <Disti />
       <PageHeader
         title="Investments"
         actions={
@@ -12659,6 +12635,10 @@ export function ProfilePage({
   onSaveInsuranceReminder,
   onSaveHoldingGrouping,
   onSaveSimpleMode,
+  reportMonth,
+  onReportMonthChange,
+  reportAppendix,
+  onReportAppendixChange,
   onDownloadReport,
   preparingReport,
   onThemeToggle,
@@ -12686,6 +12666,10 @@ export function ProfilePage({
   onSaveInsuranceReminder: (days: number) => Promise<void> | void;
   onSaveHoldingGrouping: (grouping: HoldingGrouping) => Promise<void> | void;
   onSaveSimpleMode: (next: boolean) => Promise<void> | void;
+  reportMonth: string;
+  onReportMonthChange: (month: string) => void;
+  reportAppendix: boolean;
+  onReportAppendixChange: (include: boolean) => void;
   onDownloadReport: () => void;
   preparingReport: boolean;
   onThemeToggle: () => void;
@@ -13013,13 +12997,40 @@ export function ProfilePage({
 
         <ProfileSection title="Your data">
           <SettingsRow
-            label="Report"
-            hint='Every page as one document. Choose "Save as PDF" in the print dialog.'
+            label="Monthly report"
+            hint='Three pages: how the month went, where the money went, and what you owe, own and have due next. Choose "Save as PDF" in the print dialog.'
           >
-            <button type="button" className="secondary-action" onClick={onDownloadReport} disabled={preparingReport}>
-              <Download size={16} />
-              {preparingReport ? "Preparing…" : "Download"}
-            </button>
+            <div className="intro-row-controls report-row-controls">
+              <select
+                className="settings-select"
+                aria-label="Month to report on"
+                value={reportMonth}
+                onChange={(event) => onReportMonthChange(event.target.value)}
+              >
+                {reportMonthOptions(todayISO()).map((month, index) => (
+                  <option key={month} value={month}>
+                    {monthLabel(month)}
+                    {index === 0 ? " (so far)" : ""}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={reportAppendix}
+                className="switch-control"
+                onClick={() => onReportAppendixChange(!reportAppendix)}
+              >
+                <span className="switch-track" aria-hidden="true">
+                  <span className="switch-thumb" />
+                </span>
+                Include every transaction
+              </button>
+              <button type="button" className="secondary-action" onClick={onDownloadReport} disabled={preparingReport}>
+                <Download size={16} />
+                {preparingReport ? "Preparing…" : "Download"}
+              </button>
+            </div>
           </SettingsRow>
           {isOwner === true ? (
             <SettingsRow label="Backups" hint={formatBackupDetail(backupStatus)}>

@@ -1,4 +1,5 @@
 import type { CustomField, HoldingGrouping } from "../shared/finance.ts";
+import type { MonthlyStatement } from "../shared/statement.ts";
 import type {
   CardSpendHistory,
   Account,
@@ -185,6 +186,9 @@ export const Api = {
     pageHintSeen?: string;
   }) =>
     api<Record<string, string>>("/api/settings", { method: "PATCH", body }),
+  /** One month's report, every figure finished on the server; the transactions only when asked for. */
+  statement: (month: string, appendix: boolean) =>
+    api<MonthlyStatement>(`/api/reports/statement?${new URLSearchParams({ month, ...(appendix ? { appendix: "1" } : {}) })}`),
   wealth: (accountId?: string) =>
     api<WealthSummary>(`/api/wealth${accountId ? `?${new URLSearchParams({ accountId })}` : ""}`),
   upcoming: (windowDays = 7) =>
