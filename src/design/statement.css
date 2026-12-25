@@ -1,0 +1,900 @@
+/*
+ * The monthly report on paper: A4, portrait, the app's type and palette.
+ *
+ * Off the screen entirely; in print it is the only thing on the page. Sizes are in points and
+ * millimetres because this is set for a sheet, not a viewport. Quiet chrome, one accent: the
+ * security-thread teal marks the month being reported and nothing else, the way the app uses it
+ * for the page you are on. Green and red mean better and worse, never decoration.
+ */
+.statement-print {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    /* Real margins, so a long appendix keeps its top and bottom on every sheet it runs onto. */
+    margin: 10mm 0;
+  }
+
+  body:has(> .statement-print) > :not(.statement-print) {
+    display: none !important;
+  }
+
+  body:has(> .statement-print) {
+    background: #fff !important;
+  }
+
+  .statement-print {
+    display: block;
+    color: #191b19;
+    font: 400 9.5pt/1.42 var(--font);
+    font-variant-numeric: tabular-nums;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* Everything below is layout, shared by print and by any on-screen look at the report. */
+.statement-print * {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+.st-page,
+.st-appendix {
+  position: relative;
+  width: 210mm;
+  padding: 3mm 15mm 1mm;
+  background: #fff;
+  break-after: page;
+}
+
+.st-page {
+  display: flex;
+  flex-direction: column;
+  height: 277mm;
+  overflow: hidden;
+}
+
+.st-appendix {
+  break-after: auto;
+}
+
+/* ---- Running head, thread, footer ---- */
+
+.st-runner {
+  display: flex;
+  justify-content: space-between;
+  gap: 6mm;
+  font-size: 7.5pt;
+  color: #666a63;
+}
+
+.st-runner b {
+  font-weight: 600;
+  color: #191b19;
+}
+
+/* The banknote's broken security thread: the app's own signature, one per sheet. */
+.st-thread {
+  height: 0.7mm;
+  margin-top: 2.6mm;
+  background: repeating-linear-gradient(90deg, #0a6c7b 0 9mm, transparent 9mm 11.5mm);
+  border-radius: 0.35mm;
+}
+
+.st-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 6mm;
+  margin-top: auto;
+  padding-top: 4mm;
+  font-size: 7.5pt;
+  color: #666a63;
+}
+
+/* ---- Headings ---- */
+
+.st-title {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8mm;
+  margin-top: 9mm;
+  padding-bottom: 5mm;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.18);
+}
+
+.st-eyebrow {
+  font-size: 9pt;
+  color: #666a63;
+}
+
+.st-title h1 {
+  margin-top: 1.5mm;
+  font-size: 32pt;
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.st-period {
+  font-size: 8.5pt;
+  line-height: 1.5;
+  color: #666a63;
+  text-align: right;
+}
+
+.st-page-head {
+  margin-top: 8mm;
+  padding-bottom: 4mm;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.18);
+}
+
+.st-page-head h1 {
+  font-size: 21pt;
+  line-height: 1.1;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.st-page-head p {
+  max-width: 150mm;
+  margin-top: 2mm;
+  font-size: 8.8pt;
+  color: #474b45;
+}
+
+.statement-print h2 {
+  font-size: 10.5pt;
+  font-weight: 600;
+  margin-bottom: 2.8mm;
+}
+
+.statement-print h3 {
+  font-size: 9pt;
+  font-weight: 600;
+  margin: 5mm 0 1.5mm;
+}
+
+.st-section {
+  margin-top: 8mm;
+}
+
+.st-split {
+  display: grid;
+  grid-template-columns: 1.12fr 1fr;
+  gap: 10mm;
+  margin-top: 9mm;
+}
+
+.st-split-even {
+  grid-template-columns: 1fr 1fr;
+  margin-top: 0;
+}
+
+/* ---- Page 1: figures ---- */
+
+.st-figures {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 7mm;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.1);
+}
+
+.st-figure {
+  padding: 0 4mm 5mm 0;
+}
+
+.st-figure + .st-figure {
+  padding-left: 4mm;
+  border-left: 0.3mm solid rgb(25 27 25 / 0.1);
+}
+
+.st-label {
+  font-size: 8.5pt;
+  color: #474b45;
+}
+
+.st-value {
+  margin-top: 1.2mm;
+  font-size: 19pt;
+  line-height: 1.12;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.st-delta {
+  margin-top: 1.2mm;
+  font-size: 8pt;
+  line-height: 1.35;
+  color: #666a63;
+}
+
+.st-good {
+  color: #15774a;
+}
+
+.st-bad {
+  color: #b7392a;
+}
+
+.st-muted {
+  color: #666a63;
+}
+
+/* ---- Page 1: what stood out ---- */
+
+.st-stood {
+  list-style: none;
+  padding: 0;
+  counter-reset: stood;
+}
+
+.st-stood li {
+  counter-increment: stood;
+  display: grid;
+  grid-template-columns: 7mm 1fr;
+  padding: 3mm 0;
+  border-top: 0.3mm solid rgb(25 27 25 / 0.1);
+  font-size: 9.5pt;
+  line-height: 1.45;
+}
+
+.st-stood li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.st-stood li::before {
+  content: counter(stood);
+  display: grid;
+  place-items: center;
+  width: 4.6mm;
+  height: 4.6mm;
+  margin-top: 0.3mm;
+  border-radius: 50%;
+  background: #e6f1f2;
+  color: #0a6c7b;
+  font-size: 7.5pt;
+  font-weight: 600;
+}
+
+.st-stood strong {
+  font-weight: 600;
+}
+
+.st-quiet {
+  font-size: 9pt;
+  color: #666a63;
+}
+
+.st-note {
+  margin-top: 2mm;
+  font-size: 8pt;
+  line-height: 1.45;
+  color: #666a63;
+}
+
+.st-sub {
+  margin: -1.5mm 0 3mm;
+  font-size: 8.5pt;
+  color: #474b45;
+}
+
+/* ---- Page 1: trend chart ---- */
+
+.st-legend {
+  display: flex;
+  gap: 4mm;
+  margin-bottom: 1.5mm;
+  font-size: 7.5pt;
+  color: #666a63;
+}
+
+.st-legend i {
+  display: inline-block;
+  width: 2.4mm;
+  height: 2.4mm;
+  margin-right: 1.2mm;
+  border-radius: 0.6mm;
+  vertical-align: -0.25mm;
+}
+
+.st-key-in {
+  background: #c9cbc3;
+}
+
+.st-key-out {
+  background: #6f736b;
+}
+
+.st-key-now {
+  background: #0a6c7b;
+}
+
+.st-trend {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.st-grid {
+  stroke: rgb(25 27 25 / 0.09);
+  stroke-width: 0.6;
+}
+
+.st-baseline {
+  stroke: rgb(25 27 25 / 0.3);
+  stroke-width: 0.6;
+}
+
+.st-axis {
+  font-size: 7px;
+  fill: #666a63;
+  font-family: var(--font);
+}
+
+.st-axis-now {
+  fill: #191b19;
+  font-weight: 600;
+}
+
+.st-bar-in {
+  fill: #c9cbc3;
+}
+
+.st-bar-out {
+  fill: #6f736b;
+}
+
+.st-bar-in-now {
+  fill: #a8cdd2;
+}
+
+.st-bar-out-now {
+  fill: #0a6c7b;
+}
+
+/* ---- Page 1: health ---- */
+
+.st-health {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5mm;
+}
+
+.st-check {
+  padding: 3.6mm 4mm 3.4mm;
+  border: 0.3mm solid rgb(25 27 25 / 0.1);
+  border-radius: 2.5mm;
+}
+
+.st-check-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2mm;
+  font-size: 8.5pt;
+  color: #474b45;
+}
+
+.st-verdict {
+  font-size: 7.5pt;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.st-verdict-good {
+  color: #15774a;
+}
+
+.st-verdict-watch {
+  color: #8f5f00;
+}
+
+.st-verdict-none {
+  color: #666a63;
+}
+
+.st-check-num {
+  margin-top: 1mm;
+  font-size: 17pt;
+  font-weight: 500;
+  line-height: 1.15;
+}
+
+.st-check-num small {
+  font-size: 8.5pt;
+  font-weight: 400;
+  color: #666a63;
+}
+
+.st-gauge {
+  position: relative;
+  height: 1.6mm;
+  margin: 3mm 0 2mm;
+  border-radius: 0.8mm;
+  background: #ecece6;
+}
+
+.st-gauge-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 0.8mm;
+  background: #cfe3d6;
+}
+
+.st-gauge-dot {
+  position: absolute;
+  top: 50%;
+  width: 3.4mm;
+  height: 3.4mm;
+  margin-left: -1.7mm;
+  border: 0.6mm solid #fff;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  box-shadow: 0 0 0 0.25mm rgb(25 27 25 / 0.25);
+}
+
+.st-gauge-dot-good {
+  background: #15774a;
+}
+
+.st-gauge-dot-watch {
+  background: #c98a1b;
+}
+
+.st-gauge-dot-none {
+  background: #6f736b;
+}
+
+.st-check-target {
+  font-size: 7.5pt;
+  color: #666a63;
+}
+
+.st-health-note {
+  margin-top: 3mm;
+}
+
+.st-contents {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6mm;
+  margin-top: auto;
+  padding-top: 4.5mm;
+  border-top: 0.3mm solid rgb(25 27 25 / 0.1);
+  font-size: 8pt;
+  line-height: 1.45;
+  color: #666a63;
+}
+
+.st-contents b {
+  display: block;
+  font-weight: 600;
+  color: #474b45;
+}
+
+.st-contents + .st-footer {
+  margin-top: 0;
+}
+
+/* Page 1's spare height is shared out between its sections, not left as one band above the
+   contents line. */
+.st-page .st-spread {
+  margin-top: auto;
+  padding-top: 8mm;
+}
+
+/* ---- Page 2 ---- */
+
+.st-mix {
+  margin-top: 6mm;
+}
+
+.st-mix-bar {
+  display: flex;
+  height: 3.2mm;
+  overflow: hidden;
+  border-radius: 1.6mm;
+  gap: 0.6mm;
+}
+
+.st-mix-bar span {
+  display: block;
+  min-width: 0.8mm;
+}
+
+.st-mix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5mm 6mm;
+  margin-top: 2.5mm;
+  font-size: 8.5pt;
+  color: #474b45;
+}
+
+.st-mix-legend i {
+  display: inline-block;
+  width: 2.4mm;
+  height: 2.4mm;
+  margin-right: 1.4mm;
+  border-radius: 0.6mm;
+  vertical-align: -0.25mm;
+}
+
+.st-mix-legend b {
+  font-weight: 600;
+  color: #191b19;
+}
+
+.st-mix-legend em {
+  font-style: normal;
+  color: #666a63;
+}
+
+/* One hue for the biggest share, then quiet steps of the ramp. */
+.st-mix-0 {
+  background: #0a6c7b;
+}
+
+.st-mix-1 {
+  background: #6f736b;
+}
+
+.st-mix-2 {
+  background: #a3a69e;
+}
+
+.st-mix-3 {
+  background: #c9cbc3;
+}
+
+.st-mix-4 {
+  background: #e2e3dc;
+}
+
+.st-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 8.8pt;
+}
+
+.st-table th {
+  padding: 0 0 1.8mm;
+  font-size: 7.5pt;
+  font-weight: 500;
+  color: #666a63;
+  text-align: left;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.18);
+}
+
+.st-table td {
+  padding: 1.7mm 0;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.08);
+  vertical-align: top;
+}
+
+.st-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.st-table td + td,
+.st-table th + th {
+  padding-left: 3mm;
+}
+
+.st-num {
+  text-align: right !important;
+  white-space: nowrap;
+}
+
+.st-date {
+  width: 14mm;
+  white-space: nowrap;
+  color: #474b45;
+}
+
+.st-cats td {
+  vertical-align: middle;
+}
+
+.st-bar-col {
+  width: 36mm;
+}
+
+.st-hbar {
+  display: block;
+  height: 2mm;
+  border-radius: 1mm;
+  background: #8f938a;
+}
+
+.st-cats tr:first-child .st-hbar {
+  background: #0a6c7b;
+}
+
+.st-rest td {
+  color: #666a63;
+}
+
+.st-against-up {
+  color: #b7392a;
+}
+
+.st-against-down {
+  color: #15774a;
+}
+
+.st-against-flat {
+  color: #666a63;
+}
+
+.st-budgets {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 3.2mm;
+}
+
+.st-budget-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 3mm;
+  font-size: 8.8pt;
+}
+
+.st-budget-over {
+  color: #b7392a;
+  font-weight: 600;
+}
+
+.st-budget-near {
+  color: #8f5f00;
+}
+
+.st-budget-under {
+  color: #15774a;
+}
+
+.st-budget-bar {
+  position: relative;
+  height: 1.8mm;
+  margin: 1.4mm 0 1mm;
+  border-radius: 0.9mm;
+  background: #ecece6;
+}
+
+.st-budget-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 0.9mm;
+}
+
+.st-budget-fill-under {
+  background: #8f938a;
+}
+
+.st-budget-fill-near {
+  background: #c98a1b;
+}
+
+.st-budget-fill-over {
+  background: #b7392a;
+}
+
+.st-budget-plan {
+  position: absolute;
+  top: -0.8mm;
+  bottom: -0.8mm;
+  width: 0.4mm;
+  margin-left: -0.2mm;
+  background: #191b19;
+}
+
+.st-budget-figures {
+  font-size: 7.5pt;
+  color: #666a63;
+}
+
+.st-payments td {
+  font-size: 8.8pt;
+}
+
+.st-payments .st-muted {
+  font-size: 7.5pt;
+}
+
+/* ---- Page 3 ---- */
+
+.st-networth {
+  margin-top: 7mm;
+}
+
+.st-networth-sum {
+  display: flex;
+  align-items: flex-end;
+  gap: 6mm;
+}
+
+.st-networth-num {
+  margin-top: 1mm;
+  font-size: 17pt;
+  font-weight: 500;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.st-networth-total {
+  color: #0a6c7b;
+}
+
+.st-networth-op {
+  padding-bottom: 0.6mm;
+  font-size: 15pt;
+  color: #8f938a;
+}
+
+.st-networth-bars {
+  display: grid;
+  gap: 1.2mm;
+  margin-top: 4mm;
+}
+
+.st-networth-bars span {
+  display: block;
+  height: 2.6mm;
+  border-radius: 1.3mm;
+}
+
+.st-networth-own {
+  background: #6f736b;
+}
+
+.st-networth-owe {
+  background: #c9cbc3;
+}
+
+.st-page3-cols {
+  margin-top: 9mm;
+}
+
+.st-col-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4mm;
+  margin-bottom: 3mm;
+  padding-bottom: 2mm;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.18);
+}
+
+.st-col-head h2 {
+  margin: 0;
+}
+
+.st-col-total {
+  font-size: 12pt;
+  font-weight: 500;
+}
+
+.st-loan + .st-loan {
+  margin-top: 3.6mm;
+}
+
+.st-loan-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 3mm;
+  font-size: 9pt;
+}
+
+.st-loan-line b {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.st-progress {
+  height: 1.6mm;
+  margin: 1.6mm 0 1.2mm;
+  overflow: hidden;
+  border-radius: 0.8mm;
+  background: #ecece6;
+}
+
+.st-progress span {
+  display: block;
+  height: 100%;
+  border-radius: 0.8mm;
+  background: #15774a;
+}
+
+.st-progress-card span {
+  background: #8f938a;
+}
+
+.st-progress-warn span {
+  background: #c98a1b;
+}
+
+.st-loan-meta {
+  font-size: 7.5pt;
+  line-height: 1.45;
+  color: #666a63;
+}
+
+.st-own {
+  display: grid;
+  gap: 2mm;
+}
+
+.st-own div {
+  display: flex;
+  justify-content: space-between;
+  gap: 3mm;
+  font-size: 9pt;
+}
+
+.st-own dd {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.st-holdings {
+  margin-top: 2.5mm;
+}
+
+.st-holdings td {
+  padding: 1.3mm 0;
+  font-size: 8.5pt;
+}
+
+.st-upcoming {
+  margin-top: 9mm;
+}
+
+.st-due {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 10mm;
+}
+
+.st-due li {
+  display: grid;
+  grid-template-columns: 14mm 1fr auto;
+  gap: 3mm;
+  padding: 1.7mm 0;
+  border-bottom: 0.3mm solid rgb(25 27 25 / 0.08);
+  font-size: 8.8pt;
+}
+
+.st-due-date {
+  color: #0a6c7b;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---- Appendix ---- */
+
+.st-ledger {
+  margin-top: 5mm;
+  font-size: 8pt;
+}
+
+.st-ledger thead {
+  display: table-header-group;
+}
+
+.st-ledger tr {
+  break-inside: avoid;
+}
+
+.st-ledger td {
+  padding: 1.2mm 0;
+}

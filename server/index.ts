@@ -20,6 +20,7 @@ import {
 } from "./db.ts";
 import { buildExport, exportFilename } from "./export.ts";
 import { isTrustedRequestOrigin, securityHeaders } from "./security.ts";
+import { getMonthlyStatement } from "./statement.ts";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -745,6 +746,12 @@ app.get("/api/reports/monthly", async (request) => {
     blankToUndefined(query.from),
     blankToUndefined(query.to)
   );
+});
+
+/* The monthly report: one month, in three pages. The transactions appendix only when asked for. */
+app.get("/api/reports/statement", async (request) => {
+  const query = request.query as { month?: string; appendix?: string };
+  return getMonthlyStatement(blankToUndefined(query.month), { appendix: query.appendix === "1" });
 });
 
 app.get("/api/wealth", async (request) => {

@@ -2441,6 +2441,11 @@
   gap: 16px;
 }
 
+.report-row-controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .card-alert-controls input {
   width: 72px !important;
   text-align: right;
@@ -2460,12 +2465,6 @@
 form.password-row {
   display: grid;
   gap: 16px;
-}
-
-/* ========== Printed report ========== */
-
-.print-report {
-  display: none;
 }
 
 /* One column: a warning this long cannot share a row with its own field. */
