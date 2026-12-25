@@ -128,9 +128,24 @@ const app = Fastify({
   trustProxy: process.env.VERCEL ? (_address: string, hop: number) => hop === 0 : false
 });
 
-// Awaited: the schema and the seeding are statements over a connection now, so without this the
-// server starts answering requests against a database that does not have its tables yet.
-await initDatabase();
+/*
+ * The schema and the seeding, which every request has to wait for: without them the server would
+ * answer against a database that does not have its tables yet.
+ *
+ * A promise kept here and retried, not a top-level `await`. A module whose top-level await throws
+ * is remembered as failed: importing it again hands back the same error without running anything.
+ * The serverless handler did re-import after a failed start, believing that retried it -- it did
+ * not, so one instance that lost a start-up race kept answering every request with that one error,
+ * minutes after the database was fine, until the platform happened to retire it.
+ */
+let databaseStarting: Promise<void> | undefined;
+export function databaseReady(): Promise<void> {
+  databaseStarting ??= initDatabase().catch((error: unknown) => {
+    databaseStarting = undefined; // the next request tries again
+    throw error;
+  });
+  return databaseStarting;
+}
 
 /**
  * The only paths that answer without a session. Everything else is refused by default, so a route
@@ -982,6 +997,7 @@ process.once("unhandledRejection", (reason) => {
   void shutdown("unhandledRejection");
 });
 
+await databaseReady();
 await app.listen({ port, host });
 }
 
