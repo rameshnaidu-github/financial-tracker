@@ -272,12 +272,31 @@ function postgresAdapter(): Adapter {
        * it is refused, and the COMMIT at the end quietly becomes a ROLLBACK. Bulk delete hit
        * exactly that: one row's error, then "deleted 30" for a request that deleted nothing.
        *
-       * A parked connection that is not in a transaction (the admin one, during start-up) has
-       * nothing to save a point in, so there the body simply runs on it, as before.
+       * A parked connection that is not yet in a transaction -- the admin one, during start-up --
+       * gets a real one. It used to run the body bare, which made start-up's "transaction-scoped"
+       * advisory lock last exactly one statement: every instance booting after a schema change
+       * applied the schema at once, and they failed on each other's half-made objects.
        */
       const open = connection();
+      if (open && !inTransaction.has(open)) {
+        await open.query("BEGIN", []);
+        inTransaction.add(open);
+        try {
+          const result = await fn();
+          await open.query("COMMIT", []);
+          return result;
+        } catch (error) {
+          try {
+            await open.query("ROLLBACK", []);
+          } catch {
+            /* the error the body threw is the one worth reporting */
+          }
+          throw error;
+        } finally {
+          inTransaction.delete(open);
+        }
+      }
       if (open) {
-        if (!inTransaction.has(open)) return fn();
         const name = `sp_${(savepoints += 1)}`;
         await open.query(`SAVEPOINT ${name}`, []);
         try {

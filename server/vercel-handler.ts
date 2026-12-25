@@ -37,6 +37,9 @@ export default async function handler(request: IncomingMessage, response: Server
     // cold start that began handling a request before the schema existed is exactly the failure
     // this avoids.
     await module.ready;
+    // Its own retry: a failed start leaves the module loaded and the database promise cleared,
+    // so this request runs start-up again instead of repeating the last one's error.
+    await module.databaseReady();
     app = module.app;
   } catch (error) {
     // The reason goes to the runtime log, not the reply: this answer reaches anyone who asks,
