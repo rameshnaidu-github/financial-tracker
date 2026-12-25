@@ -62,7 +62,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
-import { SignInForm, type AuthMode } from "./sign-in-form";
+import { GettingStarted, PageHint } from "./onboarding";
+import { WelcomeTour } from "./welcome-tour";
+import { AUTH_COPY, SignInForm, type AuthMode } from "./sign-in-form";
 import { Api, SESSION_ENDED_EVENT, withoutCleared } from "./api";
 import { AutopayCalendar, LoanCalendar, TransactionsCalendar } from "./schedule-calendars";
 import { AccountMark, BrandChoicesProvider, BrandMark, BrandPicker, LoanMark, MerchantMark } from "./brand-logo";
@@ -194,6 +196,8 @@ import {
   builtInInvestmentType,
   holdingIsOfKind,
   COLOR_OPTIONS,
+  PAGE_HINT_PAGES,
+  type PageHintPage,
   type CustomField
 } from "../shared/finance";
 
@@ -298,7 +302,13 @@ export function SidebarNav({
     <>
       <nav className="nav-list" aria-label="Main">
         {groups.map((group) => (
-          <div className="nav-group" key={group} role="group" aria-labelledby={`nav-group-${group.replace(/\W+/g, "-")}`}>
+          <div
+            className="nav-group"
+            key={group}
+            role="group"
+            aria-labelledby={`nav-group-${group.replace(/\W+/g, "-")}`}
+            data-tour={`group-${group.replace(/\W+/g, "-")}`}
+          >
             <span className="nav-group-label" id={`nav-group-${group.replace(/\W+/g, "-")}`}>
               {group}
             </span>
@@ -309,6 +319,7 @@ export function SidebarNav({
                 return (
                   <button
                     key={item.page}
+                    data-tour={`nav-${item.page}`}
                     className={`nav-item ${activePage === item.page ? "active" : ""}`}
                     aria-current={activePage === item.page ? "page" : undefined}
                     onClick={() => onNavigate(item.page)}
@@ -333,6 +344,7 @@ export function SidebarNav({
           than scrolling them away. A standing "safe to spend" figure used to sit above them;
           the owner asked for it gone. */}
       <button
+        data-tour="profile"
         className={`nav-item profile-nav-item ${activePage === "profile" ? "active" : ""}`}
         aria-current={activePage === "profile" ? "page" : undefined}
         onClick={() => onNavigate("profile")}
@@ -585,6 +597,7 @@ export function MobileNav({
     return (
       <button
         key={page}
+        data-tour={`nav-${page}`}
         className={activePage === page && !moreOpen ? "active" : ""}
         onClick={() => onNavigate(page)}
       >
@@ -600,6 +613,7 @@ export function MobileNav({
       <button
         type="button"
         className="mobile-nav-record"
+        data-tour="record-bar"
         onClick={onRecord}
         aria-label="Record a transaction"
       >
@@ -893,8 +907,109 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
       <div className="sign-in-panel">
         <RupeeMark />
         <h1>Financial Tracker</h1>
-        <p className="sign-in-lead">{mode === "create" ? "Make an account to keep track of your money." : "Sign in to see your money."}</p>
+        <p className="sign-in-lead">
+          {mode === "create"
+            ? "Make an account to keep track of your money."
+            : mode === "forgot"
+              ? AUTH_COPY.forgot.lead
+              : "Sign in to see your money."}
+        </p>
         <SignInForm onSignedIn={onSignedIn} autoFocus mode={mode} onModeChange={setMode} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Where the link in a reset email lands: a new password, twice, and then straight into the app.
+ * Signs out first -- a reset link is only honoured for somebody nobody is signed in as -- so a link
+ * opened in a browser that is still signed in to some account still works.
+ */
+function ResetPasswordScreen({ token, onDone }: { token: string; onDone: () => void }) {
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [shown, setShown] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setError("");
+    if (password !== confirmation) {
+      setError("The two passwords do not match.");
+      setConfirmation("");
+      return;
+    }
+    setBusy(true);
+    try {
+      await Api.signOut().catch(() => {});
+      await Api.resetPassword(token, password);
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reset the password.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const type = shown ? "text" : "password";
+  return (
+    <div className="sign-in-page">
+      <div className="sign-in-plate">
+        <MonthSeal days={Number(monthEndForInput(todayISO().slice(0, 7)).slice(8, 10))} today={Number(todayISO().slice(8, 10))} />
+      </div>
+      <div className="sign-in-panel">
+        <RupeeMark />
+        <h1>Choose a new password</h1>
+        <p className="sign-in-lead">At least 12 characters. Every device you were signed in on will be signed out.</p>
+        <form className="sign-in-form" onSubmit={submit} aria-label="Choose a new password">
+          <label className="control-field password-field">
+            <span className="control-label">New password</span>
+            <input
+              type={type}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              autoComplete="new-password"
+              minLength={12}
+              required
+              autoFocus
+            />
+            <button
+              type="button"
+              className="password-reveal"
+              onClick={() => setShown((value) => !value)}
+              aria-pressed={shown}
+              aria-label={shown ? "Hide password" : "Show password"}
+              title={shown ? "Hide password" : "Show password"}
+            >
+              {shown ? <EyeSlash size={18} /> : <Eye size={18} />}
+            </button>
+          </label>
+          <label className="control-field">
+            <span className="control-label">New password again</span>
+            <input
+              type={type}
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+              autoComplete="new-password"
+              required
+            />
+          </label>
+          {error && (
+            <p className="sign-in-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button type="submit" className="primary-action sign-in-submit" disabled={busy}>
+            {busy ? "Saving…" : "Save and sign in"}
+          </button>
+          <p className="sign-in-switch">
+            <a className="sign-in-switch-button" href="/">
+              Back to sign in
+            </a>
+          </p>
+        </form>
       </div>
     </div>
   );
@@ -909,6 +1024,15 @@ const Landing = lazy(() => import("./landing/Landing").catch(() => ({ default: S
 
 export default function App() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
+
+  // A reset link's token, read once and taken straight out of the address bar, so it is not left
+  // in the history or in a copied link.
+  const [resetToken] = useState(() => {
+    if (typeof window === "undefined") return "";
+    const token = new URLSearchParams(window.location.search).get("reset") ?? "";
+    if (token) window.history.replaceState(null, "", window.location.pathname);
+    return token;
+  });
 
   /**
    * The whole application as one document, for printing or saving as a PDF.
@@ -1450,6 +1574,81 @@ export default function App() {
     }
   }, [activeAccounts, selectedAccountId]);
 
+  /*
+   * The welcome tour. A new sign-up has it waiting (only sign-up sets the flag), and it starts the
+   * first time they reach the app proper -- after their first account, with the film and the
+   * monthly story out of the way, and a moment after the page has settled so the tour is not the
+   * first thing to move. Anyone can ask for it again from the FAQ.
+   */
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourPending = bootstrap?.settings?.tour_pending === "1";
+  const inApp = Boolean(bootstrap) && activeAccounts.length > 0;
+  useEffect(() => {
+    if (!tourPending || !inApp || tourOpen || introOpen || story.open) return;
+    const timer = window.setTimeout(() => setTourOpen(true), 700);
+    return () => window.clearTimeout(timer);
+  }, [tourPending, inApp, tourOpen, introOpen, story.open]);
+  const closeTour = useCallback(() => {
+    setTourOpen(false);
+    if (!tourPending) return;
+    // Cleared here at once so it cannot start again before the server answers. If the save
+    // fails, the worst is the tour offering itself once more next time.
+    setBootstrap((current) =>
+      current ? { ...current, settings: { ...current.settings, tour_pending: "0" } } : current
+    );
+    Api.updateSettings({ tourPending: false })
+      .then((settings) => setBootstrap((current) => (current ? { ...current, settings } : current)))
+      .catch(() => {});
+  }, [tourPending]);
+  /*
+   * The getting-started checklist on Overview and the one-line hint on a page's first visit. Both
+   * are a new sign-up's only, and both are put away by saving a setting -- cleared here at once,
+   * so they do not linger while the server answers.
+   */
+  const checklistOn = bootstrap?.settings?.checklist === "1";
+  const hintsSeen = (bootstrap?.settings?.page_hints_seen ?? "").split(",");
+  const hintPage =
+    bootstrap?.settings?.page_hints === "1" &&
+    (PAGE_HINT_PAGES as readonly string[]).includes(activePage) &&
+    !hintsSeen.includes(activePage)
+      ? (activePage as PageHintPage)
+      : null;
+  const saveOnboardingSetting = useCallback(
+    (local: Record<string, string>, body: { checklistDismissed?: true; pageHintSeen?: string }) => {
+      setBootstrap((current) => (current ? { ...current, settings: { ...current.settings, ...local } } : current));
+      Api.updateSettings(body)
+        .then((settings) => setBootstrap((current) => (current ? { ...current, settings } : current)))
+        .catch(() => {});
+    },
+    []
+  );
+  const dismissChecklist = useCallback(
+    () => saveOnboardingSetting({ checklist: "0" }, { checklistDismissed: true }),
+    [saveOnboardingSetting]
+  );
+  const dismissHint = useCallback(
+    (page: PageHintPage) =>
+      saveOnboardingSetting(
+        { page_hints_seen: [...hintsSeen.filter(Boolean), page].join(",") },
+        { pageHintSeen: page }
+      ),
+    // hintsSeen is derived from the settings, which is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [saveOnboardingSetting, bootstrap?.settings?.page_hints_seen]
+  );
+
+  const tourNavigate = useCallback(
+    (page: Page) => {
+      setMoreOpen(false);
+      navigate(page);
+    },
+    [navigate]
+  );
+
+  if (resetToken) {
+    return <ResetPasswordScreen token={resetToken} onDone={() => window.location.assign("/overview")} />;
+  }
+
   // The film covers the boot, so the data loads behind it and there is nothing to wait for
   // when it ends. A spinner under the overlay would only be a flash on the handoff, so the
   // loading screen stands down while the intro is up.
@@ -1658,7 +1857,12 @@ export default function App() {
         );
       case "faq":
         return (
-        <FaqPage />
+        <FaqPage
+          onTour={() => {
+            setMoreOpen(false);
+            setTourOpen(true);
+          }}
+        />
         );
       case "profile":
         return (
@@ -1670,6 +1874,11 @@ export default function App() {
                             setSignedIn(false);
                             setBootstrap(null);
                           });
+                      }}
+                      onAccountDeleted={() => {
+                        setSignedIn(false);
+                        setBootstrap(null);
+                        window.history.replaceState(null, "", "/");
                       }}
                       onPlayIntro={() => setIntroOpen(true)}
                       introOnLaunch={introOnLaunch}
@@ -1721,6 +1930,7 @@ export default function App() {
       </a>
       {introOpen && <IntroVideo onClose={closeIntro} />}
       {story.open && story.month && <MonthlyStory month={story.month} onClose={story.close} />}
+      {tourOpen && <WelcomeTour onNavigate={tourNavigate} onClose={closeTour} />}
       <aside className="sidebar">
         <div className="brand">
           <StoryMark story={story} />
@@ -1784,6 +1994,7 @@ export default function App() {
               <button
                 type="button"
                 className="icon-button topbar-more"
+                data-tour="more"
                 aria-expanded={moreOpen}
                 aria-controls="mobile-more-sheet"
                 aria-label={moreOpen ? "Close the list of other sections" : "Other sections"}
@@ -1809,6 +2020,7 @@ export default function App() {
             <button
               type="button"
               className="topbar-person"
+              data-tour="profile"
               aria-label={`${profileDraft.name || profileDraft.email || "Your profile"} — open your profile`}
               onClick={() => navigate("profile")}
             >
@@ -1821,6 +2033,10 @@ export default function App() {
         </header>
 
         <section className="content-area" ref={contentArrives}>
+          {activePage === "overview" && checklistOn && (
+            <GettingStarted refreshKey={refreshKey} onGo={navigate} onRecord={requestRecord} onDismiss={dismissChecklist} />
+          )}
+          {hintPage && <PageHint page={hintPage} onDismiss={() => dismissHint(hintPage)} />}
           {renderPage(activePage)}
         </section>
       </main>
@@ -3955,7 +4171,7 @@ function TransactionsPage({
                 Import<span className="wide-only"> transactions</span>
               </span>
             </button>
-            <button type="button" className="primary-action" onClick={() => setAdding(true)}>
+            <button type="button" className="primary-action" data-tour="record-page" onClick={() => setAdding(true)}>
               <Plus size={17} />
               Add transaction
             </button>
@@ -12126,13 +12342,24 @@ function WhatsNewPage({ entries, onRead }: { entries: NewsEntry[]; onRead: () =>
   );
 }
 
-function FaqPage() {
+function FaqPage({ onTour }: { onTour: () => void }) {
   return (
     <div className="page-grid">
       <Panel title="Frequently asked questions">
         <p className="helper-text faq-intro">
           Plain-language answers about how the numbers in this app are worked out.
         </p>
+        {/* The tour points at the app itself, so this is the place to ask for it again: the
+            page people open when they are not sure where something is. */}
+        <div className="faq-tour">
+          <div>
+            <strong>New here, or lost your way?</strong>
+            <span>A six-stop walk round the screen: where to record, and where everything else lives.</span>
+          </div>
+          <button type="button" className="secondary-action" onClick={onTour}>
+            Take the tour again
+          </button>
+        </div>
         <div className="faq-list">
           {FAQ_ITEMS.map((item) => (
             <FaqItem key={item.question} question={item.question} answer={item.answer} />
@@ -12308,6 +12535,78 @@ function PasswordRow() {
   );
 }
 
+/**
+ * Deleting your own account, everything in it, for good. Asked twice over: once by opening the
+ * row, which says what goes, and once by the password, which a session left open does not have.
+ */
+function DeleteAccountRow({ onDeleted }: { onDeleted: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const close = () => {
+    setOpen(false);
+    setPassword("");
+    setError(null);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await Api.deleteMyAccount(password);
+      onDeleted();
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "The account could not be deleted.");
+      setPassword("");
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <SettingsRow label="Delete account" tone="danger" hint="Removes your account and everything you have recorded.">
+        <button type="button" className="secondary-action is-danger" onClick={() => setOpen(true)}>
+          Delete…
+        </button>
+      </SettingsRow>
+    );
+  }
+
+  return (
+    <form className="settings-row password-row delete-account-row" onSubmit={submit}>
+      <span className="settings-row-label">Delete account</span>
+      <p className="delete-account-warning">
+        This deletes your account and every account, transaction, budget, AutoPay, loan and plan in it, straight away.
+        It cannot be undone. If you want a copy, download the report under Your data first.
+      </p>
+      <label>
+        Your password, to confirm
+        <input
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          required
+          autoFocus
+        />
+      </label>
+      {error ? <small className="password-error">{error}</small> : null}
+      <div className="password-actions">
+        <button type="button" className="secondary-action" onClick={close} disabled={busy}>
+          Cancel
+        </button>
+        <button type="submit" className="primary-action danger-confirm" disabled={busy || !password}>
+          {busy ? "Deleting…" : "Delete my account"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** The sections simple mode keeps, named the way the navigation names them. */
 function simpleModeSectionNames() {
   const names = SIMPLE_MODE_PAGES.map(
@@ -12363,7 +12662,8 @@ export function ProfilePage({
   onDownloadReport,
   preparingReport,
   onThemeToggle,
-  onSignOut
+  onSignOut,
+  onAccountDeleted
 }: {
   onPlayIntro: () => void;
   introOnLaunch: boolean;
@@ -12390,6 +12690,8 @@ export function ProfilePage({
   preparingReport: boolean;
   onThemeToggle: () => void;
   onSignOut: () => void;
+  /** After the account is gone: back to the signed-out page, with nothing of it left in memory. */
+  onAccountDeleted: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   /* A field complains once it has been touched, not the moment the editor opens. An empty
@@ -12737,6 +13039,8 @@ export function ProfilePage({
               Sign out
             </button>
           </SettingsRow>
+          {/* Not for the owner: their account runs the site, and the server refuses it anyway. */}
+          {isOwner === false ? <DeleteAccountRow onDeleted={onAccountDeleted} /> : null}
         </ProfileSection>
       </div>
     </div>

@@ -29,6 +29,10 @@ import {
   signIn,
   signUp,
   startSession,
+  deleteOwnAccount,
+  passwordResetAvailable,
+  requestPasswordReset,
+  resetPassword,
   userForToken,
   verifyPassword,
 } from "./auth.ts";
@@ -97,6 +101,7 @@ import {
   saveBatch,
   updateAccount,
   updateAppSettings,
+  getOnboardingProgress,
   updateAutopaySubscription,
   updateBudgetLine,
   updateInvestment,
@@ -132,7 +137,17 @@ await initDatabase();
  * added later is closed until somebody deliberately opens it -- the opposite way round from a list
  * of things to protect, which is one forgotten line away from an exposed route.
  */
-const OPEN_PATHS = new Set(["/api/health", "/api/auth/sign-in", "/api/auth/sign-up", "/api/auth/sign-out", "/api/auth/me"]);
+const OPEN_PATHS = new Set([
+  "/api/health",
+  "/api/auth/sign-in",
+  "/api/auth/sign-up",
+  "/api/auth/sign-out",
+  "/api/auth/me",
+  // A forgotten password is, by definition, asked about by somebody who cannot sign in.
+  "/api/auth/options",
+  "/api/auth/forgot",
+  "/api/auth/reset"
+]);
 
 /**
  * Prefixes only the owner of this installation may reach.
@@ -400,6 +415,36 @@ app.post("/api/auth/password", signInLimit, async (request, reply) => {
     .send({ ok: true, sessionsEnded: ended.changes ?? 0 });
 });
 
+/** What the sign-in page can offer: "Forgot password?" only where a reset email can be sent. */
+app.get("/api/auth/options", async () => ({ passwordReset: passwordResetAvailable() }));
+
+/*
+ * Both refuse a signed-in request. A signed-in request runs as its person, and reset links are
+ * reachable only before anybody is identified; the reset page signs out first.
+ */
+const signedInRefusal = { error: "You are signed in. Sign out first, then use the link again." };
+
+// Five an hour from one address; requestPasswordReset also stops at three emails an hour to one inbox.
+app.post("/api/auth/forgot", signUpLimit, async (request, reply) => {
+  if ((request as FastifyRequest & { person?: unknown }).person) return reply.status(409).send(signedInRefusal);
+  await requestPasswordReset((request.body ?? {}) as Record<string, unknown>);
+  return { ok: true };
+});
+
+app.post("/api/auth/reset", signInLimit, async (request, reply) => {
+  if ((request as FastifyRequest & { person?: unknown }).person) return reply.status(409).send(signedInRefusal);
+  const session = await resetPassword((request.body ?? {}) as Record<string, unknown>);
+  return reply.header("set-cookie", sessionCookie(request, session.token, SESSION_MAX_AGE)).send({ ok: true });
+});
+
+app.post("/api/auth/delete-account", signInLimit, async (request, reply) => {
+  const person = (request as FastifyRequest & { person?: { id: string; email: string } }).person;
+  if (!person) return reply.status(401).send({ error: "Not signed in." });
+  await deleteOwnAccount(person.id, (request.body ?? {}) as Record<string, unknown>, await currentUserIsOwner());
+  // The session went with the account (its row cascaded); this clears the cookie that named it.
+  return reply.header("set-cookie", sessionCookie(request, "", 0)).send({ ok: true });
+});
+
 app.post("/api/auth/sign-out", async (request, reply) => {
   // Awaited: the session has to be gone before the reply says so, and a failure belongs to this
   // request -- left floating, it surfaced as an unhandled rejection, which stops the local server.
@@ -457,6 +502,7 @@ app.patch(
 );
 
 app.patch("/api/settings", async (request) => updateAppSettings(request.body as never));
+app.get("/api/onboarding", async () => getOnboardingProgress());
 
 app.post("/api/transactions/bulk-delete", async (request, reply) => {
   const body = request.body as { ids?: unknown };

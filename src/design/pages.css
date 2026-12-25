@@ -2467,3 +2467,23 @@ form.password-row {
 .print-report {
   display: none;
 }
+
+/* One column: a warning this long cannot share a row with its own field. */
+form.delete-account-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+form.delete-account-row label {
+  max-width: 360px;
+}
+
+form.delete-account-row .password-actions {
+  justify-self: start;
+}
+
+.delete-account-warning {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 22px;
+}
