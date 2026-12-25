@@ -18,6 +18,14 @@ is decided by a single environment variable, `DATABASE_URL`.
 
 - **Create account** from the sign-in page: anyone with the link can make one with a name, email and password,
   and is signed straight in to a ledger that is theirs alone.
+- **Welcome tour** for a new account: six stops that light up the real controls (Record, Overview, Transactions,
+  the Plan and Own & owe sections, Profile) with a line on each. Shown once; Take the tour again in the FAQ replays it.
+- **Getting started** on a new account's Overview: four steps (a first transaction, a budget, an AutoPay, a second
+  account) that tick themselves from what you have actually done, with a button to each, until you put it away.
+  Pages such as Budgets, AutoPay and Loans also say in one line what they are for on your first visit.
+- **Forgot password?** on the sign-in page emails a link to choose a new one; it works once, for 30 minutes, and
+  signs out every other device. Shown only where the site can send email (see Deploying it).
+- **Delete account** in Profile removes your account and everything in it, after asking for your password.
 - **Overview**: available cash on a seal that fills in as the month goes, card outstanding, outflow and inflow,
   the month's spending mix, budget guardrails, cashflow, net worth, asset allocation and an emergency-fund
   runway. A bell lists only what needs attention: a card near your own alert level, an EMI, bill, AutoPay or
@@ -285,6 +293,13 @@ function in `api/`. Set `DATABASE_URL` for **every** environment you deploy — 
 Development each read their own — because a hosted runtime has no disk to fall back to, and the app refuses to
 start rather than quietly accept transactions it would lose. The schema applies itself at boot, so a deploy that
 adds a column needs no migration step.
+
+**Email, for Forgot password.** The site sends reset links through [Resend](https://resend.com). Set
+`RESEND_API_KEY` and `MAIL_FROM` (an address on a domain you have verified with Resend, such as
+`Financial Tracker <no-reply@yourdomain.in>`) in Vercel; until both are set, the sign-in page does not offer
+Forgot password at all. The link points at `PUBLIC_APP_URL` if you set it, otherwise at the project's production
+domain, and never at whatever address a request claims to come from. Locally, `FINANCE_MAIL_OUTBOX=<folder>` writes
+each email to that folder as a file instead of sending it.
 
 ## The iPhone app
 

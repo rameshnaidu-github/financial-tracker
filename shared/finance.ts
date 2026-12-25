@@ -1230,6 +1230,20 @@ export const HOLDING_GROUPINGS = [
 export const HOLDING_GROUPING_IDS = HOLDING_GROUPINGS.map((item) => item.id) as [string, ...string[]];
 export const DEFAULT_HOLDING_GROUPING = "year";
 
+/** Pages that greet a new account, on its first visit, with one line on what the page is for. */
+export const PAGE_HINT_PAGES = [
+  "reports",
+  "budgets",
+  "subscriptions",
+  "insurance",
+  "vacations",
+  "accounts",
+  "loans",
+  "investments",
+  "cardEmis"
+] as const;
+export type PageHintPage = (typeof PAGE_HINT_PAGES)[number];
+
 export const updateSettingsSchema = z
   .object({
     cardUtilizationAlertPercent: z.number().int().min(1).max(100).optional(),
@@ -1240,6 +1254,12 @@ export const updateSettingsSchema = z
     simpleMode: z.boolean().optional(),
     /** The account Add transaction opens on. Null takes the choice away. */
     defaultAccountId: idSchema.nullable().optional(),
+    /** Only ever cleared: the welcome tour is finished or skipped. Only sign-up sets it. */
+    tourPending: z.literal(false).optional(),
+    /** The getting-started checklist is put away for good. */
+    checklistDismissed: z.literal(true).optional(),
+    /** A page's first-visit hint has been read; it is not shown again. */
+    pageHintSeen: z.enum(PAGE_HINT_PAGES).optional(),
   })
   // Both became optional so either can be saved without the other; without this, an empty object
   // would be accepted and quietly change nothing.

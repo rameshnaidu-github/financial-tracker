@@ -602,6 +602,14 @@ const PER_PERSON_SETTINGS = new Set<string>([
   // The price of a gram of 24K and of 22K gold, as this person last set it. Their gold, their price.
   "gold_price_24k",
   "gold_price_22k",
+  // "1" while a new sign-up has the welcome tour still to see. Only sign-up writes it, so accounts
+  // that existed before the tour never have it and are never shown it unasked.
+  "tour_pending",
+  // The getting-started checklist ("1" while it shows) and the first-visit page hints ("1" while
+  // they show, and the pages whose hint has been read). Set at sign-up only, like the tour.
+  "checklist",
+  "page_hints",
+  "page_hints_seen",
   // Preferences, which were missing from this list and so were written to app_settings, where
   // every account reads them: one person turning simple mode on turned it on for everybody.
   ...MOVED_TO_PER_PERSON,

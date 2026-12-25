@@ -8030,6 +8030,219 @@ test("sign-up works as finance_app, the role row-level security applies to", asy
   assert(types > 0, "Its default Types should have been written under the policies.");
 });
 
+test("a new sign-up has the welcome tour waiting, existing accounts never do, and finishing it clears it", async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const email = `tour-${suffix}@example.test`;
+  await signUpAs({ name: "Tour Taker", email, password: "twelve-chars-or-more" });
+  const id = await userIdFor(email);
+  assert(id, "The sign-up should have made an account.");
+
+  await dbModule.runAsUserAsync(id, async () => {
+    const before = await services.getSettings();
+    assert(before.tour_pending === "1", `A new sign-up should have the tour waiting: ${JSON.stringify(before.tour_pending)}`);
+    const after = await services.updateAppSettings({ tourPending: false });
+    assert(after.tour_pending === "0", `Finishing the tour should clear it: ${JSON.stringify(after.tour_pending)}`);
+  });
+  // Cleared for that person only: the flag is theirs, not the whole application's.
+  const shared = (await dbModule.db.prepare("SELECT value FROM app_settings WHERE key = 'tour_pending'").get()) as unknown;
+  assert(!shared, "The tour flag must never be written where every account reads it.");
+
+  // The owner, and anyone made before sign-up existed, has no flag and is never shown it unasked.
+  await dbModule.runAsUserAsync(await dbModule.ownerId(), async () => {
+    const owner = await services.getSettings();
+    assert(owner.tour_pending !== "1", "An account that existed before the tour must not have it waiting.");
+  });
+
+  // Only ever cleared: the setting cannot be used to switch the tour back on.
+  let refused = false;
+  try {
+    await dbModule.runAsUserAsync(id, () => services.updateAppSettings({ tourPending: true } as never));
+  } catch {
+    refused = true;
+  }
+  assert(refused, "Settings should refuse turning the tour back on; the FAQ replays it without the flag.");
+});
+
+test("a new sign-up gets the getting-started checklist and page hints, ticked from what they actually did", async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const email = `checklist-${suffix}@example.test`;
+  await signUpAs({ name: "List Ticker", email, password: "twelve-chars-or-more" });
+  const id = await userIdFor(email);
+  assert(id, "The sign-up should have made an account.");
+
+  await dbModule.runAsUserAsync(id, async () => {
+    const settings = await services.getSettings();
+    assert(settings.checklist === "1", "A new sign-up should have the checklist showing.");
+    assert(settings.page_hints === "1", "A new sign-up should have the page hints on.");
+
+    const empty = await services.getOnboardingProgress();
+    assert(
+      !empty.transaction && !empty.budget && !empty.autopay && !empty.secondAccount,
+      `Nothing is done yet: ${JSON.stringify(empty)}`
+    );
+
+    const bank = await services.createAccount({ name: "Savings", type: "bank", startingBalancePaise: 10_000_00 });
+    const one = await services.getOnboardingProgress();
+    // An opening balance is the app's own correction, not something the person recorded.
+    assert(!one.transaction && !one.secondAccount, `One account and its opening balance tick nothing: ${JSON.stringify(one)}`);
+
+    await services.createAccount({ name: "Card", type: "credit_card", startingBalancePaise: 0, creditLimitPaise: 1_00_000_00 });
+    await services.createTransaction({
+      date: "2026-12-20",
+      accountId: bank.id,
+      method: "upi",
+      merchant: "Corner Store",
+      typeId: await typeId("Expense"),
+      amountPaise: 250_00,
+      direction: "outflow",
+      kind: "expense"
+    });
+    await services.createBudgetLine({
+      month: "2026-12",
+      scopeType: "subcategory",
+      scopeId: await subcategoryId("Expense", "Groceries"),
+      amountPaise: 8_000_00
+    });
+    const later = await services.getOnboardingProgress();
+    assert(later.transaction && later.secondAccount && later.budget, `Those three are done: ${JSON.stringify(later)}`);
+    assert(!later.autopay, "No AutoPay was added, so that step is still open.");
+
+    const dismissed = await services.updateAppSettings({ checklistDismissed: true });
+    assert(dismissed.checklist === "0", "Putting the checklist away should keep it away.");
+
+    await services.updateAppSettings({ pageHintSeen: "budgets" });
+    const seen = await services.updateAppSettings({ pageHintSeen: "loans" });
+    assert(seen.page_hints_seen === "budgets,loans", `Each page's hint is remembered once read: ${seen.page_hints_seen}`);
+    const again = await services.updateAppSettings({ pageHintSeen: "loans" });
+    assert(again.page_hints_seen === "budgets,loans", "Reading a hint twice does not record it twice.");
+
+    let refused = false;
+    try {
+      await services.updateAppSettings({ pageHintSeen: "nowhere" } as never);
+    } catch {
+      refused = true;
+    }
+    assert(refused, "Only the pages that have a hint can be marked as read.");
+  });
+
+  // The progress is that person's alone: the owner's own data does not tick a new account's list.
+  await dbModule.runAsUserAsync(await dbModule.ownerId(), async () => {
+    const owner = await services.getSettings();
+    assert(owner.checklist !== "1" && owner.page_hints !== "1", "Accounts made before sign-up are never shown either.");
+  });
+});
+
+/** Reset email, captured instead of sent, so the tests can follow the link it carries. */
+const withCapturedMail = async (run: (sent: { to: string; text: string }[]) => Promise<void>) => {
+  const auth = await import("../server/auth.ts");
+  const sent: { to: string; text: string }[] = [];
+  const original = auth.mailer.send;
+  const outbox = process.env.FINANCE_MAIL_OUTBOX;
+  // An outbox is what makes a reset possible in development; the send itself is replaced.
+  process.env.FINANCE_MAIL_OUTBOX = path.join(tmpdir(), `qa-outbox-${randomUUID().slice(0, 6)}`);
+  auth.mailer.send = async (message) => {
+    sent.push({ to: message.to, text: message.text });
+  };
+  try {
+    await run(sent);
+  } finally {
+    auth.mailer.send = original;
+    if (outbox === undefined) delete process.env.FINANCE_MAIL_OUTBOX;
+    else process.env.FINANCE_MAIL_OUTBOX = outbox;
+  }
+};
+const tokenFrom = (text: string) => decodeURIComponent(/[?&]reset=([^\s&]+)/.exec(text)?.[1] ?? "");
+
+test("a forgotten password is reset through a one-use, thirty-minute link that ends every old session", async () => {
+  const auth = await import("../server/auth.ts");
+  const suffix = randomUUID().slice(0, 8);
+  const email = `forgot-${suffix}@example.test`;
+  const oldSession = await signUpAs({ name: "Forgetful", email, password: "the-original-password" });
+  const id = await userIdFor(email);
+  assert(id, "The sign-up should have made an account.");
+
+  await withCapturedMail(async (sent) => {
+    assert(auth.passwordResetAvailable(), "With an outbox set, the sign-in page should offer the reset.");
+
+    // An unknown address is answered the same way and sends nothing.
+    await dbModule.beginRequestScope(() => auth.requestPasswordReset({ email: `nobody-${suffix}@example.test` }));
+    assert(sent.length === 0, "No email should go to an address with no account.");
+
+    await dbModule.beginRequestScope(() => auth.requestPasswordReset({ email: `  ${email.toUpperCase()} ` }));
+    assert(sent.length === 1 && sent[0].to === email, "One email should go to the account's own address.");
+    const token = tokenFrom(sent[0].text);
+    assert(token.length >= 40, `The email should carry the link's token: ${sent[0].text}`);
+    const stored = (await dbModule.db.prepare("SELECT token_hash FROM password_resets WHERE user_id = ?").get(id)) as
+      | { token_hash: string }
+      | undefined;
+    assert(stored && stored.token_hash !== token, "Only the token's hash is kept, never the token.");
+
+    const status = async (input: { token?: string; password?: string }) => {
+      try {
+        await dbModule.beginRequestScope(() => auth.resetPassword(input));
+        return 200;
+      } catch (error) {
+        return (error as { statusCode?: number }).statusCode ?? 500;
+      }
+    };
+    assert((await status({ token, password: "short" })) === 400, "A password under 12 characters is refused.");
+    assert((await status({ token: "made-up", password: "a-brand-new-password" })) === 400, "A made-up token is refused.");
+
+    const session = await dbModule.beginRequestScope(() => auth.resetPassword({ token, password: "a-brand-new-password" }));
+    assert((await auth.userForToken(session.token))?.id === id, "The reset should sign the person in.");
+    assert(!(await auth.userForToken(oldSession.token)), "Every session from before the reset should be ended.");
+    assert(await auth.signIn(email, "a-brand-new-password"), "The new password should work.");
+    assert(!(await auth.signIn(email, "the-original-password")), "The old password should not.");
+    assert((await status({ token, password: "yet-another-password" })) === 400, "A spent link cannot be used again.");
+
+    // A link that has run out is dead even if never used.
+    await dbModule.beginRequestScope(() => auth.requestPasswordReset({ email }));
+    const late = tokenFrom(sent[sent.length - 1].text);
+    await dbModule.db
+      .prepare("UPDATE password_resets SET expires_at = ? WHERE used_at IS NULL AND user_id = ?")
+      .run(new Date(Date.now() - 1000).toISOString(), id);
+    assert((await status({ token: late, password: "yet-another-password" })) === 400, "An expired link is refused.");
+
+    // Three emails an hour reach one address; the fourth asking is answered alike and sends nothing.
+    const before = sent.length;
+    await dbModule.beginRequestScope(() => auth.requestPasswordReset({ email }));
+    await dbModule.beginRequestScope(() => auth.requestPasswordReset({ email }));
+    assert(sent.length === before + 1, `Only three links an hour should go to one inbox; ${sent.length - before} more went.`);
+  });
+});
+
+test("a person can delete their own account and everything in it, with their password, and the owner cannot", async () => {
+  const auth = await import("../server/auth.ts");
+  const suffix = randomUUID().slice(0, 8);
+  const email = `leaving-${suffix}@example.test`;
+  const session = await signUpAs({ name: "Leaving Soon", email, password: "twelve-chars-or-more" });
+  const id = await userIdFor(email);
+  assert(id, "The sign-up should have made an account.");
+  await dbModule.runAsUserAsync(id, () =>
+    services.createAccount({ name: "Leaving savings", type: "bank", startingBalancePaise: 5_000_00 })
+  );
+
+  const status = async (person: string, password: string, isOwner: boolean) => {
+    try {
+      await dbModule.runAsUserAsync(person, () => auth.deleteOwnAccount(person, { password }, isOwner));
+      return 200;
+    } catch (error) {
+      return (error as { statusCode?: number }).statusCode ?? 500;
+    }
+  };
+  assert((await status(id, "not-the-password", false)) === 403, "The wrong password should be refused.");
+  assert(await userIdFor(email), "A refused delete removes nothing.");
+  assert((await status(await dbModule.ownerId(), "anything-at-all", true)) === 403, "The owner's account cannot be deleted.");
+
+  assert((await status(id, "twelve-chars-or-more", false)) === 200, "The right password should delete the account.");
+  assert(!(await userIdFor(email)), "The person should be gone.");
+  assert(!(await auth.userForToken(session.token)), "Their session should be gone with them.");
+  for (const table of ["accounts", "transactions", "user_settings", "category_types", "sessions"]) {
+    const left = (await dbModule.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).get(id)) as { n: number | string };
+    assert(Number(left.n) === 0, `${table} should hold nothing of a deleted person; ${left.n} rows remain.`);
+  }
+});
+
 /* ---------- review fix 8: a counting figure lands on its own label ---------- */
 
 test("a counting tile ends on exactly the text its label carries, in every format", async () => {

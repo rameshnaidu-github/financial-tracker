@@ -463,6 +463,26 @@ export async function getProfile(): Promise<UserProfile> {
   };
 }
 
+/**
+ * How far a new account has got with the getting-started checklist. Each step is read from what
+ * the person has actually done, never from a box they ticked, so a step done some other way --
+ * an AutoPay added from a transaction, a card added from Accounts -- counts all the same.
+ */
+export async function getOnboardingProgress() {
+  const person = currentUserId();
+  const exists = async (sql: string) => Boolean(await db.prepare(sql).get(person));
+  const accounts = (await db
+    .prepare("SELECT COUNT(*) AS n FROM accounts WHERE user_id = ? AND is_archived = 0")
+    .get(person)) as { n: number | string };
+  return {
+    // A balance correction is the app's bookkeeping, not something the person recorded.
+    transaction: await exists("SELECT 1 FROM transactions WHERE user_id = ? AND kind <> 'adjustment' LIMIT 1"),
+    budget: await exists("SELECT 1 FROM budget_lines WHERE user_id = ? LIMIT 1"),
+    autopay: await exists("SELECT 1 FROM autopay_subscriptions WHERE user_id = ? LIMIT 1"),
+    secondAccount: Number(accounts.n) >= 2
+  };
+}
+
 export async function updateAppSettings(input: UpdateSettingsInput) {
   const parsed = updateSettingsSchema.parse(input);
   // Only what was sent. Writing both every time would mean the settings screen had to know the
@@ -486,6 +506,17 @@ export async function updateAppSettings(input: UpdateSettingsInput) {
   if (parsed.defaultAccountId !== undefined) {
     if (parsed.defaultAccountId !== null) await requireAccount(parsed.defaultAccountId);
     await setSetting("default_account_id", parsed.defaultAccountId ?? "");
+  }
+  if (parsed.tourPending === false) {
+    await setSetting("tour_pending", "0");
+  }
+  if (parsed.checklistDismissed) {
+    await setSetting("checklist", "0");
+  }
+  if (parsed.pageHintSeen) {
+    const seen = new Set(String((await getSettings()).page_hints_seen ?? "").split(",").filter(Boolean));
+    seen.add(parsed.pageHintSeen);
+    await setSetting("page_hints_seen", [...seen].sort().join(","));
   }
   return getSettings();
 }

@@ -432,6 +432,18 @@ CREATE INDEX IF NOT EXISTS idx_loans_subcategory ON loans(subcategory_id);
 CREATE INDEX IF NOT EXISTS idx_net_worth_snapshots_owner ON net_worth_snapshots(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(user_id);
+
+-- A link to choose a new password, sent by email. Only the SHA-256 of its token is kept, as with
+-- sessions, so this table is no use to anyone who can read it. One use, then spent; thirty minutes,
+-- then dead. Goes with the person.
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_subcategories_owner ON subcategories(user_id);
 CREATE INDEX IF NOT EXISTS idx_subcategories_type ON subcategories(type_id);
 CREATE INDEX IF NOT EXISTS idx_transaction_links_owner ON transaction_links(user_id);
@@ -806,6 +818,7 @@ ALTER TABLE insurance_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lent_loans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lent_loan_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sign_in_failures ENABLE ROW LEVEL SECURITY;
+ALTER TABLE password_resets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE budget_lines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE category_types ENABLE ROW LEVEL SECURITY;
 ALTER TABLE entry_batches ENABLE ROW LEVEL SECURITY;
@@ -853,6 +866,7 @@ BEGIN
     JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
     WHERE c.relkind = 'r'
       AND c.relname <> 'sessions'
+      AND c.relname <> 'password_resets'
       AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'user_id' AND NOT a.attisdropped)
       AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)
   LOOP
@@ -876,6 +890,15 @@ BEGIN
   -- signed-in request cannot read which addresses have been tried.
   DROP POLICY IF EXISTS app_sign_in ON public.sign_in_failures;
   EXECUTE 'CREATE POLICY app_sign_in ON public.sign_in_failures FOR ALL TO finance_app USING ('
+    || unidentified || ') WITH CHECK (' || unidentified || ')';
+
+  -- Reset links are asked for and used by somebody who cannot sign in, so like the failures they
+  -- are reachable only before anybody is identified: a signed-in request cannot read them at all.
+  -- Granted here as well, because the role's grants were given once, to the tables of the day, and
+  -- a table created since is closed to it until somebody grants it.
+  EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.password_resets TO finance_app';
+  DROP POLICY IF EXISTS app_password_resets ON public.password_resets;
+  EXECUTE 'CREATE POLICY app_password_resets ON public.password_resets FOR ALL TO finance_app USING ('
     || unidentified || ') WITH CHECK (' || unidentified || ')';
 
   -- Facts about the installation rather than a person.
