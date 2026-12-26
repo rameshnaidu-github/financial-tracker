@@ -1234,6 +1234,7 @@ export const DEFAULT_HOLDING_GROUPING = "year";
 export const PAGE_HINT_PAGES = [
   "reports",
   "budgets",
+  "goals",
   "subscriptions",
   "insurance",
   "vacations",
@@ -1260,6 +1261,10 @@ export const updateSettingsSchema = z
     checklistDismissed: z.literal(true).optional(),
     /** A page's first-visit hint has been read; it is not shown again. */
     pageHintSeen: z.enum(PAGE_HINT_PAGES).optional(),
+    /** The month's summary by email on the 1st. On unless switched off. */
+    emailMonthly: z.boolean().optional(),
+    /** A reminder by email three days before each bill. On unless switched off. */
+    emailBills: z.boolean().optional(),
   })
   // Both became optional so either can be saved without the other; without this, an empty object
   // would be accepted and quietly change nothing.

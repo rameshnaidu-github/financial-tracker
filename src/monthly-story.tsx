@@ -12,6 +12,11 @@
  *
  * Every figure comes from the same endpoints the pages use (Overview for a month, the budget
  * plan, the transaction list, upcoming payments), so the story can never disagree with them.
+ *
+ * In the first week of January the story is December's, and it opens with the year: what came
+ * in and went out across twelve months, the month that kept the most, where the year's money
+ * went, what was invested and repaid, and how often it was all written down. Those figures come
+ * from the server's year in review, which adds up the same monthly report Reports shows.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -21,6 +26,7 @@ import { Api } from "./api";
 import { formatINRWhole, formatMonth, formatShortDate, todayISO } from "./format";
 import { RupeeMark } from "./money-art";
 import type { BudgetPlan, Overview, Transaction, UpcomingPayments } from "./types";
+import type { YearInReview } from "../shared/engagement.ts";
 
 const SEEN_KEY = "ft.story.seen";
 const SLIDE_MS = 6500;
@@ -70,7 +76,7 @@ export function StoryMark({ story, className = "" }: { story: ReturnType<typeof 
       type="button"
       className={`story-mark has-story${story.seen ? " is-seen" : ""} ${className}`.trim()}
       onClick={story.show}
-      aria-label={`${formatMonth(story.month)} in review${story.seen ? "" : ", new"}`}
+      aria-label={`${storyTitle(story.month)}${story.seen ? "" : ", new"}`}
     >
       <RupeeMark />
     </button>
@@ -83,7 +89,14 @@ type StoryData = {
   plan: BudgetPlan | null;
   transactions: Transaction[];
   upcoming: UpcomingPayments | null;
+  /** December's story only: the whole year, told first. */
+  year: YearInReview | null;
 };
+
+/** "December 2026 in review", or "2026 in review" when December's story opens with the year. */
+function storyTitle(month: string) {
+  return month.endsWith("-12") ? `${month.slice(0, 4)} in review` : `${formatMonth(month)} in review`;
+}
 
 function shiftMonth(month: string, by: number) {
   const date = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1 + by, 1);
@@ -137,6 +150,170 @@ function NetLine({ points, positive }: { points: number[]; positive: boolean }) 
 }
 
 type Slide = { key: string; label: string; body: ReactNode };
+
+/** Twelve bars, one a month: what was kept above the line, what was overspent below it. */
+function YearBars({ months, best }: { months: YearInReview["months"]; best: string | null }) {
+  const width = 320;
+  const height = 120;
+  const max = Math.max(1, ...months.map((month) => Math.abs(month.netPaise)));
+  const anyBelow = months.some((month) => month.netPaise < 0);
+  const zero = anyBelow ? height / 2 : height - 18;
+  const room = anyBelow ? height / 2 - 18 : height - 30;
+  const slot = width / 12;
+  return (
+    <svg className="story-bars" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <line className="story-line-zero" x1="0" x2={width} y1={zero} y2={zero} />
+      {months.map((month, index) => {
+        const size = Math.max((Math.abs(month.netPaise) / max) * room, month.netPaise === 0 ? 0 : 2);
+        const up = month.netPaise >= 0;
+        return (
+          <g key={month.month}>
+            <rect
+              className={`story-bar${up ? " is-in" : " is-out"}${month.month === best ? " is-best" : ""}`}
+              x={index * slot + slot * 0.18}
+              width={slot * 0.64}
+              y={up ? zero - size : zero}
+              height={size}
+              rx="2"
+            />
+            <text className="story-bar-label" x={index * slot + slot / 2} y={height - 3} textAnchor="middle">
+              {formatMonth(month.month).slice(0, 1)}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function buildYearSlides(review: YearInReview): Slide[] {
+  if (review.inflowPaise === 0 && review.outflowPaise === 0) return [];
+  const year = String(review.year);
+  const slides: Slide[] = [];
+  const kept = review.savingsRatePercent;
+  slides.push({
+    key: "year",
+    label: `${year} in review`,
+    body: (
+      <>
+        <p className={`story-figure ${review.netPaise >= 0 ? "amount-in" : "amount-out"}`}>{signed(review.netPaise)}</p>
+        <h2 className="story-headline">
+          {review.netPaise >= 0
+            ? kept !== null
+              ? <>Across {year} you kept <em className="amount-in">{kept}%</em> of what came in</>
+              : `More came in than went out in ${year}`
+            : <>In {year} <em className="amount-out">{formatINRWhole(-review.netPaise)}</em> more went out than came in</>}
+        </h2>
+        <p className="story-lead">
+          Money in {formatINRWhole(review.inflowPaise)} · Money out {formatINRWhole(review.outflowPaise)}
+        </p>
+        {review.bestMonth && (
+          <p className="story-meta">
+            Best month {monthName(review.bestMonth.month)}, {signed(review.bestMonth.netPaise)}
+            {review.toughestMonth && review.toughestMonth.month !== review.bestMonth.month
+              ? ` · toughest ${monthName(review.toughestMonth.month)}, ${signed(review.toughestMonth.netPaise)}`
+              : ""}
+          </p>
+        )}
+        <YearBars months={review.months} best={review.bestMonth?.month ?? null} />
+      </>
+    )
+  });
+
+  if (review.topSubTypes.length) {
+    slides.push({
+      key: "year-where",
+      label: `${year}: where it went`,
+      body: (
+        <>
+          <h2 className="story-headline">
+            <em>{formatINRWhole(review.spendingPaise)}</em> spent in {year}
+          </h2>
+          <p className="story-lead">The SubTypes that took the most of it.</p>
+          <ul className="story-list">
+            {review.topSubTypes.map((item) => (
+              <li key={item.name}>
+                <span>
+                  <i className="story-dot" style={{ background: item.color }} aria-hidden="true" />
+                  {item.name}
+                </span>
+                <strong>{formatINRWhole(item.amountPaise)}</strong>
+                <small>{item.share}% of spending</small>
+              </li>
+            ))}
+          </ul>
+        </>
+      )
+    });
+  }
+
+  const worth = review.netWorth;
+  const worthMoved = worth.startPaise !== null && worth.endPaise !== null ? worth.endPaise - worth.startPaise : null;
+  if (review.investedPaise > 0 || review.loanPrincipalRepaidPaise > 0 || worthMoved !== null) {
+    slides.push({
+      key: "year-built",
+      label: `${year}: what you built`,
+      body: (
+        <>
+          <h2 className="story-headline">What {year} added up to</h2>
+          <ul className="story-list">
+            {review.investedPaise > 0 && (
+              <li>
+                <span>Put into investments</span>
+                <strong className="amount-in">{formatINRWhole(review.investedPaise)}</strong>
+                <small>SIPs, FDs, gold and the rest</small>
+              </li>
+            )}
+            {review.loanPrincipalRepaidPaise > 0 && (
+              <li>
+                <span>Loans paid down</span>
+                <strong className="amount-in">{formatINRWhole(review.loanPrincipalRepaidPaise)}</strong>
+                <small>
+                  of principal{review.loanInterestPaidPaise > 0 ? `, plus ${formatINRWhole(review.loanInterestPaidPaise)} interest` : ""}
+                </small>
+              </li>
+            )}
+            {worthMoved !== null && worth.endMonth && worth.startMonth && (
+              <li>
+                <span>Net worth</span>
+                <strong className={worthMoved >= 0 ? "amount-in" : "amount-out"}>{signed(worthMoved)}</strong>
+                <small>
+                  {formatINRWhole(worth.startPaise ?? 0)} in {formatMonth(worth.startMonth)} to {formatINRWhole(worth.endPaise ?? 0)} in{" "}
+                  {formatMonth(worth.endMonth)}
+                </small>
+              </li>
+            )}
+          </ul>
+        </>
+      )
+    });
+  }
+
+  if (review.transactionCount > 0) {
+    slides.push({
+      key: "year-habit",
+      label: `${year}: the record`,
+      body: (
+        <>
+          <h2 className="story-headline">
+            <em>{review.transactionCount.toLocaleString("en-IN")}</em> entries, on {review.daysRecorded} days of {year}
+          </h2>
+          <p className="story-lead">Every figure in this story is only as good as that record. Next, December on its own.</p>
+          {review.biggest && (
+            <div className="story-earned">
+              <p className="story-meta">The biggest single payment</p>
+              <p className="story-figure-small">{formatINRWhole(review.biggest.amountPaise)}</p>
+              <p className="story-lead">
+                {review.biggest.label}, {formatShortDate(review.biggest.date)}
+              </p>
+            </div>
+          )}
+        </>
+      )
+    });
+  }
+  return slides;
+}
 
 function buildSlides(month: string, data: StoryData): Slide[] {
   const name = monthName(month);
@@ -352,10 +529,12 @@ export function MonthlyStory({ month, onClose }: { month: string; onClose: () =>
       Api.overview(undefined, shiftMonth(month, -1)),
       Api.budgetPlan(month).catch(() => null),
       Api.transactions({ from: `${month}-01`, to: lastDay(month), limit: 500 }),
-      Api.upcoming(30).catch(() => null)
+      Api.upcoming(30).catch(() => null),
+      /* The year is an opening, not the story: without it December is told as any month is. */
+      month.endsWith("-12") ? Api.yearInReview(Number(month.slice(0, 4))).catch(() => null) : Promise.resolve(null)
     ])
-      .then(([overview, previous, plan, transactions, upcoming]) => {
-        if (active) setData({ overview, previous, plan, transactions, upcoming });
+      .then(([overview, previous, plan, transactions, upcoming, year]) => {
+        if (active) setData({ overview, previous, plan, transactions, upcoming, year });
       })
       .catch(() => {
         if (active) setFailed(true);
@@ -365,7 +544,7 @@ export function MonthlyStory({ month, onClose }: { month: string; onClose: () =>
     };
   }, [month]);
 
-  const slides = data ? buildSlides(month, data) : [];
+  const slides = data ? [...(data.year ? buildYearSlides(data.year) : []), ...buildSlides(month, data)] : [];
   const count = slides.length;
 
   const next = useCallback(() => {
@@ -416,7 +595,7 @@ export function MonthlyStory({ month, onClose }: { month: string; onClose: () =>
         className={`story${paused ? " is-paused" : ""}`}
         role="dialog"
         aria-modal="true"
-        aria-label={`${formatMonth(month)} in review`}
+        aria-label={storyTitle(month)}
         onPointerDown={onPointerDown}
         onPointerUp={onPointerUp}
         onPointerCancel={() => {
@@ -441,13 +620,13 @@ export function MonthlyStory({ month, onClose }: { month: string; onClose: () =>
           <div className="story-slide" key={slide.key} aria-live="polite">
             <p className="story-chip">
               {slide.label}
-              {index === 0 && <> · 1–{Number(lastDay(month).slice(8, 10))} {monthName(month).slice(0, 3)}</>}
+              {slide.key === "net" && <> · 1–{Number(lastDay(month).slice(8, 10))} {monthName(month).slice(0, 3)}</>}
             </p>
             {slide.body}
           </div>
         ) : (
           <div className="story-slide">
-            <p className="story-chip">{formatMonth(month)} in review</p>
+            <p className="story-chip">{storyTitle(month)}</p>
             {failed ? (
               <h2 className="story-headline">The recap could not be loaded. Try again in a moment.</h2>
             ) : (

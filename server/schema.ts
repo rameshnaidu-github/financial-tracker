@@ -799,6 +799,27 @@ ALTER TABLE investment_payments ADD COLUMN IF NOT EXISTS quantity REAL;
 ALTER TABLE investment_payments DROP CONSTRAINT IF EXISTS investment_payments_quantity_check;
 ALTER TABLE investment_payments ADD CONSTRAINT investment_payments_quantity_check CHECK (quantity > 0);
 
+-- Savings goals: a target, an optional date, and what fills it -- a bank account's balance, an
+-- investment's value, or an amount the person types in. The link columns carry no foreign key on
+-- purpose: an account or holding deleted later leaves the goal standing on its typed amount, and a
+-- composite key with ON DELETE SET NULL would null the owner column too.
+CREATE TABLE IF NOT EXISTS savings_goals (
+  id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  target_paise BIGINT NOT NULL CHECK (target_paise > 0),
+  target_date TEXT,
+  account_id TEXT,
+  investment_id TEXT,
+  saved_paise BIGINT NOT NULL DEFAULT 0 CHECK (saved_paise >= 0),
+  created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  PRIMARY KEY (id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_savings_goals_owner ON savings_goals(user_id);
+ALTER TABLE savings_goals DROP CONSTRAINT IF EXISTS fk_savings_goals_owner;
+ALTER TABLE savings_goals ADD CONSTRAINT fk_savings_goals_owner FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+
 -- Deny by default to anyone who does not bypass row level security.
 --
 -- The application reaches this database over a Postgres connection as a role that bypasses
@@ -837,6 +858,7 @@ ALTER TABLE user_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE vacation_expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE vacations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE savings_goals ENABLE ROW LEVEL SECURITY;
 
 -- The policies for finance_app, the role row-level security applies to.
 --
@@ -897,6 +919,8 @@ BEGIN
   -- Granted here as well, because the role's grants were given once, to the tables of the day, and
   -- a table created since is closed to it until somebody grants it.
   EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.password_resets TO finance_app';
+  -- Tables added since the role's grants were given, for the same reason.
+  EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.savings_goals TO finance_app';
   DROP POLICY IF EXISTS app_password_resets ON public.password_resets;
   EXECUTE 'CREATE POLICY app_password_resets ON public.password_resets FOR ALL TO finance_app USING ('
     || unidentified || ') WITH CHECK (' || unidentified || ')';

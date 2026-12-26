@@ -319,7 +319,7 @@ function resendConfigured(): boolean {
  * Where the link in the email points. Never taken from the request: a forged Host header would
  * otherwise have the email carry somebody's reset token to a site of the forger's choosing.
  */
-function publicAppUrl(): string | undefined {
+export function publicAppUrl(): string | undefined {
   const configured = process.env.PUBLIC_APP_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
   const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();

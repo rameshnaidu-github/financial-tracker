@@ -29,10 +29,15 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Overview**: available cash on a seal that fills in as the month goes, card outstanding, outflow and inflow,
   the month's spending mix, budget guardrails, cashflow, net worth, asset allocation and an emergency-fund
   runway. A bell lists only what needs attention: a card near your own alert level, an EMI, bill, AutoPay or
-  premium due soon (and gone once it is paid), a policy about to lapse, transactions with no category.
+  premium due soon (and gone once it is paid), a policy about to lapse, transactions with no category, a budget
+  over or on course to go over, three days with nothing recorded (a tap opens Add transaction), and a payment
+  that repeats every month and could be tracked as an AutoPay.
+- **Milestones** on Overview, one at a time and once each: a loan past halfway, three quarters or paid off, net
+  worth past a round figure, every budget held last month, a goal reached. Put away on every device.
 - **Record** a spend from anywhere. On a phone it sits in the middle of the bottom bar. Add transaction opens
-  on your default account, suggests shops from your own history as you type, and can make a new SubType, such
-  as Silver, without leaving the form.
+  on your default account, suggests shops from your own history as you type (picking one brings back the
+  SubType it was last recorded under, if none is chosen yet), and can make a new SubType, such as Silver,
+  without leaving the form.
 - **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
   date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
   filters show, undo after delete, add again, and multi-select delete. Money out, Money in and Net above the
@@ -53,6 +58,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 
 - **Budget Planner**: monthly budgets per SubType with usage, a month-end projection and early warnings. A new
   month can copy last month's plan in one press; the offer shows only while some of last month's lines are missing.
+- **Goals**: a target, an optional date, and what fills it: a bank account's balance, an investment's value, or
+  an amount you update. Each says what a month gets you there; Overview shows the three closest to done.
 - **Reports**: inflow, outflow and savings, an outflow mix, per-Type breakdowns, week-, month- and year-on-year
   trends, and budget against actual for each SubType.
 - **Monthly report**: one month on three A4 pages, to print or save as a PDF from Profile. The four figures
@@ -62,7 +69,8 @@ is decided by a single environment variable, `DATABASE_URL`.
   insurance, and what falls due next month. Every transaction can follow as an appendix.
 - **AutoPay**: subscriptions that come out monthly, quarterly or yearly until an end date, paid from the
   account you choose, only when it can cover them, and never back-dated. A month calendar shows the day each
-  one leaves the bank: taken, still to come, or not taken.
+  one leaves the bank: taken, still to come, or not taken. A payment recorded by hand to the same place for three
+  months running is offered at the top of the page, ready to track.
 - **Insurance**: each policy's kind, number, dates, cadence and premium, paid by the same rules as AutoPay,
   with a warning on the card and in the bell before cover ends (30 days by default, set in Profile).
 - **Vacations**: tag a spend to a trip and it counts as normal spending while also adding up under the trip,
@@ -117,7 +125,13 @@ is decided by a single environment variable, `DATABASE_URL`.
   every redraw.
 - **Last month as a story**: from the 1st to the 7th, the ₹ logo wears a ring; tapping it plays a few slides on
   the month just ended (net against the month before, top categories, budget kept, the big spends, what is due
-  next). The ring goes grey once watched and disappears after the 7th.
+  next). The ring goes grey once watched and disappears after the 7th. In January the story opens with the
+  **year in review**: twelve months of money in and out, the best month, where the year went, what was invested
+  and repaid, and how much was recorded.
+- **Email**, where the site can send it: last month's summary on the 1st, and a reminder three days before each
+  bill, EMI, AutoPay or SIP. Each can be switched off in Profile.
+- **Add to Home Screen**: a web app manifest and icons in `public/icons/`, so the site installs on a phone or in
+  Chrome and opens without the browser bar.
 - A sign-in page that is one screen: a looping film of a morning desk with the form on it, and the intro film
   after sign-in, both made with Higgsfield and kept in `public/film/` and `public/intro.mp4`.
 - Automatic local backups, every 30 minutes and on shutdown.
@@ -305,6 +319,11 @@ adds a column needs no migration step.
 Forgot password at all. The link points at `PUBLIC_APP_URL` if you set it, otherwise at the project's production
 domain, and never at whatever address a request claims to come from. Locally, `FINANCE_MAIL_OUTBOX=<folder>` writes
 each email to that folder as a file instead of sending it.
+
+**The daily emails.** The monthly summary and bill reminders go out from `/api/cron/daily`, which `vercel.json`
+schedules for 08:00 India time. Set `CRON_SECRET` in Vercel (a long random string; Vercel sends it with each
+scheduled call) along with the two email settings above. Without `CRON_SECRET` the job refuses to run, and
+without email set up it runs and sends nothing.
 
 ## The iPhone app
 

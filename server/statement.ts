@@ -51,7 +51,7 @@ function localIsoDate(date: Date) {
 }
 
 /** A SubType's budget line is named "Expense / Groceries"; the report already says which Type. */
-function budgetName(line: { name: string; typeName: string }) {
+export function budgetName(line: { name: string; typeName: string }) {
   return line.name.startsWith(`${line.typeName} / `) ? line.name.slice(line.typeName.length + 3) : line.name;
 }
 

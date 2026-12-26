@@ -21,6 +21,10 @@ import {
 import { buildExport, exportFilename } from "./export.ts";
 import { isTrustedRequestOrigin, securityHeaders } from "./security.ts";
 import { getMonthlyStatement } from "./statement.ts";
+import { dismissRepeating, getNudges, getYearInReview, markMilestoneSeen } from "./engagement.ts";
+import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.ts";
+import { runDailyEmails } from "./email.ts";
+import { timingSafeEqual } from "node:crypto";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -162,7 +166,10 @@ const OPEN_PATHS = new Set([
   // A forgotten password is, by definition, asked about by somebody who cannot sign in.
   "/api/auth/options",
   "/api/auth/forgot",
-  "/api/auth/reset"
+  "/api/auth/reset",
+  // The daily job is called by the host's scheduler, which has no session. It checks the cron
+  // secret itself and refuses everything else.
+  "/api/cron/daily"
 ]);
 
 /**
@@ -752,6 +759,55 @@ app.get("/api/reports/monthly", async (request) => {
 app.get("/api/reports/statement", async (request) => {
   const query = request.query as { month?: string; appendix?: string };
   return getMonthlyStatement(blankToUndefined(query.month), { appendix: query.appendix === "1" });
+});
+
+/* The year in review: a whole year, from the same monthly report the pages use. */
+app.get("/api/reports/year", async (request) => {
+  const query = request.query as { year?: string };
+  return getYearInReview(blankToUndefined(query.year));
+});
+
+/* What the bell and Overview ring for beyond bills: budgets, a quiet week, repeating payments,
+   good news. One request, read on the same key the shell refreshes on. */
+app.get("/api/nudges", async () => getNudges());
+
+app.post("/api/nudges/seen", async (request) => markMilestoneSeen((request.body as { key?: unknown } | undefined)?.key));
+
+app.post("/api/nudges/dismiss", async (request) => dismissRepeating((request.body as { key?: unknown } | undefined)?.key));
+
+app.get("/api/goals", async () => listGoals());
+
+app.post("/api/goals", async (request, reply) => {
+  const goal = await createGoal(request.body as never);
+  return reply.status(201).send(goal);
+});
+
+app.patch("/api/goals/:id", async (request) => {
+  const params = request.params as { id: string };
+  return updateGoal(params.id, request.body as never);
+});
+
+app.delete("/api/goals/:id", async (request) => {
+  const params = request.params as { id: string };
+  return deleteGoal(params.id);
+});
+
+/*
+ * The daily job: the month's summary on the 1st and bill reminders, by email.
+ *
+ * Called once a day by the scheduler in vercel.json, which sends the CRON_SECRET set on the
+ * project as a bearer token. Without that secret configured the job cannot run at all, so the URL
+ * is never an open door for someone to make the site send mail.
+ */
+app.get("/api/cron/daily", async (request, reply) => {
+  const secret = process.env.CRON_SECRET?.trim();
+  if (!secret) return reply.status(503).send({ error: "The daily job is not set up on this site." });
+  const given = Buffer.from(String(request.headers.authorization ?? ""));
+  const expected = Buffer.from(`Bearer ${secret}`);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    return reply.status(401).send({ error: "Not allowed." });
+  }
+  return runDailyEmails();
 });
 
 app.get("/api/wealth", async (request) => {

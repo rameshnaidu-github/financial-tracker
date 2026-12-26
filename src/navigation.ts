@@ -11,6 +11,7 @@ export type Page =
   | "transactions"
   | "reports"
   | "budgets"
+  | "goals"
   | "accounts"
   | "loans"
   | "investments"
@@ -29,6 +30,7 @@ export const NAV_ORDER: Page[] = [
   "transactions",
   "reports",
   "budgets",
+  "goals",
   "subscriptions",
   "insurance",
   "vacations",
@@ -100,6 +102,7 @@ const mobileLabels: Record<Page, string> = {
   transactions: "Txns",
   reports: "Reports",
   budgets: "Budget",
+  goals: "Goals",
   accounts: "Accounts",
   loans: "Loan",
   investments: "Invest",

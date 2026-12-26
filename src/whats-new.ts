@@ -21,6 +21,19 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-27",
+    added: [
+      "Goals, under Plan: name what you are saving for, the amount and, if you like, the date you want it by. Link a bank account or an investment and the goal fills itself as money moves; link nothing and update the amount yourself. Each goal says how much a month gets you there, and Overview shows the three closest to done.",
+      "Two emails, once this site is set up to send email: on the 1st, last month in a few lines (what came in and went out, what stood out, how the budgets held), and a reminder three days before a card bill, an EMI, an AutoPay or a SIP is due. Both are on until you switch them off under Email in Profile, and each email says where to do that.",
+      "In the first week of January the story behind the ₹ logo opens with the whole year: what came in and went out across twelve months, the month that kept the most, where the money went, what you invested and paid down on loans, and how many entries you made. Then December, as any month.",
+      "The bell now says when a budget has gone over, or is on course to by the end of the month, and when nothing has been recorded for three days, with a tap that opens Add transaction.",
+      "A payment that has gone to the same place every month for three months running, around the same day and for about the same amount, is offered as an AutoPay, in the bell and at the top of AutoPay. Track as AutoPay fills the form in from it; Not a subscription puts it away for good.",
+      "Good news, once: Overview marks a loan past halfway, three quarters repaid or paid off, net worth past a round figure such as ₹10 lakh, every budget held last month, or a goal reached. Nice puts it away on every device.",
+      "Typing a shop you have recorded before, or picking it from the suggestions, now fills in the SubType you used for it last time, as long as you have not chosen one yourself.",
+      "The site can go on your home screen: Add to Home Screen on an iPhone, or Install in Chrome, gives it its own ₹ icon and opens it without the browser bar."
+    ]
+  },
+  {
     date: "2026-12-25",
     added: [
       "A new account now gets a short welcome tour: six stops that light up where to record a spend, Overview, Transactions, the planning and owning sections, and your profile, each with a line on what it is for. Skip it at any point, and take it again whenever you like from Take the tour again at the top of the FAQ.",

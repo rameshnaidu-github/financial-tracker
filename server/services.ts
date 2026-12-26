@@ -513,6 +513,12 @@ export async function updateAppSettings(input: UpdateSettingsInput) {
   if (parsed.checklistDismissed) {
     await setSetting("checklist", "0");
   }
+  if (parsed.emailMonthly !== undefined) {
+    await setSetting("email_monthly", parsed.emailMonthly ? "1" : "0");
+  }
+  if (parsed.emailBills !== undefined) {
+    await setSetting("email_bills", parsed.emailBills ? "1" : "0");
+  }
   if (parsed.pageHintSeen) {
     const seen = new Set(String((await getSettings()).page_hints_seen ?? "").split(",").filter(Boolean));
     seen.add(parsed.pageHintSeen);
@@ -3478,7 +3484,13 @@ export async function listScheduledPayments(from: string, to: string): Promise<S
  * Balance and outstanding adjustments are left out: the app names those itself, and offering
  * "Balance adjustment" to someone typing "B" would only be in the way.
  */
-export async function listMerchants(): Promise<Array<{ name: string; count: number }>> {
+/**
+ * Every merchant in the history, most used first, with the Type and SubType it was last recorded
+ * under -- so picking one in the entry form can bring its category back with it.
+ */
+export async function listMerchants(): Promise<
+  Array<{ name: string; count: number; typeId: string | null; subcategoryId: string | null }>
+> {
   const rows = asRecords<{ merchant: string; count: number }>(
     (await db
       .prepare(
@@ -3489,6 +3501,20 @@ export async function listMerchants(): Promise<Array<{ name: string; count: numb
       )
       .all(currentUserId()))
   );
+  /* The latest categorised row per merchant, case set aside. A split has no single SubType, so
+     only a plain categorised row counts. */
+  const latest = asRecords<{ merchant_key: string; type_id: string; subcategory_id: string }>(
+    (await db
+      .prepare(
+        `SELECT DISTINCT ON (LOWER(TRIM(merchant))) LOWER(TRIM(merchant)) AS merchant_key, type_id, subcategory_id
+         FROM transactions
+         WHERE user_id = ? AND merchant IS NOT NULL AND TRIM(merchant) <> '' AND kind <> 'adjustment'
+           AND status = 'categorized' AND type_id IS NOT NULL AND subcategory_id IS NOT NULL
+         ORDER BY LOWER(TRIM(merchant)), date DESC, created_at DESC`
+      )
+      .all(currentUserId()))
+  );
+  const lastCategory = new Map(latest.map((row) => [row.merchant_key, row]));
   const merged = new Map<string, { name: string; count: number; best: number }>();
   for (const row of rows) {
     const count = Number(row.count);
@@ -3500,10 +3526,13 @@ export async function listMerchants(): Promise<Array<{ name: string; count: numb
       if (count > entry.best) Object.assign(entry, { name: row.merchant, best: count });
     }
   }
-  return [...merged.values()]
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  return [...merged.entries()]
+    .sort(([, a], [, b]) => b.count - a.count || a.name.localeCompare(b.name))
     .slice(0, 2000)
-    .map(({ name, count }) => ({ name, count }));
+    .map(([key, { name, count }]) => {
+      const category = lastCategory.get(key);
+      return { name, count, typeId: category?.type_id ?? null, subcategoryId: category?.subcategory_id ?? null };
+    });
 }
 
 export async function listTransactions(query: TransactionQuery = {}): Promise<TransactionSummary[]> {
@@ -4089,7 +4118,7 @@ export type WealthSummary = {
   runwayMonths: number | null;
 };
 
-async function computeNetWorthNow() {
+export async function computeNetWorthNow() {
   /* Archived accounts stay out.
    *
    * The reverse was tried -- "archiving only hides", to match archived debt, which does keep

@@ -11,6 +11,10 @@
  * scrolls, and a list positioned inside it would be cut off at the dialog's edge or would push
  * the dialog to scroll; on the body it is placed against the field each time it opens and
  * follows it while the dialog scrolls.
+ *
+ * A merchant the history knows also brings back the Type and SubType it was last recorded under,
+ * through onRecognised, when one is picked or the name typed matches one exactly. The form decides
+ * whether to use it: it never overwrites a SubType already chosen.
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -20,9 +24,12 @@ import { matchStart, suggestMerchants, type MerchantCount } from "./merchant-sug
 /** The list's tallest, as set in the stylesheet, and the room it wants under the field. */
 const LIST_ROOM = 256;
 
+/** A past merchant, with the category it was last recorded under (null when never categorised). */
+export type KnownMerchant = MerchantCount & { typeId: string | null; subcategoryId: string | null };
+
 /** Fetched each time a form opens, so a merchant saved a minute ago is already on offer. */
 function useMerchants() {
-  const [merchants, setMerchants] = useState<MerchantCount[]>([]);
+  const [merchants, setMerchants] = useState<KnownMerchant[]>([]);
   useEffect(() => {
     let live = true;
     Api.merchants()
@@ -43,12 +50,15 @@ export function MerchantField({
   value,
   onChange,
   placeholder,
-  autoFocus
+  autoFocus,
+  onRecognised
 }: {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   autoFocus?: boolean;
+  /** A merchant from the history was picked or typed in full. */
+  onRecognised?: (merchant: KnownMerchant) => void;
 }) {
   const merchants = useMerchants();
   const input = useRef<HTMLInputElement>(null);
@@ -83,10 +93,19 @@ export function MerchantField({
     };
   }, [showing]);
 
+  function recognise(name: string) {
+    if (!onRecognised) return;
+    const key = name.trim().toLocaleLowerCase();
+    if (!key) return;
+    const known = merchants.find((merchant) => merchant.name.toLocaleLowerCase() === key);
+    if (known) onRecognised(known);
+  }
+
   function take(name: string) {
     onChange(name);
     setOpen(false);
     setActive(-1);
+    recognise(name);
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -146,6 +165,7 @@ export function MerchantField({
         onBlur={() => {
           setOpen(false);
           setActive(-1);
+          recognise(value);
         }}
         onKeyDown={onKeyDown}
       />

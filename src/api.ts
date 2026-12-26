@@ -1,5 +1,6 @@
 import type { CustomField, HoldingGrouping } from "../shared/finance.ts";
 import type { MonthlyStatement } from "../shared/statement.ts";
+import type { CreateGoalInput, Nudges, SavingsGoal, UpdateGoalInput, YearInReview } from "../shared/engagement.ts";
 import type {
   CardSpendHistory,
   Account,
@@ -174,7 +175,8 @@ export const Api = {
   profile: () => api<UserProfile>("/api/profile"),
   updateProfile: (body: Partial<UserProfile> & { currentPassword?: string }) =>
     api<UserProfile>("/api/profile", { method: "PATCH", body }),
-  merchants: () => api<Array<{ name: string; count: number }>>("/api/merchants"),
+  merchants: () =>
+    api<Array<{ name: string; count: number; typeId: string | null; subcategoryId: string | null }>>("/api/merchants"),
   updateSettings: (body: {
     cardUtilizationAlertPercent?: number;
     insuranceReminderDays?: number;
@@ -184,11 +186,24 @@ export const Api = {
     tourPending?: false;
     checklistDismissed?: true;
     pageHintSeen?: string;
+    emailMonthly?: boolean;
+    emailBills?: boolean;
   }) =>
     api<Record<string, string>>("/api/settings", { method: "PATCH", body }),
   /** One month's report, every figure finished on the server; the transactions only when asked for. */
   statement: (month: string, appendix: boolean) =>
     api<MonthlyStatement>(`/api/reports/statement?${new URLSearchParams({ month, ...(appendix ? { appendix: "1" } : {}) })}`),
+  /** A whole year, from the same monthly report the pages use. With no year, the one just ended. */
+  yearInReview: (year?: number) =>
+    api<YearInReview>(`/api/reports/year${year ? `?${new URLSearchParams({ year: String(year) })}` : ""}`),
+  /** What the bell and Overview ring for beyond bills. */
+  nudges: () => api<Nudges>("/api/nudges"),
+  milestoneSeen: (key: string) => api<{ seen: string }>("/api/nudges/seen", { method: "POST", body: { key } }),
+  dismissRepeating: (key: string) => api<{ dismissed: string }>("/api/nudges/dismiss", { method: "POST", body: { key } }),
+  goals: () => api<SavingsGoal[]>("/api/goals"),
+  createGoal: (body: CreateGoalInput) => api<SavingsGoal>("/api/goals", { method: "POST", body }),
+  updateGoal: (id: string, body: UpdateGoalInput) => api<SavingsGoal>(`/api/goals/${id}`, { method: "PATCH", body }),
+  deleteGoal: (id: string) => api<{ deleted: true }>(`/api/goals/${id}`, { method: "DELETE" }),
   wealth: (accountId?: string) =>
     api<WealthSummary>(`/api/wealth${accountId ? `?${new URLSearchParams({ accountId })}` : ""}`),
   upcoming: (windowDays = 7) =>

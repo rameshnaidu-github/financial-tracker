@@ -8,6 +8,14 @@
     <meta name="theme-color" content="#f7f7f3" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#141514" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Add to Home Screen: the manifest for Android and desktop Chrome, the touch icon and the
+         web-app metas for an iPhone, which reads those instead. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Finance" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   </head>
   <body>
     <div id="root"></div>
