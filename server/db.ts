@@ -629,6 +629,14 @@ const PER_PERSON_SETTINGS = new Set<string>([
   "checklist",
   "page_hints",
   "page_hints_seen",
+  // The two emails, each "0" once switched off, and what each last sent so nothing goes twice.
+  "email_monthly",
+  "email_bills",
+  "email_sent_monthly",
+  "email_sent_bills",
+  // Good news already shown, and repeating payments waved away as not being an AutoPay.
+  "milestones_seen",
+  "repeating_dismissed",
   // Preferences, which were missing from this list and so were written to app_settings, where
   // every account reads them: one person turning simple mode on turned it on for everybody.
   ...MOVED_TO_PER_PERSON,

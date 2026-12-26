@@ -15,9 +15,10 @@ import {
   policyExpiryLabel
 } from "../shared/finance.ts";
 import { customFieldReminders, type RemindableRecord } from "./custom-fields.ts";
-import { formatINRWhole } from "./format.ts";
+import { formatINRWhole, ordinalDay } from "./format.ts";
 import type { Page } from "./navigation.ts";
 import type { Account, AutopaySubscription, InsurancePolicy, Loan } from "./types.ts";
+import type { NudgeBudget, RepeatingPayment } from "../shared/engagement.ts";
 
 /** How much of its limit a card is using, as a whole percent. A card with no limit uses none. */
 export function cardUsagePercent(account: Account): number {
@@ -49,7 +50,27 @@ export type AttentionItem = {
   detail: string;
   page: Page;
   tone: "warning" | "danger" | "neutral";
+  /** Pressed, it opens the entry form rather than a page. */
+  action?: "record";
 };
+
+/** Whole days from one date to a later one. */
+function daysFrom(fromIso: string, toIso: string) {
+  const [fy, fm, fd] = fromIso.split("-").map(Number);
+  const [ty, tm, td] = toIso.split("-").map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
+}
+
+/** "Monday" within the week, "12 Dec" before that. */
+function sinceLabel(isoDate: string, today: string) {
+  const date = new Date(`${isoDate}T00:00:00`);
+  return daysFrom(isoDate, today) < 7
+    ? date.toLocaleDateString("en-IN", { weekday: "long" })
+    : date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+}
+
+/** Three days with nothing recorded is when the month's figures start to drift from the truth. */
+export const QUIET_DAYS = 3;
 
 /**
  * What actually needs attention, in the order it deserves it.
@@ -59,10 +80,13 @@ export type AttentionItem = {
  * true of the data or absent entirely. Nothing needing attention produces nothing, and the
  * control says so rather than showing an empty tray.
  *
- * Three conditions, each one the owner can act on today:
+ * Each condition is one the owner can act on today:
  *   - transactions with no category, which quietly fall out of every report and budget
  *   - a bill due in the next week: a card's payment, a loan's instalment, a subscription's debit
  *   - a card past the utilisation the owner themselves set as the line
+ *   - a budget line over its limit, or on course to be by the month's end
+ *   - three days with nothing recorded, while there is a history to keep up
+ *   - a payment that has gone out every month and could be an AutoPay
  *
  * `today` is passed rather than read, so the same data gives the same answer on any day a test
  * cares to ask about.
@@ -76,6 +100,9 @@ export function attentionItems({
   cardAlertPercent,
   insuranceReminderDays = INSURANCE_REMINDER_DEFAULT_DAYS,
   remindable = [],
+  budget = [],
+  lastRecordedOn = null,
+  repeating = [],
   today
 }: {
   accounts: Account[];
@@ -87,6 +114,12 @@ export function attentionItems({
   insuranceReminderDays?: number;
   /** Records whose own dated fields can ask for a reminder: policies, accounts, loans, trips. */
   remindable?: RemindableRecord[];
+  /** Budget lines over, or on course to go over, as the server worked them out. */
+  budget?: NudgeBudget[];
+  /** The day the person last recorded something themselves. Null when nothing ever was. */
+  lastRecordedOn?: string | null;
+  /** Payments that keep repeating and could be AutoPay. */
+  repeating?: RepeatingPayment[];
   today: string;
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -203,6 +236,52 @@ export function attentionItems({
       detail: `Your alert is set at ${cardAlertPercent}%.`,
       page: "accounts",
       tone: used >= 90 ? "danger" : "warning"
+    });
+  }
+
+  for (const line of budget) {
+    const over = line.actualPaise - line.amountPaise;
+    items.push(
+      line.status === "over"
+        ? {
+            id: `budget-${line.id}`,
+            label: `${line.name} is ${formatINRWhole(over)} over budget`,
+            detail: `${formatINRWhole(line.actualPaise)} spent of ${formatINRWhole(line.amountPaise)} this month.`,
+            page: "budgets",
+            tone: "danger"
+          }
+        : {
+            id: `budget-${line.id}`,
+            label: `${line.name} is on course to go over`,
+            detail: `${formatINRWhole(line.actualPaise)} of ${formatINRWhole(line.amountPaise)} spent, heading for ${formatINRWhole(
+              line.projectedPaise
+            )}.`,
+            page: "budgets",
+            tone: "warning"
+          }
+    );
+  }
+
+  /* Only for somebody who has been recording: a new account has the getting-started list for
+     that, and a nudge about a habit never formed is nagging. */
+  if (lastRecordedOn && daysFrom(lastRecordedOn, today) >= QUIET_DAYS) {
+    items.push({
+      id: "quiet",
+      label: `Nothing recorded since ${sinceLabel(lastRecordedOn, today)}`,
+      detail: "Anything to add? Every total in the app is only as good as what is in it.",
+      page: "transactions",
+      tone: "neutral",
+      action: "record"
+    });
+  }
+
+  for (const payment of repeating) {
+    items.push({
+      id: `repeat-${payment.key}`,
+      label: `${payment.merchant} looks like a monthly payment`,
+      detail: `${formatINRWhole(payment.amountPaise)} around the ${ordinalDay(payment.dayOfMonth)}, ${payment.months} months running. Track it as an AutoPay?`,
+      page: "subscriptions",
+      tone: "neutral"
     });
   }
 

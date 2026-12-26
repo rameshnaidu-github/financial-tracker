@@ -150,6 +150,7 @@ export function GettingStarted({
 export const PAGE_HINTS: Record<PageHintPage, string> = {
   reports: "Reports turns what you have recorded into months and categories. Pick a period at the top to compare.",
   budgets: "Give each category a monthly limit. The planner tracks your spending against it and warns you before you go over.",
+  goals: "Name what you are saving for and by when. Link a bank account or an investment and the goal fills itself.",
   subscriptions: "Add anything that leaves on its own, like rent, SIPs or Netflix. Each shows up on the day it is due.",
   insurance: "Keep each policy with its premium and renewal date, and get a reminder before it lapses.",
   vacations: "Make a trip, then record its spends against it to see what it really cost.",

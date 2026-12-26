@@ -1992,7 +1992,7 @@
 /* AutoPay and Insurance are lists of one thing, so they are set as a sheet: what it is, what
    it costs or when it ends, and how it stands, each in a column of its own. */
 @media (min-width: 1121px) {
-  .page-grid > .account-group .accounts-grid:not(:has(.vacation-card)) {
+  .page-grid > .account-group .accounts-grid:not(:has(.vacation-card, .goal-card)) {
     display: block;
     border: 1px solid var(--line);
     border-radius: var(--r-card);
@@ -2000,7 +2000,7 @@
     overflow: hidden;
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) {
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 260px;
     gap: 16px 32px;
     align-items: center;
@@ -2014,24 +2014,24 @@
     border-top: 1px solid var(--line);
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) > .loan-card-header {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) > .loan-card-header {
     display: contents;
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) .loan-card-quick {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) .loan-card-quick {
     order: 1;
     grid-template-columns: auto minmax(0, 1fr);
     column-gap: 16px;
     align-items: baseline;
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) .loan-card-quick span {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) .loan-card-quick span {
     grid-column: 1;
     font-size: 13px;
     line-height: 18px;
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) .loan-card-quick strong {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) .loan-card-quick strong {
     grid-column: 1;
     font-size: 20px;
     font-weight: 450;
@@ -2039,7 +2039,7 @@
     letter-spacing: 0;
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) .loan-card-quick small {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) .loan-card-quick small {
     grid-row: 2;
     grid-column: 2;
     text-align: left;
@@ -2051,7 +2051,7 @@
     margin: 0;
   }
 
-  .page-grid > .account-group .loan-card:not(.vacation-card) > :not(.loan-card-header, .loan-card-quick) {
+  .page-grid > .account-group .loan-card:not(.vacation-card, .goal-card) > :not(.loan-card-header, .loan-card-quick) {
     order: 3;
     grid-column: 1 / -1;
   }
@@ -2485,4 +2485,264 @@ form.delete-account-row .password-actions {
   color: var(--text);
   font-size: 15px;
   line-height: 22px;
+}
+
+/* ---------- Goals ----------
+ *
+ * A goal card is a trip card's shape -- a name, the figure, one bar -- and stays a card on a
+ * wide screen rather than becoming a sheet row: what matters is how far along each one is, and
+ * a bar needs the width a card gives it.
+ */
+.goal-percent {
+  font-size: 24px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-figures {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-figures strong {
+  font-size: 20px;
+  font-weight: 450;
+}
+
+.goal-figures span {
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.goal-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 3px;
+  background-color: var(--track);
+  overflow: hidden;
+}
+
+.goal-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 3px;
+  border-radius: 3px;
+  background-color: var(--accent);
+  transform-origin: left center;
+  animation: fill-in 640ms var(--ease) 120ms both;
+}
+
+.goal-bar.reached span {
+  background-color: var(--positive);
+}
+
+.goal-pace {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.goal-pace.overdue,
+.goals-glance small.overdue {
+  color: var(--warning);
+}
+
+.skeleton-card {
+  min-height: 188px;
+  background: linear-gradient(90deg, var(--raised) 0%, var(--card) 45%, var(--raised) 90%);
+  background-size: 220% 100%;
+  animation: shimmer 1.4s var(--ease) infinite;
+}
+
+/* Overview's glance: up to three goals, each a row you can press to open the page. */
+.goals-glance {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background-color: var(--card);
+  padding: 8px;
+}
+
+.goals-glance-row {
+  display: grid;
+  gap: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  padding: 12px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.goals-glance-row:hover {
+  background-color: var(--raised);
+}
+
+.goals-glance-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.goals-glance-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.goals-glance-head strong {
+  font-weight: 500;
+}
+
+.goals-glance-head span {
+  color: var(--text-2);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.goals-glance small {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.goals-glance-more {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 4px 12px 8px;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+/* ---------- Good news, once ---------- */
+.milestone-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background-color: var(--card);
+  padding: 16px 16px 16px 20px;
+  animation: rise var(--enter) var(--ease) both;
+}
+
+.milestone-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background-color: var(--raised);
+  color: var(--positive);
+}
+
+.milestone-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.milestone-text strong {
+  font-weight: 500;
+}
+
+.milestone-text span {
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.milestone-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+/* ---------- Payments that look like AutoPay ---------- */
+.repeating-list {
+  display: grid;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background-color: var(--card);
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+}
+
+.repeating-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.repeating-row + .repeating-row {
+  border-top: 1px solid var(--line);
+}
+
+.repeating-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.repeating-text strong {
+  font-weight: 500;
+}
+
+.repeating-text span {
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.repeating-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.settings-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 24px;
+}
+
+.settings-note .ui-icon {
+  flex: none;
+  margin-top: 3px;
+}
+
+@media (max-width: 720px) {
+  .milestone-card,
+  .repeating-row {
+    flex-wrap: wrap;
+  }
+
+  .milestone-actions,
+  .repeating-actions {
+    width: 100%;
+  }
+
+  .milestone-actions > button,
+  .repeating-actions > button {
+    flex: 1;
+  }
 }

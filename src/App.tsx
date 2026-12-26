@@ -17,6 +17,7 @@ import {
   Eye,
   EyeSlash,
   FileSpreadsheet,
+  Flag,
   Home,
   Info,
   Landmark,
@@ -108,6 +109,7 @@ import { leaveOnUnmount, markArrival, prefersReducedMotion, useCountUp, useExitR
 import { MonthlyStory, StoryMark, useMonthlyStory } from "./monthly-story";
 import { MonthlyReportPrint, defaultReportMonth, monthLabel, reportMonthOptions } from "./monthly-report";
 import type { MonthlyStatement } from "../shared/statement.ts";
+import type { Milestone, Nudges, RepeatingPayment, SavingsGoal } from "../shared/engagement.ts";
 import { INFLOW_BEHAVIORS } from "./report-cashflow";
 import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
 import { Disti } from "./disti";
@@ -261,6 +263,7 @@ const navItems: Array<{ page: Page; label: string; icon: typeof Home; group?: Na
   { page: "transactions", label: "Transactions", icon: ArrowDownUp, group: "Daily" },
   { page: "reports", label: "Reports", icon: BarChart3, group: "Daily" },
   { page: "budgets", label: "Budget Planner", icon: Target, group: "Plan" },
+  { page: "goals", label: "Goals", icon: PiggyBank, group: "Plan" },
   { page: "subscriptions", label: "AutoPay", icon: CalendarClock, group: "Plan" },
   { page: "insurance", label: "Insurance", icon: ShieldCheck, group: "Plan" },
   { page: "vacations", label: "Vacations", icon: Plane, group: "Plan" },
@@ -395,7 +398,16 @@ export function initialsOf(name: string, email: string): string {
  * It closes on Escape, on a click outside it, and on going somewhere, which is every way out a
  * small popover needs. It is not a dialog: it traps nothing and holds nothing still behind it.
  */
-export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (page: Page) => void }) {
+export function AttentionMenu({
+  items,
+  onGo,
+  onRecord
+}: {
+  items: AttentionItem[];
+  onGo: (page: Page) => void;
+  /** For an item that asks for an entry rather than a page: the quiet-week nudge. */
+  onRecord?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
@@ -493,7 +505,8 @@ export function AttentionMenu({ items, onGo }: { items: AttentionItem[]; onGo: (
                     className={`attention-item tone-${item.tone}`}
                     onClick={() => {
                       setOpen(false);
-                      onGo(item.page);
+                      if (item.action === "record" && onRecord) onRecord();
+                      else onGo(item.page);
                     }}
                   >
                     <strong>{item.label}</strong>
@@ -701,6 +714,7 @@ const NAV_GROUPS: NavGroup[] = ["Daily", "Plan", "Own & owe", "Setup"];
  */
 const PAGES_WITH_OWN_HEADER: Page[] = [
   "budgets",
+  "goals",
   "accounts",
   "transactions",
   "loans",
@@ -799,6 +813,7 @@ const pagePaths: Record<Page, string> = {
   transactions: "/transactions",
   reports: "/reports",
   budgets: "/budgets",
+  goals: "/goals",
   accounts: "/accounts",
   loans: "/loans",
   investments: "/investments",
@@ -1393,6 +1408,50 @@ export default function App() {
     };
   }, [signedIn, refreshKey]);
 
+  /*
+   * What the bell and Overview ring for beyond bills: a budget going over, a quiet week, a
+   * payment that keeps repeating, good news. Read on the same key as the figures above, so
+   * recording a spend that tips a budget over rings the bell at once. A failure leaves them out
+   * rather than wrong.
+   */
+  const [nudges, setNudges] = useState<Nudges | null>(null);
+  useEffect(() => {
+    if (signedIn === false) return;
+    let cancelled = false;
+    Api.nudges()
+      .then((next) => {
+        if (!cancelled) setNudges(next);
+      })
+      .catch(() => {
+        if (!cancelled) setNudges(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, refreshKey]);
+
+  /* Puts a milestone away for good, on every device, then reads the nudges again: the server
+     knows which smaller ones it outranks and puts those away with it. */
+  const markMilestoneSeen = useCallback(async (key: string) => {
+    setNudges((current) => (current ? { ...current, milestones: current.milestones.filter((item) => item.key !== key) } : current));
+    try {
+      await Api.milestoneSeen(key);
+      setNudges(await Api.nudges());
+    } catch {
+      /* Shown again next time rather than lost: nothing here is worth an error message. */
+    }
+  }, []);
+
+  /* "Not a subscription": never offered again, on any device. */
+  const dismissRepeating = useCallback(async (key: string) => {
+    setNudges((current) => (current ? { ...current, repeating: current.repeating.filter((item) => item.key !== key) } : current));
+    try {
+      await Api.dismissRepeating(key);
+    } catch {
+      /* Offered again next time rather than lost. */
+    }
+  }, []);
+
   /* What each section is waiting on. Only counts the application can account for, and only
      where the count is not zero -- SidebarNav drops a falsy one rather than drawing a nought. */
   const sidebarBadges: Partial<Record<Page, number>> = shellOverview
@@ -1415,6 +1474,24 @@ export default function App() {
   }, []);
 
   const canOpen = useCallback((page: Page) => pageAllowedIn(page, simpleMode), [simpleMode]);
+
+  const saveEmailSetting = useCallback(
+    async (change: { emailMonthly?: boolean; emailBills?: boolean }) => {
+      try {
+        const settings = await Api.updateSettings(change);
+        setBootstrap((current) => (current ? { ...current, settings } : current));
+        const on = change.emailMonthly ?? change.emailBills;
+        showNotice(
+          change.emailMonthly !== undefined
+            ? on ? "Monthly summary email on." : "Monthly summary email off."
+            : on ? "Bill reminder emails on." : "Bill reminder emails off."
+        );
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : "Could not save the setting.");
+      }
+    },
+    [showNotice]
+  );
 
   const saveSimpleMode = useCallback(
     async (next: boolean) => {
@@ -1459,6 +1536,10 @@ export default function App() {
     cardAlertPercent,
     insuranceReminderDays,
     remindable: attentionRemindable,
+    budget: nudges?.budget ?? [],
+    lastRecordedOn: nudges?.lastRecordedOn ?? null,
+    /* AutoPay is not a section in simple mode, so an offer to track one there has nowhere to go. */
+    repeating: simpleMode ? [] : nudges?.repeating ?? [],
     today: todayISO()
   });
 
@@ -1725,6 +1806,8 @@ export default function App() {
                       refreshKey={refreshKey}
                       onNavigate={navigate}
                       canOpen={canOpen}
+                      milestone={nudges?.milestones.find((item) => item.page === "overview" || canOpen(item.page)) ?? null}
+                      onMilestoneSeen={markMilestoneSeen}
                     />
         );
       case "transactions":
@@ -1812,6 +1895,17 @@ export default function App() {
             requestConfirm={requestConfirm}
           />
         );
+      case "goals":
+        return (
+          <GoalsPage
+            accounts={activeAccounts}
+            investments={investments}
+            refreshKey={refreshKey}
+            refresh={refresh}
+            showNotice={showNotice}
+            requestConfirm={requestConfirm}
+          />
+        );
       case "vacations":
         return (
         <VacationsPage
@@ -1826,6 +1920,8 @@ export default function App() {
         <SubscriptionsPage
                       subscriptions={subscriptions}
                       accounts={activeAccounts}
+                      repeating={nudges?.repeating ?? []}
+                      onDismissRepeating={dismissRepeating}
                       refresh={refresh}
                       showNotice={showNotice}
                       requestConfirm={requestConfirm}
@@ -1900,6 +1996,7 @@ export default function App() {
                       simpleMode={simpleMode}
                       onSaveHoldingGrouping={saveHoldingGrouping}
                       onSaveSimpleMode={saveSimpleMode}
+                      onSaveEmailSetting={saveEmailSetting}
                       reportMonth={reportMonth}
                       onReportMonthChange={setReportMonth}
                       reportAppendix={reportAppendix}
@@ -2008,7 +2105,7 @@ export default function App() {
               </button>
             )}
 
-            <AttentionMenu items={attention} onGo={(page) => navigate(page)} />
+            <AttentionMenu items={attention} onGo={(page) => navigate(page)} onRecord={requestRecord} />
 
             <TopbarCalculator />
 
@@ -2142,11 +2239,16 @@ function OverviewPage({
   refreshKey,
   cardAlertPercent,
   onNavigate,
-  canOpen
+  canOpen,
+  milestone,
+  onMilestoneSeen
 }: {
   selectedAccountId: string;
   selectedAccount?: Account;
   refreshKey: number;
+  /** The one piece of good news not yet seen, or null. */
+  milestone: Milestone | null;
+  onMilestoneSeen: (key: string) => void;
   /** Where the owner asked to be warned about a card, drawn on each card's bar. */
   cardAlertPercent: number;
   onNavigate: Navigate;
@@ -2166,6 +2268,21 @@ function OverviewPage({
      other two requests. */
   const [wealthRetry, setWealthRetry] = useState(0);
   const [planRetry, setPlanRetry] = useState(0);
+  const goalsOpen = canOpen("goals");
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  useEffect(() => {
+    if (!goalsOpen) return;
+    let cancelled = false;
+    Api.goals()
+      .then((next) => {
+        if (!cancelled) setGoals(next);
+      })
+      /* The glance is extra: without it the page is the page it was. */
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [goalsOpen, refreshKey]);
 
   useEffect(() => {
     setLoading(true);
@@ -2291,6 +2408,14 @@ function OverviewPage({
             Review
           </button>
         </div>
+      )}
+
+      {milestone && (
+        <MilestoneCard
+          milestone={milestone}
+          onSee={milestone.page !== "overview" && canOpen(milestone.page) ? () => onNavigate(milestone.page) : undefined}
+          onSeen={() => onMilestoneSeen(milestone.key)}
+        />
       )}
 
       {/* The one raised surface on the page: what you can spend, then how the month is moving. */}
@@ -2498,6 +2623,11 @@ function OverviewPage({
           </Panel>
         </div>
       </OverviewBand>
+      {goalsOpen && goals.length > 0 && (
+        <OverviewBand title="Goals" detail={`${goals.filter((goal) => goal.reached).length} of ${goals.length} reached`}>
+          <GoalsGlance goals={goals} onOpen={() => onNavigate("goals")} />
+        </OverviewBand>
+      )}
       {/*
         * A band of its own, because what a card is owing right now is a daily question and the
         * two panels above are a monthly one. Separating them is what lets the phone put this
@@ -2517,6 +2647,63 @@ function OverviewPage({
           </div>
         )}
       </OverviewBand>
+    </div>
+  );
+}
+
+/**
+ * Good news, once: a loan past halfway, net worth past a round figure, every budget held, a goal
+ * reached. One at a time and quiet -- a card that shouts every visit stops being read -- and put
+ * away for good, on every device, by the person saying they have seen it.
+ */
+function MilestoneCard({ milestone, onSee, onSeen }: { milestone: Milestone; onSee?: () => void; onSeen: () => void }) {
+  return (
+    <section className="milestone-card" aria-label="Good news">
+      <span className="milestone-mark" aria-hidden="true">
+        <Flag size={16} />
+      </span>
+      <div className="milestone-text">
+        <strong>{milestone.title}</strong>
+        <span>{milestone.detail}</span>
+      </div>
+      <div className="milestone-actions">
+        {onSee && (
+          <button type="button" className="secondary-action" onClick={onSee}>
+            See it
+          </button>
+        )}
+        <button type="button" className="primary-action" onClick={onSeen}>
+          Nice
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** Overview's look at the goals: the three nearest to done that are not done, then any reached. */
+function GoalsGlance({ goals, onOpen }: { goals: SavingsGoal[]; onOpen: () => void }) {
+  const shown = [...goals]
+    .sort((a, b) => Number(a.reached) - Number(b.reached) || b.percent - a.percent)
+    .slice(0, 3);
+  return (
+    <div className="goals-glance">
+      {shown.map((goal) => (
+        <button type="button" key={goal.id} className="goals-glance-row" onClick={onOpen}>
+          <span className="goals-glance-head">
+            <strong>{goal.name}</strong>
+            <span>
+              {formatINRWhole(goal.progressPaise)} of {formatINRWhole(goal.targetPaise)}
+            </span>
+          </span>
+          <GoalProgress goal={goal} />
+          <small className={goal.overdue ? "overdue" : undefined}>{goalPaceLabel(goal)}</small>
+        </button>
+      ))}
+      {goals.length > shown.length && (
+        <button type="button" className="link-button goals-glance-more" onClick={onOpen}>
+          All {goals.length} goals
+        </button>
+      )}
     </div>
   );
 }
@@ -3245,6 +3432,18 @@ function TransactionEntryForm({
           value={form.merchant}
           onChange={(merchant) => setForm((current) => ({ ...current, merchant }))}
           placeholder="DMart, PVR, unknown..."
+          /* A merchant seen before brings back the SubType it was last recorded under -- only
+             into an empty SubType, only within the Type already chosen, and only one that still
+             exists. Anything the person picked themselves stays as they picked it. */
+          onRecognised={(merchant) =>
+            setForm((current) => {
+              if (current.subcategoryId || !merchant.subcategoryId || merchant.typeId !== current.typeId) return current;
+              const type = categoryTypes.find((item) => item.id === current.typeId);
+              if (!type || (type.behavior !== "expense" && type.behavior !== "income")) return current;
+              if (!type.subcategories.some((sub) => sub.id === merchant.subcategoryId)) return current;
+              return { ...current, subcategoryId: merchant.subcategoryId };
+            })
+          }
         />
       </label>
       <label>
@@ -10404,6 +10603,385 @@ function VacationForm({
   );
 }
 
+/* ---------- Goals ----------
+ *
+ * Something being saved for, with a target and, if the person gives one, a date. What fills it is
+ * one of three things: a bank account's balance (a savings account kept for the purpose), an
+ * investment's value (a fund put aside for a house), or a figure the person types in and updates.
+ * The first two move by themselves as money is recorded, which is the point: a goal nobody has to
+ * keep up is one that stays true.
+ */
+function goalSourceLabel(goal: SavingsGoal) {
+  if (goal.source === "account") return `Follows ${goal.accountName ?? "a bank account"}`;
+  if (goal.source === "investment") return `Follows ${goal.investmentName ?? "an investment"}`;
+  return "The amount you update";
+}
+
+function goalPaceLabel(goal: SavingsGoal) {
+  if (goal.reached) return "Reached";
+  const left = goal.targetPaise - goal.progressPaise;
+  if (!goal.targetDate) return `${formatINRWhole(left)} to go`;
+  if (goal.overdue) return `${formatINRWhole(left)} to go, and ${formatDateWithYear(goal.targetDate)} has passed`;
+  return goal.monthlyNeededPaise
+    ? `${formatINRWhole(goal.monthlyNeededPaise)} a month gets you there by ${formatDateWithYear(goal.targetDate)}`
+    : `${formatINRWhole(left)} to go by ${formatDateWithYear(goal.targetDate)}`;
+}
+
+function GoalsPage({
+  accounts,
+  investments,
+  refreshKey,
+  refresh,
+  showNotice,
+  requestConfirm
+}: {
+  accounts: Account[];
+  investments: Investment[];
+  refreshKey: number;
+  refresh: () => Promise<void>;
+  showNotice: (message: string) => void;
+  requestConfirm: (request: ConfirmRequest) => void;
+}) {
+  const [goals, setGoals] = useState<SavingsGoal[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [editing, setEditing] = useState<SavingsGoal | null>(null);
+  const [adding, setAdding] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setGoals(await Api.goals());
+      setLoadError("");
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not load your goals.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshKey]);
+
+  const list = goals ?? [];
+  const open = list.filter((goal) => !goal.reached);
+  const reached = list.filter((goal) => goal.reached);
+  const savedPaise = list.reduce((sum, goal) => sum + Math.min(goal.progressPaise, goal.targetPaise), 0);
+  const toGoPaise = open.reduce((sum, goal) => sum + Math.max(goal.targetPaise - goal.progressPaise, 0), 0);
+  const monthlyPaise = open.reduce((sum, goal) => sum + (goal.overdue ? 0 : goal.monthlyNeededPaise ?? 0), 0);
+
+  async function saved(message: string) {
+    setAdding(false);
+    setEditing(null);
+    await load();
+    /* The milestone for a goal reached comes from the server's nudges, which the shell reads on
+       the refresh key. */
+    await refresh();
+    showNotice(message);
+  }
+
+  function remove(goal: SavingsGoal) {
+    requestConfirm({
+      message: "Remove this goal?",
+      detail: `${goal.name} will be removed. No money moves: the account or investment it follows is left as it is.`,
+      confirmLabel: "Remove",
+      tone: "danger",
+      onConfirm: async () => {
+        try {
+          await Api.deleteGoal(goal.id);
+          await saved("Goal removed.");
+        } catch (err) {
+          showNotice(err instanceof Error ? err.message : "Could not remove the goal.");
+        }
+      }
+    });
+  }
+
+  return (
+    <div className="page-grid loans-page goals-page">
+      <PageHeader
+        title="Goals"
+        actions={
+          <button type="button" className="primary-action" onClick={() => setAdding(true)}>
+            <Plus size={17} />
+            Add goal
+          </button>
+        }
+      />
+      {list.length > 0 && (
+        <section className="summary-grid report-summary">
+          <SummaryCard label="Saved towards goals" value={formatINRWhole(savedPaise)} countPaise={savedPaise} icon={<PiggyBank />} />
+          <SummaryCard label="Still to go" value={formatINRWhole(toGoPaise)} countPaise={toGoPaise} icon={<Target />} />
+          {monthlyPaise > 0 && (
+            <SummaryCard
+              label="A month, to stay on track"
+              value={formatINRWhole(monthlyPaise)}
+              countPaise={monthlyPaise}
+              icon={<CalendarClock />}
+            />
+          )}
+        </section>
+      )}
+
+      {loadError && <p className="form-error">{loadError}</p>}
+
+      {goals === null && !loadError ? (
+        <div className="budget-grid accounts-grid" aria-busy="true">
+          <div className="loan-card goal-card skeleton-card" />
+          <div className="loan-card goal-card skeleton-card" />
+        </div>
+      ) : list.length === 0 && !loadError ? (
+        <EmptyState
+          text="No goals yet. Name something you are saving for, like an emergency fund or a trip, and link the account it sits in."
+          art={investmentsArt}
+        />
+      ) : (
+        <>
+          {open.length > 0 && (
+            <section className="account-group">
+              <h2 className="account-group-title">Saving for</h2>
+              <div className="budget-grid accounts-grid">
+                {open.map((goal) => (
+                  <GoalCard key={goal.id} goal={goal} onEdit={setEditing} onDelete={remove} />
+                ))}
+              </div>
+            </section>
+          )}
+          {reached.length > 0 && (
+            <section className="account-group">
+              <h2 className="account-group-title">Reached</h2>
+              <div className="budget-grid accounts-grid">
+                {reached.map((goal) => (
+                  <GoalCard key={goal.id} goal={goal} onEdit={setEditing} onDelete={remove} />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      {adding && (
+        <FormDialog title="Add goal" onClose={() => setAdding(false)}>
+          <GoalForm goal={null} accounts={accounts} investments={investments} onCancel={() => setAdding(false)} onSaved={saved} />
+        </FormDialog>
+      )}
+      {editing && (
+        <FormDialog title="Edit goal" onClose={() => setEditing(null)}>
+          <GoalForm
+            key={editing.id}
+            goal={editing}
+            accounts={accounts}
+            investments={investments}
+            onCancel={() => setEditing(null)}
+            onSaved={saved}
+          />
+        </FormDialog>
+      )}
+    </div>
+  );
+}
+
+function GoalProgress({ goal }: { goal: SavingsGoal }) {
+  return (
+    <div
+      className={`goal-bar${goal.reached ? " reached" : ""}`}
+      role="progressbar"
+      aria-label={`${goal.name}: ${goal.percent}% of the target`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={goal.percent}
+    >
+      <span style={{ width: `${Math.min(goal.percent, 100)}%` }} />
+    </div>
+  );
+}
+
+function GoalCard({
+  goal,
+  onEdit,
+  onDelete
+}: {
+  goal: SavingsGoal;
+  onEdit: (goal: SavingsGoal) => void;
+  onDelete: (goal: SavingsGoal) => void;
+}) {
+  return (
+    <article className="loan-card goal-card">
+      <div className="loan-card-header">
+        <div className="loan-title">
+          <span className="loan-icon">
+            <PiggyBank size={18} />
+          </span>
+          <div>
+            <strong>{goal.name}</strong>
+            <span>{goalSourceLabel(goal)}</span>
+          </div>
+        </div>
+        <strong className="goal-percent">{goal.percent}%</strong>
+      </div>
+      <div className="goal-figures">
+        <strong>{formatINRWhole(goal.progressPaise)}</strong>
+        <span>of {formatINRWhole(goal.targetPaise)}</span>
+      </div>
+      <GoalProgress goal={goal} />
+      <p className={`goal-pace${goal.overdue ? " overdue" : ""}`}>{goalPaceLabel(goal)}</p>
+      <div className="loan-actions">
+        <button type="button" className="secondary-action" onClick={() => onEdit(goal)}>
+          <Pencil size={16} />
+          {goal.source === "manual" && !goal.reached ? "Update" : "Edit"}
+        </button>
+        <button type="button" className="secondary-action danger-action" onClick={() => onDelete(goal)}>
+          <Trash2 size={16} />
+          Remove
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function GoalForm({
+  goal,
+  accounts,
+  investments,
+  onSaved,
+  onCancel
+}: {
+  goal: SavingsGoal | null;
+  accounts: Account[];
+  investments: Investment[];
+  onSaved: (message: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const banks = accounts.filter((account) => account.type === "bank" && !account.isArchived);
+  const holdings = investments;
+  const [name, setName] = useState(goal?.name ?? "");
+  const [target, setTarget] = useState(goal ? amountInputFromPaise(goal.targetPaise) : "");
+  const [targetDate, setTargetDate] = useState(goal?.targetDate ?? "");
+  /* "account:<id>", "investment:<id>" or "manual". */
+  const [source, setSource] = useState(
+    goal?.accountId ? `account:${goal.accountId}` : goal?.investmentId ? `investment:${goal.investmentId}` : "manual"
+  );
+  const [savedAmount, setSavedAmount] = useState(goal && goal.source === "manual" ? amountInputFromPaise(goal.savedPaise) : "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    let targetPaise = 0;
+    let savedPaise = 0;
+    try {
+      targetPaise = strictAmountToPaise(target, "Target");
+      savedPaise = source === "manual" ? strictAmountToPaise(savedAmount, "Saved so far") : 0;
+    } catch (err) {
+      setError((err as Error).message);
+      return;
+    }
+    if (name.trim().length < 2) {
+      setError("Give the goal a name.");
+      return;
+    }
+    if (targetPaise <= 0) {
+      setError("Enter the amount you are saving towards.");
+      return;
+    }
+    const [kind, id] = source.split(":");
+    const links = {
+      accountId: kind === "account" ? id : null,
+      investmentId: kind === "investment" ? id : null
+    };
+    setSaving(true);
+    try {
+      if (goal) {
+        await Api.updateGoal(goal.id, {
+          name: name.trim(),
+          targetPaise,
+          targetDate: targetDate || null,
+          ...links,
+          ...(kind === "manual" ? { savedPaise } : {})
+        });
+        await onSaved("Goal saved.");
+      } else {
+        await Api.createGoal({
+          name: name.trim(),
+          targetPaise,
+          targetDate: targetDate || null,
+          ...links,
+          ...(kind === "manual" ? { savedPaise } : {})
+        });
+        await onSaved("Goal added.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the goal.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="stack-form loan-form" onSubmit={submit}>
+      <label>
+        What it is for
+        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Emergency fund, Goa trip, new bike" maxLength={60} required />
+      </label>
+      <div className="form-pair">
+        <label>
+          Target
+          <input value={target} onChange={(event) => setTarget(event.target.value)} placeholder="₹0" inputMode="decimal" required />
+        </label>
+        <label>
+          By (optional)
+          <input type="date" min={todayISO()} max={LATEST_DATE} value={targetDate} onChange={(event) => setTargetDate(event.target.value)} />
+        </label>
+      </div>
+      <label>
+        What fills it
+        <select value={source} onChange={(event) => setSource(event.target.value)}>
+          <option value="manual">An amount I update myself</option>
+          {banks.length > 0 && (
+            <optgroup label="A bank account's balance">
+              {banks.map((account) => (
+                <option key={account.id} value={`account:${account.id}`}>
+                  {account.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {holdings.length > 0 && (
+            <optgroup label="An investment's value">
+              {holdings.map((investment) => (
+                <option key={investment.id} value={`investment:${investment.id}`}>
+                  {investment.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </label>
+      {source === "manual" ? (
+        <label>
+          Saved so far
+          <input value={savedAmount} onChange={(event) => setSavedAmount(event.target.value)} placeholder="₹0" inputMode="decimal" />
+        </label>
+      ) : (
+        <p className="helper-text">
+          <Info size={14} />
+          {source.startsWith("account")
+            ? "The goal shows this account's balance and moves as you record money in and out of it."
+            : "The goal shows this investment's current value, so updating its value or a SIP moves it."}
+        </p>
+      )}
+      {error && <p className="form-error">{error}</p>}
+      <div className="loan-form-actions">
+        <button type="button" className="secondary-action" onClick={onCancel} disabled={saving}>
+          Cancel
+        </button>
+        <button className="primary-action" disabled={saving}>
+          <Plus size={18} />
+          {saving ? "Saving..." : goal ? "Save goal" : "Add goal"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /* ---------- Insurance ----------
  *
  * Laid out as AutoPay is, because it is the same shape of thing: a list of cards, grouped by
@@ -10786,18 +11364,25 @@ function InsuranceForm({
 function SubscriptionsPage({
   subscriptions,
   accounts,
+  repeating,
+  onDismissRepeating,
   refresh,
   showNotice,
   requestConfirm
 }: {
   subscriptions: AutopaySubscription[];
   accounts: Account[];
+  /** Payments that went out every month and could be tracked as an AutoPay. */
+  repeating: RepeatingPayment[];
+  onDismissRepeating: (key: string) => void;
   refresh: () => Promise<void>;
   showNotice: (message: string) => void;
   requestConfirm: (request: ConfirmRequest) => void;
 }) {
   const [editing, setEditing] = useState<AutopaySubscription | null>(null);
   const [adding, setAdding] = useState(false);
+  /* The repeating payment the add form was opened from, so it starts filled in. */
+  const [tracking, setTracking] = useState<RepeatingPayment | null>(null);
   /* A subscription charged to a card is the ordinary case, not an exception, and this list
      showing banks alone is how the owner came to open the form and find their cards missing. */
   const debitAccounts = accounts.filter(
@@ -10874,6 +11459,34 @@ function SubscriptionsPage({
         <SummaryCard label="Monthly total" value={formatINRWhole(monthlyTotal)} countPaise={monthlyTotal} icon={<ArrowDownUp />} />
       </section>
 
+      {repeating.length > 0 && (
+        <section className="account-group repeating-offers" aria-label="Payments that look like AutoPay">
+          <h2 className="account-group-title">Looks like AutoPay</h2>
+          <ul className="repeating-list">
+            {repeating.map((payment) => (
+              <li key={payment.key} className="repeating-row">
+                <div className="repeating-text">
+                  <strong>{payment.merchant}</strong>
+                  <span>
+                    {formatINRWhole(payment.amountPaise)} around the {ordinalDay(payment.dayOfMonth)}, {payment.months} months running
+                    {payment.accountName ? `, from ${payment.accountName}` : ""}. Tracked, it is recorded for you each month
+                    from {formatDateWithYear(payment.nextDate)}.
+                  </span>
+                </div>
+                <div className="repeating-actions">
+                  <button type="button" className="secondary-action" onClick={() => onDismissRepeating(payment.key)}>
+                    Not a subscription
+                  </button>
+                  <button type="button" className="primary-action" onClick={() => setTracking(payment)}>
+                    Track as AutoPay
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Which day each debit leaves the bank: taken, still to come, or missed. */}
       {subscriptions.some((subscription) => !subscription.isArchived) && <AutopayCalendar subscriptions={subscriptions} />}
 
@@ -10901,6 +11514,27 @@ function SubscriptionsPage({
 
       {subscriptionGroups.length === 0 && (
         <EmptyState text="No subscriptions yet. Add one to start tracking." art={autopayArt} />
+      )}
+
+      {tracking && (
+        <FormDialog title="Track as AutoPay" onClose={() => setTracking(null)}>
+          <SubscriptionForm
+            subscription={null}
+            prefill={{
+              name: tracking.merchant,
+              amountPaise: tracking.amountPaise,
+              startDate: tracking.nextDate,
+              accountId: tracking.accountId
+            }}
+            debitAccounts={debitAccounts}
+            onCancel={() => setTracking(null)}
+            onSaved={async (message) => {
+              setTracking(null);
+              await refresh();
+              showNotice(message);
+            }}
+          />
+        </FormDialog>
       )}
 
       {adding && (
@@ -11036,22 +11670,27 @@ function SubscriptionCard({
 
 function SubscriptionForm({
   subscription,
+  prefill,
   debitAccounts,
   onSaved,
   onCancel
 }: {
   subscription: AutopaySubscription | null;
+  /** A new one's starting values, when it comes from a payment seen repeating. */
+  prefill?: { name: string; amountPaise: number; startDate: string; accountId: string | null };
   /** Every account an AutoPay can come out of: a bank or a card. */
   debitAccounts: Account[];
   onSaved: (message: string) => Promise<void>;
   onCancel?: () => void;
 }) {
-  const [name, setName] = useState(subscription?.name ?? "");
-  const [amount, setAmount] = useState(subscription ? amountInputFromPaise(subscription.amountPaise) : "");
-  const [startDate, setStartDate] = useState(subscription?.startDate ?? todayISO());
-  const [endDate, setEndDate] = useState(subscription?.endDate ?? addYearsToISO(todayISO(), 1));
+  const [name, setName] = useState(subscription?.name ?? prefill?.name ?? "");
+  const [amount, setAmount] = useState(
+    subscription ? amountInputFromPaise(subscription.amountPaise) : prefill ? amountInputFromPaise(prefill.amountPaise) : ""
+  );
+  const [startDate, setStartDate] = useState(subscription?.startDate ?? prefill?.startDate ?? todayISO());
+  const [endDate, setEndDate] = useState(subscription?.endDate ?? addYearsToISO(prefill?.startDate ?? todayISO(), 1));
   const [cadence, setCadence] = useState(subscription?.cadence ?? "monthly");
-  const [accountId, setAccountId] = useState(subscription?.accountId ?? "");
+  const [accountId, setAccountId] = useState(subscription?.accountId ?? prefill?.accountId ?? "");
   const [logo, setLogo] = useState<string | null>(subscription?.logo ?? null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -12635,6 +13274,7 @@ export function ProfilePage({
   onSaveInsuranceReminder,
   onSaveHoldingGrouping,
   onSaveSimpleMode,
+  onSaveEmailSetting,
   reportMonth,
   onReportMonthChange,
   reportAppendix,
@@ -12666,6 +13306,7 @@ export function ProfilePage({
   onSaveInsuranceReminder: (days: number) => Promise<void> | void;
   onSaveHoldingGrouping: (grouping: HoldingGrouping) => Promise<void> | void;
   onSaveSimpleMode: (next: boolean) => Promise<void> | void;
+  onSaveEmailSetting: (change: { emailMonthly?: boolean; emailBills?: boolean }) => Promise<void> | void;
   reportMonth: string;
   onReportMonthChange: (month: string) => void;
   reportAppendix: boolean;
@@ -12686,6 +13327,25 @@ export function ProfilePage({
     age: false
   });
   const [cardAlertDraft, setCardAlertDraft] = useState(String(cardAlertPercent));
+  /* Whether this site can send email at all: the same switch as the password reset. Null until
+     asked, so neither the switches nor the note about them flash up and change. */
+  const [canEmail, setCanEmail] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    Api.authOptions()
+      .then((options) => {
+        if (live) setCanEmail(options.passwordReset);
+      })
+      .catch(() => {
+        if (live) setCanEmail(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  /* On unless switched off: "0" is the only value that means off. */
+  const emailMonthly = settings.email_monthly !== "0";
+  const emailBills = settings.email_bills !== "0";
   const [reminderDraft, setReminderDraft] = useState(String(insuranceReminderDays));
   /* The profile's email is also the one used to sign in, so a new one asks for the password. */
   const [emailPassword, setEmailPassword] = useState("");
@@ -12992,6 +13652,48 @@ export function ProfilePage({
                 Watch
               </button>
             </div>
+          </SettingsRow>
+        </ProfileSection>
+
+        <ProfileSection title="Email">
+          {canEmail === false && (
+            <p className="helper-text settings-note">
+              <Info size={14} />
+              This site is not set up to send email yet, so nothing is sent. Your choices here are kept for when it is.
+            </p>
+          )}
+          <SettingsRow
+            label="Monthly summary"
+            hint={`On the 1st: what came in and went out last month, what stood out, and how the budgets held${savedProfile.email ? `, to ${savedProfile.email}` : ""}.`}
+          >
+            <button
+              type="button"
+              role="switch"
+              aria-checked={emailMonthly}
+              aria-label="Email a monthly summary"
+              className="switch-control"
+              onClick={() => void onSaveEmailSetting({ emailMonthly: !emailMonthly })}
+            >
+              <span className="switch-track" aria-hidden="true">
+                <span className="switch-thumb" />
+              </span>
+              {emailMonthly ? "On" : "Off"}
+            </button>
+          </SettingsRow>
+          <SettingsRow label="Bill reminders" hint="Three days before a card bill, an EMI, an AutoPay or a SIP is due, once for each.">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={emailBills}
+              aria-label="Email bill reminders"
+              className="switch-control"
+              onClick={() => void onSaveEmailSetting({ emailBills: !emailBills })}
+            >
+              <span className="switch-track" aria-hidden="true">
+                <span className="switch-thumb" />
+              </span>
+              {emailBills ? "On" : "Off"}
+            </button>
           </SettingsRow>
         </ProfileSection>
 

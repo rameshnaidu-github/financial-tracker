@@ -382,3 +382,36 @@ button.story-mark {
   color: var(--text);
   cursor: pointer;
 }
+
+/* The year's twelve months: kept above the line, overspent below, the best month in the accent. */
+.story-bars {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 16px;
+}
+
+.story-bar {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: bar-grow 640ms var(--ease) 200ms both;
+}
+
+.story-bar.is-in {
+  fill: var(--bar-quiet);
+}
+
+.story-bar.is-out {
+  fill: var(--negative);
+  transform-origin: center top;
+}
+
+.story-bar.is-best {
+  fill: var(--positive);
+}
+
+.story-bar-label {
+  fill: var(--text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}

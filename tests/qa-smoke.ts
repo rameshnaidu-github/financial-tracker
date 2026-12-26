@@ -6687,7 +6687,9 @@ test("both navigations read one answer, so they cannot drift apart", async () =>
  * tomorrow.
  */
 test("What's new is dated in the past, one entry per day, newest first", async () => {
-  const today = new Date().toISOString().slice(0, 10);
+  /* The reader's day, as the app dates everything: from midnight to 5:30 am in India, the UTC
+     date is still yesterday, and an entry written then is not in the future. */
+  const today = todayISO();
   const ahead = WHATS_NEW.filter((e) => e.date > today);
   assert(
     ahead.length === 0,
@@ -8695,6 +8697,593 @@ test("an account and an AutoPay keep a chosen logo, and refuse one the app does 
   assert(kept.logo === NO_BRAND, "Changing the amount should not touch the logo.");
   await services.deleteAutopaySubscription(subscription.id);
   await services.deleteAccount(account.id);
+});
+
+/* ---------- attention-41: the reasons to come back ---------- */
+
+/** A person of their own for one test, removed afterwards with everything of theirs. */
+async function withScratchPerson(label: string, run: (email: string) => Promise<void>) {
+  const person = randomUUID();
+  const email = `${label}-${person.slice(0, 8)}@example.test`;
+  await dbModule.db
+    .prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)")
+    .run(person, email, "x", new Date().toISOString());
+  try {
+    await dbModule.seedPerson(person);
+    await dbModule.runAsUserAsync(person, () => run(email));
+  } finally {
+    await dbModule.db.prepare("DELETE FROM users WHERE id = ?").run(person);
+  }
+}
+
+function scratchSpend(accountId: string, date: string, subcategoryId: string, rupees: number, merchant: string) {
+  return services.createTransaction({
+    date,
+    accountId,
+    method: "upi",
+    merchant,
+    typeId: "type_expense",
+    subcategoryId,
+    amountPaise: rupees * 100,
+    direction: "outflow",
+    kind: "expense"
+  } as Parameters<typeof services.createTransaction>[0]);
+}
+
+function scratchIncome(accountId: string, date: string, rupees: number) {
+  return services.createTransaction({
+    date,
+    accountId,
+    method: "bank_transfer",
+    merchant: "Payroll",
+    typeId: "type_income",
+    subcategoryId: "sub_salary",
+    amountPaise: rupees * 100,
+    direction: "inflow",
+    kind: "income"
+  } as Parameters<typeof services.createTransaction>[0]);
+}
+
+const quietAttention = {
+  accounts: [] as Account[],
+  loans: [] as Loan[],
+  subscriptions: [] as AutopaySubscription[],
+  uncategorizedCount: 0,
+  cardAlertPercent: 30
+};
+
+test("the bell rings for a budget that is over or on course to go over", async () => {
+  const engagement = await import("../server/engagement.ts");
+  await withScratchPerson("bell-budget", async () => {
+    const bank = await services.createAccount({ name: "Bell Bank", type: "bank", startingBalancePaise: 100_000_00 });
+    for (const [scopeId, rupees] of [["sub_dining_food", 3_000], ["sub_shopping", 10_000], ["sub_groceries", 20_000]] as const) {
+      await services.createBudgetLine({ month: "2026-04", scopeType: "subcategory", scopeId, amountPaise: rupees * 100 });
+    }
+    await scratchSpend(bank.id, "2026-04-05", "sub_dining_food", 5_000, "Diner");
+    await scratchSpend(bank.id, "2026-04-06", "sub_shopping", 9_500, "Mall");
+    await scratchSpend(bank.id, "2026-04-07", "sub_groceries", 2_000, "Grocer");
+
+    const nudges = await engagement.getNudges("2026-04-20");
+    const lines = nudges.budget.map((line) => `${line.name}:${line.status}`);
+    assert(lines[0] === "Dining/Food:over", `An overspent line comes first, by its SubType's own name: ${lines}`);
+    assert(lines.includes("Shopping:critical"), `95% used with ten days to go is on course to go over: ${lines}`);
+    assert(!lines.some((line) => line.startsWith("Groceries")), `A line on track is not in the bell: ${lines}`);
+
+    const items = attentionItems({ ...quietAttention, budget: nudges.budget, today: "2026-04-20" });
+    const over = items.find((item) => item.label === "Dining/Food is ₹2,000 over budget");
+    assert(over?.tone === "danger" && over.page === "budgets", `The overspend rings red and opens the planner: ${JSON.stringify(items)}`);
+    const heading = items.find((item) => item.label === "Shopping is on course to go over");
+    assert(heading?.tone === "warning" && heading.detail.includes("₹9,500 of ₹10,000"), `The heading-over line: ${JSON.stringify(heading)}`);
+    assert(items[0] === over, "Worst first: the overspend leads the list.");
+
+    /* Next month nothing is over, and the bell is quiet about budgets. */
+    const may = await engagement.getNudges("2026-05-20");
+    assert(may.budget.length === 0, `A month with no plan rings nothing: ${JSON.stringify(may.budget)}`);
+  });
+});
+
+test("the bell says when nothing has been recorded for three days", async () => {
+  const engagement = await import("../server/engagement.ts");
+  await withScratchPerson("bell-quiet", async () => {
+    assert((await engagement.lastRecordedOn()) === null, "Somebody who has recorded nothing has no last day.");
+    assert(
+      !attentionItems({ ...quietAttention, lastRecordedOn: null, today: "2026-04-20" }).some((item) => item.id === "quiet"),
+      "A new account is not nagged about a habit it never formed."
+    );
+
+    const bank = await services.createAccount({ name: "Quiet Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    const created = await scratchSpend(bank.id, "2026-04-10", "sub_groceries", 800, "Grocer");
+    const id = created.transaction?.id;
+    assert(id, "The spend should be saved.");
+    /* Recorded on the evening of 10 April, India time (14:00 UTC is 19:30 IST). */
+    await dbModule.db.prepare("UPDATE transactions SET created_at = ? WHERE id = ?").run("2026-04-10 14:00:00", id);
+    assert((await engagement.lastRecordedOn()) === "2026-04-10", `The last day is read in India: ${await engagement.lastRecordedOn()}`);
+
+    /* An AutoPay the app takes by itself today is not the person recording anything. */
+    await services.createAutopaySubscription({
+      name: "Quiet Stream",
+      amountPaise: 199_00,
+      startDate: "2026-04-15",
+      endDate: "2027-04-15",
+      cadence: "monthly",
+      accountId: bank.id
+    });
+    const subscription = (await services.listAutopaySubscriptions(true)).find((item) => item.name === "Quiet Stream");
+    assert(subscription, "The AutoPay should be saved.");
+    const debit = await scratchSpend(bank.id, "2026-04-15", "sub_entertainment", 199, "Quiet Stream");
+    await dbModule.db
+      .prepare("INSERT INTO autopay_payments (id, user_id, subscription_id, transaction_id, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(randomUUID(), dbModule.currentUserId(), subscription.id, debit.transaction?.id, "2026-04-15 03:00:00");
+    await dbModule.db.prepare("UPDATE transactions SET created_at = ? WHERE id = ?").run("2026-04-15 03:00:00", debit.transaction?.id);
+    assert((await engagement.lastRecordedOn()) === "2026-04-10", `An automatic debit does not count as recording: ${await engagement.lastRecordedOn()}`);
+
+    const twoDays = attentionItems({ ...quietAttention, lastRecordedOn: "2026-04-10", today: "2026-04-12" });
+    assert(!twoDays.some((item) => item.id === "quiet"), "Two quiet days are not yet worth a word.");
+    const threeDays = attentionItems({ ...quietAttention, lastRecordedOn: "2026-04-10", today: "2026-04-13" });
+    const quiet = threeDays.find((item) => item.id === "quiet");
+    assert(quiet?.action === "record" && quiet.tone === "neutral", `Three days: a quiet nudge that opens the entry form: ${JSON.stringify(quiet)}`);
+    const weekday = new Date("2026-04-10T00:00:00").toLocaleDateString("en-IN", { weekday: "long" });
+    assert(quiet.label === `Nothing recorded since ${weekday}`, `Within the week it names the day: ${quiet.label}`);
+    const later = attentionItems({ ...quietAttention, lastRecordedOn: "2026-04-10", today: "2026-04-30" }).find((item) => item.id === "quiet");
+    assert(later?.label === "Nothing recorded since 10 Apr", `Past a week it names the date: ${later?.label}`);
+  });
+});
+
+test("a payment repeating every month is offered as an AutoPay until tracked or dismissed", async () => {
+  const engagement = await import("../server/engagement.ts");
+  await withScratchPerson("bell-repeat", async () => {
+    const bank = await services.createAccount({ name: "Repeat Bank", type: "bank", startingBalancePaise: 200_000_00 });
+    for (const month of ["2026-02", "2026-03", "2026-04"]) {
+      await scratchSpend(bank.id, `${month}-08`, "sub_entertainment", 649, "Netflix");
+      await scratchSpend(bank.id, `${month}-0${month === "2026-03" ? 3 : 2}`, "sub_entertainment", 119, "Spotify");
+      /* Twice a month is shopping, not a subscription. */
+      await scratchSpend(bank.id, `${month}-11`, "sub_dining_food", 400, "Swiggy");
+      await scratchSpend(bank.id, `${month}-21`, "sub_dining_food", 420, "Swiggy");
+    }
+    /* A gap in February: two months running is not three. */
+    for (const month of ["2026-01", "2026-03", "2026-04"]) await scratchSpend(bank.id, `${month}-03`, "sub_health", 1_000, "Gym");
+    /* The amount wanders too far to be one bill. */
+    for (const [month, rupees] of [["2026-02", 1_000], ["2026-03", 1_800], ["2026-04", 1_200]] as const) {
+      await scratchSpend(bank.id, `${month}-12`, "sub_bills_utilities", rupees, "Power Co");
+    }
+    /* Shopping on the same day each month, a few per cent up or down, is not a fixed bill either. */
+    for (const [month, rupees] of [["2026-02", 3_120], ["2026-03", 3_260], ["2026-04", 3_400]] as const) {
+      await scratchSpend(bank.id, `${month}-11`, "sub_groceries", rupees, "Grocer");
+    }
+
+    let offered = await engagement.repeatingPayments("2026-04-20");
+    const keys = offered.map((item) => item.key);
+    assert(keys.join(",") === "m:netflix,m:spotify", `Only the steady monthly ones, largest first: ${keys}`);
+    const netflix = offered[0];
+    assert(
+      netflix.amountPaise === 649_00 && netflix.dayOfMonth === 8 && netflix.months === 3 && netflix.nextDate === "2026-05-08",
+      `What the AutoPay would be: ${JSON.stringify(netflix)}`
+    );
+    assert(netflix.accountId === bank.id && netflix.accountName === "Repeat Bank", "It is taken from the bank it was paid from.");
+
+    const items = attentionItems({ ...quietAttention, repeating: offered, today: "2026-04-20" });
+    const item = items.find((entry) => entry.id === "repeat-m:netflix");
+    assert(
+      item?.label === "Netflix looks like a monthly payment" && item.page === "subscriptions" && item.detail.includes("around the 8th"),
+      `The bell offers it: ${JSON.stringify(item)}`
+    );
+
+    /* Long gone quiet: the last of them over forty days ago is not offered. */
+    assert((await engagement.repeatingPayments("2026-07-01")).length === 0, "A pattern that stopped in April is not offered in July.");
+
+    await engagement.dismissRepeating("m:netflix");
+    offered = await engagement.repeatingPayments("2026-04-20");
+    assert(offered.map((entry) => entry.key).join(",") === "m:spotify", `A dismissed one is not offered again: ${offered.map((e) => e.key)}`);
+
+    await services.createAutopaySubscription({
+      name: "Spotify Premium",
+      amountPaise: 119_00,
+      startDate: "2026-05-02",
+      endDate: "2027-05-02",
+      cadence: "monthly",
+      accountId: bank.id
+    });
+    assert((await engagement.repeatingPayments("2026-04-20")).length === 0, "One tracked as an AutoPay is not offered again.");
+    await assertRejects("a made-up key", () => engagement.dismissRepeating("<script>"));
+  });
+});
+
+test("the year in review adds up the year from the monthly report", async () => {
+  const engagement = await import("../server/engagement.ts");
+  await withScratchPerson("year", async () => {
+    const bank = await services.createAccount({ name: "Year Bank", type: "bank", startingBalancePaise: 500_000_00 });
+    const loan = await services.createLoan({
+      name: "Year Car Loan",
+      subcategoryId: "sub_vehicle_loan",
+      principalAmountPaise: 600_000_00,
+      startingOutstandingPaise: 600_000_00,
+      startMonth: "2026-01",
+      annualInterestRateBps: 900,
+      tenureMonths: 48,
+      monthlyEmiPaise: 15_000_00
+    });
+    for (const [month, income, groceries] of [
+      ["2026-01", 100_000, 12_000],
+      ["2026-02", 100_000, 30_000],
+      ["2026-03", 110_000, 8_000],
+      ["2026-06", 100_000, 90_000]
+    ] as const) {
+      await scratchIncome(bank.id, `${month}-01`, income);
+      await scratchSpend(bank.id, `${month}-10`, "sub_groceries", groceries, "Grocer");
+    }
+    await scratchSpend(bank.id, "2026-02-14", "sub_travel", 45_000, "Airline");
+    await scratchSpend(bank.id, "2026-03-14", "sub_dining_food", 2_000, "Diner");
+    await services.createTransaction({
+      date: "2026-03-05",
+      accountId: bank.id,
+      method: "bank_transfer",
+      merchant: "Car EMI",
+      typeId: "type_loan",
+      subcategoryId: "sub_vehicle_loan",
+      amountPaise: 15_000_00,
+      direction: "outflow",
+      kind: "emi",
+      loanId: loan.id,
+      loanPaymentType: "emi"
+    } as Parameters<typeof services.createTransaction>[0]);
+    /* Last year, which this year's review must not count. */
+    await scratchSpend(bank.id, "2025-12-20", "sub_shopping", 70_000, "Last year");
+
+    const review = await engagement.getYearInReview("2026", "2027-01-03");
+    assert(review.year === 2026 && review.complete && review.months.length === 12, `A whole year: ${review.months.length}`);
+    let inflow = 0;
+    let outflow = 0;
+    for (const month of review.months) {
+      const report = await services.getMonthlyReport(undefined, month.month);
+      assert(
+        report.totalInflowPaise === month.inflowPaise && report.totalOutflowPaise === month.outflowPaise,
+        `${month.month} matches its monthly report`
+      );
+      inflow += report.totalInflowPaise;
+      outflow += report.totalOutflowPaise;
+    }
+    assert(review.inflowPaise === inflow && inflow === 410_000_00, `Money in for the year: ${review.inflowPaise}`);
+    assert(review.outflowPaise === outflow && review.netPaise === inflow - outflow, `Money out for the year: ${review.outflowPaise}`);
+    assert(review.savingsRatePercent === Math.round(((inflow - outflow) / inflow) * 100), `Savings rate: ${review.savingsRatePercent}`);
+    const active = review.months.filter((month) => month.inflowPaise > 0 || month.outflowPaise > 0);
+    const most = Math.max(...active.map((month) => month.netPaise));
+    const least = Math.min(...active.map((month) => month.netPaise));
+    assert(review.bestMonth?.month === "2026-01" && review.bestMonth.netPaise === most, `January kept the most: ${JSON.stringify(review.bestMonth)}`);
+    assert(review.toughestMonth?.month === "2026-06" && review.toughestMonth.netPaise === least, `June kept the least: ${JSON.stringify(review.toughestMonth)}`);
+    assert(!active.some((month) => month.month === "2026-04"), "A month with nothing in it is neither best nor worst.");
+    assert(review.topSubTypes[0]?.name === "Groceries" && review.topSubTypes[0].amountPaise === 140_000_00, `Top SubType: ${JSON.stringify(review.topSubTypes[0])}`);
+    assert(!review.topSubTypes.some((item) => item.name === "Shopping"), "Last December's shopping stays in last year.");
+    const tracked = (await services.listLoans(true)).find((item) => item.id === loan.id);
+    assert(
+      review.loanPrincipalRepaidPaise > 0 && review.loanPrincipalRepaidPaise === tracked?.trackedPrincipalPaidPaise,
+      `Principal repaid is the loan's own figure: ${review.loanPrincipalRepaidPaise} vs ${tracked?.trackedPrincipalPaidPaise}`
+    );
+    assert(review.transactionCount === 11 && review.daysRecorded === 11, `Counted within the year: ${review.transactionCount}, ${review.daysRecorded}`);
+    assert(review.biggest?.label === "Grocer" && review.biggest.amountPaise === 90_000_00, `The biggest one-off: ${JSON.stringify(review.biggest)}`);
+
+    const running = await engagement.getYearInReview("2027", "2027-01-03");
+    assert(!running.complete && running.months.length === 1, "A year still running stops at this month.");
+    const defaulted = await engagement.getYearInReview(undefined, "2027-01-03");
+    assert(defaulted.year === 2026, "With no year asked for, it is the year just ended.");
+    await assertRejects("a year not yet started", () => engagement.getYearInReview("2028", "2027-01-03"));
+  });
+});
+
+test("milestones are offered once and stay quiet once seen", async () => {
+  const engagement = await import("../server/engagement.ts");
+  const goals = await import("../server/goals.ts");
+  await withScratchPerson("milestones", async () => {
+    const bank = await services.createAccount({ name: "Milestone Bank", type: "bank", startingBalancePaise: 3_000_000_00 });
+    const halfway = await services.createLoan({
+      name: "Halfway Loan",
+      subcategoryId: "sub_vehicle_loan",
+      principalAmountPaise: 1_000_000_00,
+      startingOutstandingPaise: 480_000_00,
+      startMonth: "2024-01",
+      annualInterestRateBps: 900,
+      tenureMonths: 60,
+      monthlyEmiPaise: 20_000_00
+    });
+    const nearly = await services.createLoan({
+      name: "Nearly Loan",
+      subcategoryId: "sub_personal_loan",
+      principalAmountPaise: 1_000_000_00,
+      startingOutstandingPaise: 200_000_00,
+      startMonth: "2023-01",
+      annualInterestRateBps: 1100,
+      tenureMonths: 60,
+      monthlyEmiPaise: 22_000_00
+    });
+    await services.createBudgetLine({ month: "2026-04", scopeType: "subcategory", scopeId: "sub_dining_food", amountPaise: 3_000_00 });
+    await scratchSpend(bank.id, "2026-04-09", "sub_dining_food", 1_000, "Diner");
+    const goal = await goals.createGoal({ name: "Holiday fund", targetPaise: 40_000_00, savedPaise: 50_000_00 });
+
+    const offered = await engagement.milestones("2026-05-03");
+    const kinds = offered.map((item) => item.kind);
+    assert(kinds[0] === "goal" && offered[0].key === `goal-${goal.id}`, `A goal reached leads: ${kinds}`);
+    assert(offered[0].title === "You reached Holiday fund", offered[0].title);
+    const half = offered.find((item) => item.key === `loan-half-${halfway.id}`);
+    assert(half?.title === "Halfway Loan is past halfway" && half.detail.startsWith("52%"), `Past half: ${JSON.stringify(half)}`);
+    const three = offered.find((item) => item.key === `loan-3q-${nearly.id}`);
+    assert(three?.kind === "loan-three-quarters" && three.covers.includes(`loan-half-${nearly.id}`), `Three quarters: ${JSON.stringify(three)}`);
+    assert(!offered.some((item) => item.key === `loan-half-${nearly.id}`), "A loan past three quarters is not also offered as past half.");
+    const worth = (await services.computeNetWorthNow()).netWorthPaise;
+    const { NET_WORTH_MARKS_RUPEES } = await import("../shared/engagement.ts");
+    const mark = NET_WORTH_MARKS_RUPEES.filter((value) => worth >= value * 100).pop();
+    const crossed = offered.find((item) => item.kind === "net-worth");
+    assert(mark && crossed?.key === `net-worth-${mark}`, `The highest round figure crossed: ${worth} -> ${crossed?.key}`);
+    assert(crossed.covers.length === NET_WORTH_MARKS_RUPEES.indexOf(mark), "Every smaller figure is put away with it.");
+    const held = offered.find((item) => item.kind === "budget-held");
+    assert(held?.key === "budget-held-2026-04" && held.detail.includes("₹2,000 to spare"), `April's budget held: ${JSON.stringify(held)}`);
+    assert(!(await engagement.milestones("2026-05-09")).some((item) => item.kind === "budget-held"), "Last month's budget is news only in the first week.");
+
+    await engagement.markMilestoneSeen(`loan-3q-${nearly.id}`, "2026-05-03");
+    await engagement.markMilestoneSeen(`goal-${goal.id}`, "2026-05-03");
+    let left = await engagement.milestones("2026-05-03");
+    assert(!left.some((item) => item.key.includes(nearly.id) || item.kind === "goal"), `Seen ones stay away: ${left.map((i) => i.key)}`);
+    for (const item of left) await engagement.markMilestoneSeen(item.key, "2026-05-03");
+    left = await engagement.milestones("2026-05-03");
+    assert(left.length === 0, `All seen, none left: ${left.map((i) => i.key)}`);
+    await assertRejects("a key that is not one", () => engagement.markMilestoneSeen("Robert'); DROP TABLE"));
+
+    /* The loan that was past half reaches three quarters: that is news again. */
+    await services.updateLoan(halfway.id, { startingOutstandingPaise: 240_000_00 } as Parameters<typeof services.updateLoan>[1]);
+    const next = await engagement.milestones("2026-05-03");
+    assert(next.some((item) => item.key === `loan-3q-${halfway.id}`), `A new mark is offered: ${next.map((i) => i.key)}`);
+  });
+});
+
+test("a savings goal fills from its account, its investment, or the amount typed", async () => {
+  const goals = await import("../server/goals.ts");
+  let otherGoalId = "";
+  await withScratchPerson("goals", async () => {
+    const bank = await services.createAccount({ name: "Goal Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    const card = await services.createAccount({
+      name: "Goal Card",
+      type: "credit_card",
+      startingBalancePaise: 0,
+      creditLimitPaise: 100_000_00
+    } as Parameters<typeof services.createAccount>[0]);
+    const fund = await services.createInvestment({ type: "mutual_funds", name: "Goal Fund", investedPaise: 150_000_00, currentValuePaise: 200_000_00 });
+
+    const emergency = await goals.createGoal({ name: "Emergency fund", targetPaise: 100_000_00, targetDate: "2027-06-30", accountId: bank.id });
+    assert(emergency.source === "account" && emergency.progressPaise === 50_000_00 && emergency.percent === 50, `Follows the bank: ${JSON.stringify(emergency)}`);
+    const listed = (await goals.listGoals("2026-12-27")).find((item) => item.id === emergency.id);
+    assert(listed?.monthlyNeededPaise === Math.ceil(50_000_00 / 7), `₹50,000 over the seven months to June: ${listed?.monthlyNeededPaise}`);
+    await scratchIncome(bank.id, todayISO(), 10_000);
+    assert((await goals.listGoals()).find((item) => item.id === emergency.id)?.progressPaise === 60_000_00, "Money into the bank moves the goal.");
+
+    const house = await goals.createGoal({ name: "House", targetPaise: 1_000_000_00, investmentId: fund.id });
+    assert(house.source === "investment" && house.progressPaise === 200_000_00 && house.percent === 20, `Follows the holding: ${JSON.stringify(house)}`);
+    assert(house.monthlyNeededPaise === null, "No date, no monthly figure.");
+
+    const bike = await goals.createGoal({ name: "Bike", targetPaise: 90_000_00, savedPaise: 10_000_00 });
+    assert(bike.source === "manual" && bike.progressPaise === 10_000_00, "A goal linked to nothing is what was typed.");
+    const updated = await goals.updateGoal(bike.id, { savedPaise: 90_000_00 });
+    assert(updated.reached && updated.percent === 100, "Typed up to the target, it is reached.");
+
+    const moved = await goals.updateGoal(emergency.id, { investmentId: fund.id });
+    assert(moved.source === "investment" && moved.accountId === null, "Linking a holding unlinks the account.");
+    const late = await goals.updateGoal(house.id, { targetDate: "2026-01-31" });
+    assert((await goals.listGoals("2026-12-27")).find((item) => item.id === late.id)?.overdue, "A date gone by without the goal reached is overdue.");
+
+    await assertRejectsWithMessage("a card", () => goals.createGoal({ name: "Card goal", targetPaise: 1_000_00, accountId: card.id }), "not a credit card");
+    await assertRejects("both links", () => goals.createGoal({ name: "Both", targetPaise: 1_000_00, accountId: bank.id, investmentId: fund.id }));
+    await assertRejects("no name", () => goals.createGoal({ name: "x", targetPaise: 1_000_00 }));
+    await assertRejects("no target", () => goals.createGoal({ name: "Zero", targetPaise: 0 }));
+    await assertRejects("someone else's account", () => goals.createGoal({ name: "Ghost", targetPaise: 1_000_00, accountId: "not-an-account" }));
+
+    /* The account a goal follows is deleted: the goal stands on what was typed. */
+    const spare = await services.createAccount({ name: "Spare Bank", type: "bank", startingBalancePaise: 5_000_00 });
+    const spareGoal = await goals.createGoal({ name: "Spare", targetPaise: 10_000_00, accountId: spare.id, savedPaise: 1_000_00 });
+    assert(spareGoal.progressPaise === 5_000_00, "Follows the spare bank first.");
+    await services.deleteAccount(spare.id);
+    const orphan = (await goals.listGoals()).find((item) => item.id === spareGoal.id);
+    assert(orphan?.source === "manual" && orphan.progressPaise === 1_000_00, `Falls back to the typed amount: ${JSON.stringify(orphan)}`);
+
+    otherGoalId = bike.id;
+    await goals.deleteGoal(bike.id);
+    await assertRejects("deleting twice", () => goals.deleteGoal(bike.id));
+    otherGoalId = house.id;
+  });
+  /* Somebody else cannot see or change another person's goal. */
+  await withScratchPerson("goals-other", async () => {
+    assert((await goals.listGoals()).length === 0, "Another person sees no goals.");
+    await assertRejects("another person's goal", () => goals.updateGoal(otherGoalId, { name: "Mine now" }));
+  });
+});
+
+/** The outbox the development mailer writes into, read back as messages to one address. */
+function outboxFor(dir: string, to: string) {
+  if (!existsSync(dir)) return [] as Array<{ to: string; subject: string; text: string; html: string }>;
+  return readdirSync(dir)
+    .map((file) => JSON.parse(readFileSync(path.join(dir, file), "utf8")) as { to: string; subject: string; text: string; html: string })
+    .filter((message) => message.to === to);
+}
+
+async function withOutbox(run: (dir: string) => Promise<void>) {
+  const dir = path.join(tmpdir(), `finance-outbox-${randomUUID()}`);
+  const saved = { outbox: process.env.FINANCE_MAIL_OUTBOX, key: process.env.RESEND_API_KEY, vercel: process.env.VERCEL };
+  process.env.FINANCE_MAIL_OUTBOX = dir;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.VERCEL;
+  try {
+    await run(dir);
+  } finally {
+    for (const [name, value] of [["FINANCE_MAIL_OUTBOX", saved.outbox], ["RESEND_API_KEY", saved.key], ["VERCEL", saved.vercel]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the daily job emails last month's summary once, at the start of the month", async () => {
+  const email = await import("../server/email.ts");
+  await withOutbox(async (dir) => {
+    let address = "";
+    let quietAddress = "";
+    await withScratchPerson("mail-month", async (mine) => {
+      address = mine;
+      const bank = await services.createAccount({ name: "Mail Bank", type: "bank", startingBalancePaise: 10_000_00 });
+      await scratchIncome(bank.id, "2026-11-01", 80_000);
+      await scratchSpend(bank.id, "2026-11-09", "sub_groceries", 30_000, "Grocer <b>&</b> Co");
+      await withScratchPerson("mail-month-off", async (other) => {
+        quietAddress = other;
+        const otherBank = await services.createAccount({ name: "Quiet Mail Bank", type: "bank", startingBalancePaise: 0 });
+        await scratchIncome(otherBank.id, "2026-11-01", 50_000);
+        await services.updateAppSettings({ emailMonthly: false });
+      });
+      /* Not yet the month's turn: on the 28th nothing goes. */
+      await email.runDailyEmails("2026-11-28");
+      assert(outboxFor(dir, address).length === 0, "No summary before the month is over.");
+
+      const first = await email.runDailyEmails("2026-12-01");
+      assert(first.available && first.sent >= 1, `The job could send: ${JSON.stringify(first)}`);
+      const messages = outboxFor(dir, address);
+      assert(messages.length === 1, `One email: ${messages.map((m) => m.subject)}`);
+      const [summary] = messages;
+      assert(summary.subject === "November 2026: ₹50,000 kept".replace(" 2026", ""), `Subject: ${summary.subject}`);
+      assert(summary.text.includes("Money in ₹80,000 · Money out ₹30,000") && summary.text.includes("You kept 62.5% of what came in"), summary.text);
+      assert(summary.text.includes("/profile") && summary.html.includes("Turn it off in Profile"), "It says where to turn it off.");
+      assert(!summary.html.includes("<b>&</b>"), "A merchant's own text is escaped in the HTML.");
+
+      await email.runDailyEmails("2026-12-01");
+      await email.runDailyEmails("2026-12-02");
+      assert(outboxFor(dir, address).length === 1, "Sent once, however often the job runs.");
+    });
+    assert(outboxFor(dir, quietAddress).length === 0, "Nothing to somebody who switched it off.");
+  });
+  /* Without a way to send, the job does nothing and says so. */
+  const saved = process.env.FINANCE_MAIL_OUTBOX;
+  delete process.env.FINANCE_MAIL_OUTBOX;
+  try {
+    const result = await email.runDailyEmails("2026-12-01");
+    assert(!result.available && result.sent === 0, `No email set up: ${JSON.stringify(result)}`);
+  } finally {
+    if (saved !== undefined) process.env.FINANCE_MAIL_OUTBOX = saved;
+  }
+});
+
+test("the daily job emails a bill three days ahead, once, and not when switched off", async () => {
+  const email = await import("../server/email.ts");
+  await withOutbox(async (dir) => {
+    let address = "";
+    let quietAddress = "";
+    await withScratchPerson("mail-bill", async (mine) => {
+      address = mine;
+      await services.updateAppSettings({ emailMonthly: false });
+      const card = await services.createAccount({
+        name: "Mail Card",
+        type: "credit_card",
+        startingBalancePaise: 0,
+        creditLimitPaise: 100_000_00,
+        paymentDueDay: 18
+      } as Parameters<typeof services.createAccount>[0]);
+      await services.createTransaction({
+        date: "2026-12-05",
+        accountId: card.id,
+        method: "credit_card",
+        merchant: "Shop",
+        typeId: "type_expense",
+        subcategoryId: "sub_shopping",
+        amountPaise: 12_500_00,
+        direction: "outflow",
+        kind: "expense"
+      } as Parameters<typeof services.createTransaction>[0]);
+      await withScratchPerson("mail-bill-off", async (other) => {
+        quietAddress = other;
+        await services.updateAppSettings({ emailBills: false, emailMonthly: false });
+        const otherCard = await services.createAccount({
+          name: "Quiet Card",
+          type: "credit_card",
+          startingBalancePaise: 0,
+          creditLimitPaise: 50_000_00,
+          paymentDueDay: 18
+        } as Parameters<typeof services.createAccount>[0]);
+        await services.createTransaction({
+          date: "2026-12-05",
+          accountId: otherCard.id,
+          method: "credit_card",
+          merchant: "Shop",
+          typeId: "type_expense",
+          subcategoryId: "sub_shopping",
+          amountPaise: 2_000_00,
+          direction: "outflow",
+          kind: "expense"
+        } as Parameters<typeof services.createTransaction>[0]);
+      });
+
+      await email.runDailyEmails("2026-12-10");
+      assert(outboxFor(dir, address).length === 0, "Eight days out is not yet a reminder.");
+      await email.runDailyEmails("2026-12-15");
+      const messages = outboxFor(dir, address);
+      assert(messages.length === 1, `One reminder three days out: ${messages.map((m) => m.subject)}`);
+      assert(messages[0].subject === "Mail Card: ₹12,500 due in 3 days", `Subject: ${messages[0].subject}`);
+      assert(messages[0].text.includes("Turn bill emails off in Profile"), "It says where to turn it off.");
+      await email.runDailyEmails("2026-12-16");
+      await email.runDailyEmails("2026-12-17");
+      assert(outboxFor(dir, address).length === 1, "Each bill is reminded about once.");
+    });
+    assert(outboxFor(dir, quietAddress).length === 0, "Nothing to somebody who switched bill emails off.");
+  });
+});
+
+test("the daily job cannot be run without the cron secret", async () => {
+  const vercel = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../vercel.json"), "utf8")) as {
+    crons?: Array<{ path: string; schedule: string }>;
+  };
+  assert(vercel.crons?.some((cron) => cron.path === "/api/cron/daily"), `vercel.json schedules the daily job: ${JSON.stringify(vercel.crons)}`);
+
+  const { app, ready } = await import("../server/index.ts");
+  await ready;
+  const saved = process.env.CRON_SECRET;
+  try {
+    delete process.env.CRON_SECRET;
+    let response = await app.inject({ method: "GET", url: "/api/cron/daily" });
+    assert(response.statusCode === 503, `Without a secret configured it is not set up: ${response.statusCode}`);
+    process.env.CRON_SECRET = "qa-cron-secret-0123456789";
+    response = await app.inject({ method: "GET", url: "/api/cron/daily" });
+    assert(response.statusCode === 401, `No token, no run: ${response.statusCode}`);
+    response = await app.inject({ method: "GET", url: "/api/cron/daily", headers: { authorization: "Bearer wrong-secret-0123456789" } });
+    assert(response.statusCode === 401, `A wrong token, no run: ${response.statusCode}`);
+    response = await app.inject({ method: "GET", url: "/api/cron/daily", headers: { authorization: "Bearer qa-cron-secret-0123456789" } });
+    assert(response.statusCode === 200, `The right token runs it: ${response.statusCode} ${response.body}`);
+    assert("available" in JSON.parse(response.body), `It reports what it did: ${response.body}`);
+    /* And the rest of the API is still closed to a request without a session. */
+    response = await app.inject({ method: "GET", url: "/api/nudges" });
+    assert(response.statusCode === 401, `The nudges need a session: ${response.statusCode}`);
+  } finally {
+    if (saved === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = saved;
+  }
+});
+
+test("a merchant brings back the SubType it was last recorded under", async () => {
+  await withScratchPerson("merchant", async () => {
+    const bank = await services.createAccount({ name: "Merchant Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    await scratchSpend(bank.id, "2026-03-01", "sub_groceries", 500, "Big Basket");
+    await scratchSpend(bank.id, "2026-04-01", "sub_dining_food", 300, "big basket ");
+    await scratchSpend(bank.id, "2026-02-01", "sub_shopping", 900, "Amazon");
+    await services.createTransaction({
+      date: "2026-04-02",
+      accountId: bank.id,
+      method: "upi",
+      merchant: "Mystery",
+      amountPaise: 100_00,
+      direction: "outflow",
+      kind: "expense"
+    } as Parameters<typeof services.createTransaction>[0]);
+
+    const merchants = await services.listMerchants();
+    const basket = merchants.find((item) => item.name.toLowerCase() === "big basket");
+    assert(basket?.count === 2, `Spellings of one merchant are one entry: ${JSON.stringify(basket)}`);
+    assert(basket.typeId === "type_expense" && basket.subcategoryId === "sub_dining_food", `The latest SubType wins: ${JSON.stringify(basket)}`);
+    const amazon = merchants.find((item) => item.name === "Amazon");
+    assert(amazon?.subcategoryId === "sub_shopping", `Amazon was shopping: ${JSON.stringify(amazon)}`);
+    const mystery = merchants.find((item) => item.name === "Mystery");
+    assert(mystery && mystery.subcategoryId === null && mystery.typeId === null, `Never categorised, nothing to bring back: ${JSON.stringify(mystery)}`);
+  });
 });
 
 await dbModule.asOwner(async () => {
