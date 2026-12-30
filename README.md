@@ -38,6 +38,10 @@ is decided by a single environment variable, `DATABASE_URL`.
   on your default account, suggests shops from your own history as you type (picking one brings back the
   SubType it was last recorded under, if none is chosen yet), and can make a new SubType, such as Silver,
   without leaving the form.
+- **Speak** a transaction: tap the microphone, say "I paid 300 rupees from HDFC on groceries", and a card comes
+  back filled in to check and save. Nothing is added until you tap Save. It asks when two of your accounts fit, and
+  opens the full form for a transfer, a card bill or anything else the card does not cover. Needs an OpenAI key
+  (see Deploying); without one the microphone is not shown.
 - **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
   date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
   filters show, undo after delete, add again, and multi-select delete. Money out, Money in and Net above the
@@ -325,6 +329,12 @@ schedules for 08:00 India time. Set `CRON_SECRET` in Vercel (a long random strin
 scheduled call) along with the two email settings above. Without `CRON_SECRET` the job refuses to run, and
 without email set up it runs and sends nothing.
 
+**Speaking a transaction.** Speak sends the recording to [OpenAI](https://platform.openai.com), which turns it into
+words and then into the fields of a transaction. Set `OPENAI_API_KEY` in Vercel; until it is set, no microphone is
+shown. The key stays on the server. The names of the person's accounts, Types, SubTypes and most used merchants go
+with the recording so it can be matched to them; balances, past transactions, and their name and email do not.
+Each person can speak 40 a day. Anyone who can sign up can use it, so give the key a budget in OpenAI too.
+
 ## The iPhone app
 
 `ios/` holds a SwiftUI app that shows the hosted site full screen, so every change to the site reaches the app
@@ -336,6 +346,8 @@ with no app update. What it adds around the site:
 - pull to refresh, and a "Can't reach" screen with a retry when offline
 - exports and the import template open the share sheet, so they can be saved to Files or sent on
 - links off the site open in Safari
+- the microphone, for Speak and for nothing but the site itself. This is the one part of Speak that lives in the
+  app, so a copy installed before it was added has to be built again from Xcode once
 - reminders on the lock screen at 9 am, three days before and on the day, for card bills, loan EMIs, autopay
   debits, policy renewals and date fields marked Remind me; tapping one opens its page. The site hands the app
   the next 45 days whenever it loads, so they are booked on the phone itself and refresh each time the app is

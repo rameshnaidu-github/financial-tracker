@@ -186,6 +186,13 @@ extension SiteModel: WKUIDelegate {
         }
         return nil
     }
+
+    /// The site's own Speak screen may listen; nothing else may, and nothing gets the camera. iOS
+    /// still asks once, for the app. Without this the web view would ask again on every recording.
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+        type == .microphone && origin.host == AppConfig.siteURL.host() ? .grant : .deny
+    }
 }
 
 extension SiteModel: WKDownloadDelegate {

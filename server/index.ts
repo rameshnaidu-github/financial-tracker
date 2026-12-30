@@ -24,6 +24,8 @@ import { getMonthlyStatement } from "./statement.ts";
 import { dismissRepeating, getNudges, getYearInReview, markMilestoneSeen } from "./engagement.ts";
 import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.ts";
 import { runDailyEmails } from "./email.ts";
+import { audioType, draftFromRecording, takeVoiceTurn, voiceAvailable, voiceContext } from "./voice.ts";
+import { VOICE_MAX_BYTES } from "../shared/voice.ts";
 import { timingSafeEqual } from "node:crypto";
 import {
   SESSION_COOKIE,
@@ -499,7 +501,9 @@ app.get("/api/bootstrap", async () => (
   lentLoans: await listLentLoans(),
   investments: await listInvestments(),
   goldPrices: await getGoldPrices(),
-  vacations: await listVacations(true)
+  vacations: await listVacations(true),
+  /* Whether the microphone is offered at all: without a key there is nothing to hear with. */
+  voiceAvailable: voiceAvailable()
 }));
 
 app.get("/api/profile", async () => getProfile());
@@ -733,6 +737,33 @@ app.get("/api/transactions", async (request) => {
 app.post("/api/transactions", async (request, reply) => {
   const result = await createTransaction(request.body as never);
   return reply.status(201).send(result);
+});
+
+/*
+ * A payment said aloud, answered with the fields it fills in. It saves nothing: the card it fills
+ * is read by the person, and their Save goes through the route above like any other.
+ */
+app.post("/api/voice/transaction", expensiveRouteLimit, async (request, reply) => {
+  if (!voiceAvailable()) {
+    return reply.status(503).send({ error: "Voice is not set up on this site. It needs OPENAI_API_KEY." });
+  }
+  const file = await request.file({ limits: { fileSize: VOICE_MAX_BYTES } });
+  const type = audioType(file?.mimetype);
+  /* Read before it is judged. A file answered while half of it is still arriving leaves the
+     browser's connection stuck, and whatever it asks for next waits over a minute. */
+  const audio = await file?.toBuffer().catch(() => null);
+  if (!type) {
+    return reply.status(400).send({ error: "Send a recording." });
+  }
+  if (!audio) {
+    return reply.status(413).send({ error: "That recording is too long. Say one payment at a time." });
+  }
+  await takeVoiceTurn();
+  const context = await voiceContext();
+  /* Listening takes seconds and the pool is three connections wide, so this request gives its own
+     back first, with the count committed. Nothing after this line may touch the database. */
+  await endRequestTransaction(true);
+  return draftFromRecording(audio, type, context);
 });
 
 app.patch("/api/transactions/:id", async (request) => {

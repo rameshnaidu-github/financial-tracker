@@ -38,6 +38,7 @@ import { Megaphone as PhMegaphone } from "@phosphor-icons/react/dist/csr/Megapho
 import { Moon as PhMoon } from "@phosphor-icons/react/dist/csr/Moon";
 import { PencilSimple } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { PiggyBank as PhPiggyBank } from "@phosphor-icons/react/dist/csr/PiggyBank";
+import { Microphone as PhMicrophone } from "@phosphor-icons/react/dist/csr/Microphone";
 import { Plus as PhPlus } from "@phosphor-icons/react/dist/csr/Plus";
 import { Question } from "@phosphor-icons/react/dist/csr/Question";
 import { SlidersHorizontal as PhSlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
@@ -104,6 +105,7 @@ export const Pencil = wrap(PencilSimple, "Pencil");
 export const PiggyBank = wrap(PhPiggyBank, "PiggyBank");
 export const Flag = wrap(PhFlag, "Flag");
 export const Plane = wrap(Airplane, "Plane");
+export const Microphone = wrap(PhMicrophone, "Microphone");
 export const Plus = wrap(PhPlus, "Plus");
 export const RotateCcw = wrap(ArrowCounterClockwise, "RotateCcw");
 export const Search = wrap(MagnifyingGlass, "Search");

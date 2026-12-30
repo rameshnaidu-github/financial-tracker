@@ -1,5 +1,6 @@
 import type { CustomField, HoldingGrouping } from "../shared/finance.ts";
 import type { MonthlyStatement } from "../shared/statement.ts";
+import type { VoiceDraft } from "../shared/voice.ts";
 import type { CreateGoalInput, Nudges, SavingsGoal, UpdateGoalInput, YearInReview } from "../shared/engagement.ts";
 import type {
   CardSpendHistory,
@@ -124,7 +125,11 @@ async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body)
   });
+  return answerOf<T>(path, response);
+}
 
+/** What came back, or the refusal as an error. Shared with the one upload that is not JSON. */
+async function answerOf<T>(path: string, response: Response): Promise<T> {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     const error = new Error(refusalMessage(payload));
@@ -415,6 +420,13 @@ export const Api = {
   /* The EMIs and AutoPay debits recorded in a range, each with what it paid. */
   scheduledPayments: (from: string, to: string) =>
     api<ScheduledPayment[]>(`/api/scheduled-payments?${new URLSearchParams({ from, to })}`),
+  /** A recording of a transaction, answered with the fields it fills in. Saves nothing. */
+  readVoice: async (clip: Blob, signal: AbortSignal) => {
+    const form = new FormData();
+    form.set("file", clip, "transaction");
+    const path = "/api/voice/transaction";
+    return answerOf<VoiceDraft>(path, await fetch(path, { method: "POST", body: form, signal }));
+  },
   createTransaction: (body: CreateTransactionPayload) =>
     api<{ transaction: Transaction; duplicateCandidates: Transaction[] }>("/api/transactions", {
       method: "POST",

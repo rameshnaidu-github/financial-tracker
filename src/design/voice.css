@@ -1,0 +1,204 @@
+/* ---------- Adding a transaction by voice ---------- */
+
+/* On a phone the microphone is in the bar, so the page header does not repeat it. */
+@media (max-width: 720px) {
+  .page-speak {
+    display: none;
+  }
+}
+
+/* Three actions beside the account filter leave a small laptop's header short of room. The filter
+   gives way and Import drops its second word, rather than either sliding over the page's title. */
+@media (min-width: 1121px) and (max-width: 1400px) {
+  .topbar:has(.page-speak) .topbar-title {
+    min-width: max-content;
+  }
+
+  .topbar:has(.page-speak) .topbar-actions {
+    min-width: 0;
+  }
+
+  .topbar:has(.page-speak) .account-filter {
+    flex: 0 1 224px;
+    min-width: 92px;
+  }
+
+  .page-speak ~ .primary-action,
+  .page-speak,
+  .page-import {
+    flex: none;
+  }
+
+  .topbar:has(.page-speak) .page-import .wide-only {
+    display: none;
+  }
+}
+
+.voice-listen {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+/* One level drawn across every bar. The voice moves it, so it is the proof the microphone hears. */
+.voice-meter {
+  --level: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 96px;
+}
+
+.voice-meter i {
+  width: 4px;
+  height: 100%;
+  border-radius: 2px;
+  background-color: var(--thread);
+  transform: scaleY(calc(0.05 + 0.95 * var(--level) * var(--share)));
+  transition: transform 100ms linear;
+}
+
+.voice-meter.is-asking i,
+.voice-meter.is-reading i {
+  background-color: var(--bar-faint);
+  transform: scaleY(0.05);
+}
+
+.voice-meter.is-reading i {
+  animation: voice-reading 1.2s var(--ease) infinite alternate;
+}
+
+.voice-meter.is-reading i:nth-child(3n) {
+  animation-delay: -400ms;
+}
+
+.voice-meter.is-reading i:nth-child(3n + 1) {
+  animation-delay: -800ms;
+}
+
+@keyframes voice-reading {
+  to {
+    transform: scaleY(0.16);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-meter.is-reading i {
+    animation: none;
+  }
+}
+
+.voice-stage {
+  font-size: 20px;
+  font-weight: 450;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-stage span + span {
+  color: var(--text-3);
+}
+
+.voice-example,
+.voice-problem {
+  max-width: 36ch;
+  color: var(--text-2);
+  text-wrap: balance;
+}
+
+.voice-problem {
+  padding: 24px 0 8px;
+  color: var(--text);
+}
+
+.voice-privacy {
+  max-width: 56ch;
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.voice-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.voice-actions > button {
+  min-height: 48px;
+}
+
+.voice-review {
+  display: grid;
+  gap: 16px;
+}
+
+.voice-review:focus {
+  outline: none;
+}
+
+.voice-heard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
+}
+
+.voice-heard > p {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.voice-heard > .field-hint {
+  grid-column: 1 / -1;
+}
+
+/* Above the full form, which has no gap of its own to give it. */
+.voice-heard + .entry-form {
+  margin-top: 16px;
+}
+
+/* The figure is what a misheard word changes most, so it is the largest thing on the card. */
+.voice-amount > span {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 34px;
+  line-height: 44px;
+}
+
+.voice-amount > span > span {
+  color: var(--text-3);
+}
+
+/* Important, because phones hold every field at 16px that way to stop the page zooming in on a
+   tap. This is over that, so it does not zoom either. */
+.voice-review .voice-amount input {
+  min-height: 56px;
+  font-size: 34px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: -8px;
+}
+
+/* A long account name takes a second line. Kept on one, it made the whole card wider than a phone. */
+.voice-choices > button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

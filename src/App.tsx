@@ -24,6 +24,7 @@ import {
   LayoutGrid,
   Loader2,
   Megaphone,
+  Microphone,
   Moon,
   MoreVertical,
   Pencil,
@@ -61,6 +62,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
+import { VoiceHeard, VoiceRecorder, VoiceReview } from "./voice-entry";
+import { fitsTheCard, startFromDraft, type EntryStart } from "./voice-start";
+import type { VoiceDraft } from "../shared/voice";
 import { GettingStarted, PageHint } from "./onboarding";
 import { WelcomeTour } from "./welcome-tour";
 import { AUTH_COPY, SignInForm, type AuthMode } from "./sign-in-form";
@@ -76,6 +80,7 @@ import {
   formatMonth,
   EARLIEST_DATE,
   LATEST_DATE,
+  methodLabel,
   formatDayHeading,
   groupHoldingsByPeriod,
   groupTransactionsByDay,
@@ -594,13 +599,16 @@ export function MobileNav({
   activePage,
   moreOpen,
   onNavigate,
-  onRecord
+  onRecord,
+  onSpeak
 }: {
   primary: Page[];
   activePage: Page;
   moreOpen: boolean;
   onNavigate: (page: Page) => void;
   onRecord: () => void;
+  /** Opens the microphone. Absent where the site has no way to hear, and the bar is five again. */
+  onSpeak?: () => void;
 }) {
   const half = Math.ceil(primary.length / 2);
   const renderPage = (page: Page) => {
@@ -633,6 +641,12 @@ export function MobileNav({
         <Plus size={22} weight="bold" />
         <span>Record</span>
       </button>
+      {onSpeak && (
+        <button type="button" className="mobile-nav-speak" onClick={onSpeak} aria-label="Record a transaction by voice">
+          <Microphone size={22} />
+          <span>Speak</span>
+        </button>
+      )}
       {primary.slice(half).map(renderPage)}
     </nav>
   );
@@ -1104,6 +1118,7 @@ export default function App() {
    * `?add=1` URL cannot either -- that page reads its filters once, when it mounts.
    */
   const [recordNonce, setRecordNonce] = useState(0);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const contentRef = useRef<HTMLElement>(null);
   useScrollReveal(contentRef, activePage);
   // The content area appearing (after sign-in, or on load) is an arrival; see markArrival.
@@ -1201,6 +1216,12 @@ export default function App() {
     navigate("transactions");
     setRecordNonce((n) => n + 1);
   }, [navigate]);
+
+  /* Opens over whatever page is showing: saying a transaction is not a reason to lose your place. */
+  const openVoice = useCallback(() => {
+    setMoreOpen(false);
+    setVoiceOpen(true);
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -1515,6 +1536,8 @@ export default function App() {
     return Number.isFinite(parsed) && parsed >= 1 && parsed <= 100 ? Math.round(parsed) : 30;
   })();
   const activeAccounts = accounts.filter((account) => !account.isArchived);
+  /* A microphone that could not hear, or had no account to record against, is not offered. */
+  const canSpeak = Boolean(bootstrap?.voiceAvailable) && activeAccounts.length > 0;
 
   /* What needs attention, worked out from what the shell already holds. The list is the rule's
      output: nothing qualifying means an empty list, and the control says so rather than hiding. */
@@ -1828,6 +1851,7 @@ export default function App() {
                       requestConfirm={requestConfirm}
                       onAccountSelect={setSelectedAccountId}
                       recordNonce={recordNonce}
+                      onSpeak={canSpeak ? openVoice : undefined}
                       defaultAccountId={bootstrap?.settings?.default_account_id ?? ""}
                     />
         );
@@ -2144,6 +2168,27 @@ export default function App() {
 
       {statement && <MonthlyReportPrint statement={statement} onDone={closeReport} />}
 
+      {voiceOpen && canSpeak && (
+        <VoiceTransaction
+          accounts={activeAccounts}
+          defaultAccountId={bootstrap?.settings?.default_account_id ?? ""}
+          loans={loans.filter((loan) => !loan.isArchived)}
+          cardEmis={cardEmis.filter((emi) => !emi.isArchived)}
+          subscriptions={subscriptions}
+          holdings={investments}
+          vacations={vacations.filter((vacation) => !vacation.isArchived)}
+          lentLoans={lentLoans}
+          categoryTypes={categoryTypes}
+          refresh={refresh}
+          showNotice={showNotice}
+          onClose={() => setVoiceOpen(false)}
+          onByHand={() => {
+            setVoiceOpen(false);
+            requestRecord();
+          }}
+        />
+      )}
+
       {moreOpen && navigationModel.more.length > 1 && (
         <MoreSheet
           pages={navigationModel.more}
@@ -2158,6 +2203,7 @@ export default function App() {
         activePage={activePage}
         moreOpen={moreOpen}
         onRecord={requestRecord}
+        onSpeak={canSpeak ? openVoice : undefined}
         onNavigate={(page) => {
           setMoreOpen(false);
           navigate(page);
@@ -3057,6 +3103,82 @@ const NEW_SUBTYPE_EXAMPLE: Partial<Record<string, string>> = {
   transfer: "Sister"
 };
 
+/**
+ * Saying a transaction: the microphone, then what was understood, then Save.
+ *
+ * What an ordinary payment needs is on a short card. Anything that also needs a loan, a holding or
+ * a second account goes to the entry form below, with the same fields already filled in.
+ */
+function VoiceTransaction({
+  onClose,
+  onByHand,
+  ...entry
+}: Omit<
+  Parameters<typeof TransactionEntryForm>[0],
+  "selectedAccountId" | "batchId" | "start" | "onDone" | "onCancel"
+> & {
+  onClose: () => void;
+  onByHand: () => void;
+}) {
+  const { accounts, categoryTypes, defaultAccountId = "" } = entry;
+  const [draft, setDraft] = useState<VoiceDraft | null>(null);
+  const [start, setStart] = useState<EntryStart | null>(null);
+  const [allFields, setAllFields] = useState(false);
+  const [batchId, setBatchId] = useState("");
+  useEffect(() => {
+    const week = mondayWeekRange();
+    /* Optional on the way in, as on the Transactions page: an entry without its week is still one. */
+    Api.currentBatch(week.weekStart, week.weekEnd)
+      .then((batch) => setBatchId(batch.id))
+      .catch(() => undefined);
+  }, []);
+
+  const heard = (next: VoiceDraft) => {
+    const fields = startFromDraft(next, accounts, categoryTypes, defaultAccountId);
+    setStart(fields);
+    setAllFields(!fitsTheCard(fields, categoryTypes));
+    setDraft(next);
+  };
+  const again = () => setDraft(null);
+  const example = accounts.find((account) => account.id === defaultAccountId) ?? accounts[0];
+
+  return (
+    <FormDialog title={draft ? "Check and save" : "Say a transaction"} wide={Boolean(draft) && allFields} onClose={onClose}>
+      {!draft || !start ? (
+        <VoiceRecorder exampleAccount={example?.name ?? "my bank"} onDraft={heard} onByHand={onByHand} />
+      ) : allFields ? (
+        <>
+          <VoiceHeard draft={draft} onAgain={again} />
+          <TransactionEntryForm
+            {...entry}
+            selectedAccountId=""
+            batchId={batchId}
+            start={start}
+            onDone={onClose}
+            onCancel={onClose}
+          />
+        </>
+      ) : (
+        <VoiceReview
+          draft={draft}
+          start={start}
+          accounts={accounts}
+          categoryTypes={categoryTypes}
+          batchId={batchId}
+          refresh={entry.refresh}
+          showNotice={entry.showNotice}
+          onDone={onClose}
+          onAgain={again}
+          onAllFields={(fields) => {
+            setStart(fields);
+            setAllFields(true);
+          }}
+        />
+      )}
+    </FormDialog>
+  );
+}
+
 function TransactionEntryForm({
   selectedAccountId,
   defaultAccountId = "",
@@ -3069,6 +3191,7 @@ function TransactionEntryForm({
   lentLoans,
   categoryTypes,
   batchId,
+  start,
   refresh,
   showNotice,
   onDone,
@@ -3087,6 +3210,8 @@ function TransactionEntryForm({
   lentLoans: LentLoan[];
   categoryTypes: CategoryType[];
   batchId: string;
+  /** What was said, already worked out. Every field is still open to change. */
+  start?: EntryStart;
   refresh: () => Promise<void>;
   showNotice: (message: string) => void;
   /** Closes the dialog once the entry has landed. */
@@ -3135,10 +3260,14 @@ function TransactionEntryForm({
     newHolding: "",
     /* What the payment bought, for gold (grams) and stocks (shares). */
     units: "",
-    purity: "" as GoldPurity | ""
+    purity: "" as GoldPurity | "",
+    ...start
   });
 
   useEffect(() => {
+    /* Said, but not clearly enough to tell which account: left to be chosen. Filling in the first
+       one would put the payment on an account nobody named. */
+    if (start && !form.accountId) return;
     if (firstAccount && !visibleAccounts.some((account) => account.id === form.accountId)) {
       setForm((current) => ({
         ...current,
@@ -3146,7 +3275,7 @@ function TransactionEntryForm({
         method: firstAccount.type === "credit_card" ? "credit_card" : "upi"
       }));
     }
-  }, [firstAccount, form.accountId, visibleAccounts]);
+  }, [firstAccount, form.accountId, start, visibleAccounts]);
 
   useEffect(() => {
     if (form.typeId && !categoryTypes.some((type) => type.id === form.typeId)) {
@@ -3378,6 +3507,7 @@ function TransactionEntryForm({
           }}
           required
         >
+          {!form.accountId && <option value="">Choose account</option>}
           {visibleAccounts.map((account) => (
             <option key={account.id} value={account.id}>
               {account.name}
@@ -3818,6 +3948,7 @@ function TransactionsPage({
   requestConfirm,
   onAccountSelect,
   recordNonce,
+  onSpeak,
   defaultAccountId
 }: {
   selectedAccountId: string;
@@ -3837,6 +3968,8 @@ function TransactionsPage({
   onAccountSelect: (accountId: string) => void;
   /** Bumped by the Record button in the phone bar; each bump opens the form. */
   recordNonce: number;
+  /** Opens the microphone. Absent where the site has no way to hear. */
+  onSpeak?: () => void;
   /** The account the owner chose on the Accounts page for new transactions. Blank for none. */
   defaultAccountId: string;
 }) {
@@ -4344,12 +4477,19 @@ function TransactionsPage({
         title="Transactions"
         actions={
           <>
-            <button type="button" className="secondary-action" onClick={() => setImportOpen(true)}>
+            <button type="button" className="secondary-action page-import" onClick={() => setImportOpen(true)}>
               <FileSpreadsheet size={17} />
               <span>
                 Import<span className="wide-only"> transactions</span>
               </span>
             </button>
+            {/* A phone has this in its bar, under the thumb. */}
+            {onSpeak && (
+              <button type="button" className="secondary-action page-speak" onClick={onSpeak}>
+                <Microphone size={17} />
+                Speak
+              </button>
+            )}
             <button type="button" className="primary-action" data-tour="record-page" onClick={() => setAdding(true)}>
               <Plus size={17} />
               Add transaction
@@ -12834,7 +12974,12 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
   {
     question: "Where is my data stored, and who else can see it?",
     answer:
-      "This copy runs on the web, so your accounts, transactions, budgets and settings live in a hosted Postgres database rather than on your phone or laptop. Getting in needs your email and password, and there is no sign-up: an account only exists because the owner created one with the account command. Every row carries whose it is, and every question the app asks the database names the person asking — there is a test that reads every one of those questions and fails if a single one forgets, which is what stops two people on the same copy ever seeing each other's money. The tables also refuse to let one person's row point at another's. You can also run the app on your own machine instead, which keeps the database in a file under the project and reaches nothing outside it."
+      "This copy runs on the web, so your accounts, transactions, budgets and settings live in a hosted Postgres database rather than on your phone or laptop. Getting in needs your email and password. Anyone with the link can make an account, and it starts empty and holds only what they record in it. Every row carries whose it is, and every question the app asks the database names the person asking — there is a test that reads every one of those questions and fails if a single one forgets, which is what stops two people on the same copy ever seeing each other's money. The tables also refuse to let one person's row point at another's. You can also run the app on your own machine instead, which keeps the database in a file under the project and sends nothing out of it unless you set up email or voice there. If you use Speak, that recording goes to OpenAI to be read; the next answer says what goes with it."
+  },
+  {
+    question: "How do I add a transaction by voice?",
+    answer:
+      "Tap Speak and say one payment in a sentence: the amount, the bank or card, and what it was for, such as 300 rupees from HDFC on groceries. Say yesterday, or the date, if it was not today. It stops listening shortly after you stop talking, or when you tap Done. The card that comes back shows what was heard and what was made of it. If more than one of your accounts fits, it asks which. Correct anything that is wrong and tap Save; nothing is added until you do. A transfer, a card bill or an investment opens the full form instead, with what you said already in it. The recording goes to OpenAI to be read, with the names of your accounts, SubTypes and usual shops, and this app does not keep it. Your balances and past transactions are not sent. You can add up to 40 a day this way. If you see no Speak button, this copy has not been set up for it."
   },
   {
     question: "How is 'Available cash' calculated?",
@@ -15079,14 +15224,6 @@ function accountTypeLabel(type: Account["type"]) {
   if (type === "credit_card") return "Credit card";
   if (type === "food_card") return "Food card";
   return "Bank account";
-}
-
-function methodLabel(method: PaymentMethod) {
-  if (method === "upi") return "UPI";
-  if (method === "credit_card") return "Credit card";
-  if (method === "bank_transfer") return "Bank transfer";
-  if (method === "cash") return "Cash";
-  return "Other";
 }
 
 

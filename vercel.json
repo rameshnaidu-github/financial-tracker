@@ -41,7 +41,7 @@
         },
         {
           "key": "permissions-policy",
-          "value": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          "value": "camera=(), geolocation=(), microphone=(self), payment=(), usb=()"
         },
         {
           "key": "referrer-policy",
