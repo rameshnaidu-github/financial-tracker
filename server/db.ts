@@ -634,6 +634,8 @@ const PER_PERSON_SETTINGS = new Set<string>([
   "email_bills",
   "email_sent_monthly",
   "email_sent_bills",
+  // How many transactions this person has said aloud today, as "2026-12-30:4".
+  "voice_day",
   // Good news already shown, and repeating payments waved away as not being an AutoPay.
   "milestones_seen",
   "repeating_dismissed",

@@ -176,6 +176,22 @@
     color: var(--on-accent);
   }
 
+  /* The other way to record, beside the first and drawn as its outline: two filled buttons side
+     by side would leave neither of them the main one. */
+  .mobile-nav .mobile-nav-speak {
+    gap: 2px;
+    color: var(--text-2);
+  }
+
+  .mobile-nav .mobile-nav-speak .ui-icon {
+    width: 52px;
+    height: 34px;
+    border-radius: 10px;
+    box-shadow: inset 0 0 0 1px var(--thread);
+    padding: 6px 15px;
+    color: var(--thread);
+  }
+
   .mobile-more-backdrop {
     position: fixed;
     inset: 0;
@@ -1066,6 +1082,13 @@
 }
 
 @media (max-width: 380px) {
+  /* Six in the bar leave each about 51px, and two 52px buttons side by side would touch. */
+  .mobile-nav .mobile-nav-record .ui-icon,
+  .mobile-nav .mobile-nav-speak .ui-icon {
+    width: 44px;
+    padding-inline: 11px;
+  }
+
   .bank-account-figure strong {
     font-size: 32px;
   }

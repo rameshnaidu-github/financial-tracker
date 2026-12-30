@@ -21,6 +21,12 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2026-12-30",
+    added: [
+      "Say a transaction instead of filling one in. Tap Speak, beside Record at the bottom of a phone or beside Add transaction on the Transactions page on a larger screen, and say something like \"I paid 300 rupees from HDFC on groceries\". It stops listening when you do, and a card comes back with the amount, account, SubType, date and shop filled in. Correct anything that is wrong and tap Save; nothing is added until you do. If two of your accounts fit, it asks which one, and a shop you have used before brings back its last SubType. OpenAI reads the recording, along with the names of your accounts, SubTypes and usual shops, but no balances. Speak appears once this site is set up for it."
+    ]
+  },
+  {
     date: "2026-12-27",
     added: [
       "Goals, under Plan: name what you are saving for, the amount and, if you like, the date you want it by. Link a bank account or an investment and the goal fills itself as money moves; link nothing and update the amount yourself. Each goal says how much a month gets you there, and Overview shows the three closest to done.",

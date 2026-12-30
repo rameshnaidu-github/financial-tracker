@@ -6,6 +6,8 @@
 	<string>$(SITE_URL)</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID keeps your balances private when someone else picks up your phone.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The microphone lets you say a transaction instead of typing it. It is on only while the Speak screen is listening.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UILaunchScreen</key>

@@ -231,6 +231,8 @@ export type Bootstrap = {
   /** The household's price for a gram of 24K and of 22K gold. */
   goldPrices: GoldPrices;
   vacations: Vacation[];
+  /** Whether this site can hear a transaction said aloud. Without it no microphone is shown. */
+  voiceAvailable: boolean;
 };
 
 /** Money lent to someone: what was lent, what has come back, and what is still owed. */

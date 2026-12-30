@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { Agent, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
@@ -31,8 +33,10 @@ import { WHATS_NEW } from "../src/whats-new.ts";
 import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import { customFieldReminders, fieldSuggestions, fromDraftFields, newDraftField, toDraftFields } from "../src/custom-fields.ts";
-import { customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
+import { DEFAULT_CATEGORY_TYPES, customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
+import { fitsTheCard, startFromDraft } from "../src/voice-start.ts";
 import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand } from "../shared/brands.ts";
+import { VOICE_MAX_BYTES, VOICE_PER_DAY, pauseDetector } from "../shared/voice.ts";
 import type { Account, AutopaySubscription, InsurancePolicy, Loan, ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
@@ -9284,6 +9288,491 @@ test("a merchant brings back the SubType it was last recorded under", async () =
     const mystery = merchants.find((item) => item.name === "Mystery");
     assert(mystery && mystery.subcategoryId === null && mystery.typeId === null, `Never categorised, nothing to bring back: ${JSON.stringify(mystery)}`);
   });
+});
+
+/* ---------- Voice ---------- */
+
+const voice = await import("../server/voice.ts");
+
+/** A reading with nothing in it, to say one thing at a time against. */
+const nothingSaid: Parameters<typeof voice.draftFrom>[1] = {
+  amount: null,
+  more_payments: false,
+  accounts: [],
+  to_account: null,
+  type: null,
+  sub_type: null,
+  sub_type_was_said: false,
+  merchant: null,
+  date: null,
+  method: null
+};
+const voiceFixture: Parameters<typeof voice.draftFrom>[2] = {
+  today: "2026-12-30",
+  accounts: [
+    { id: "a-savings", name: "HDFC Savings", type: "bank" },
+    { id: "a-icici", name: "ICICI Salary", type: "bank" },
+    { id: "a-card", name: "HDFC Millennia", type: "credit_card" }
+  ],
+  types: [
+    {
+      id: "type_expense",
+      name: "Expense",
+      behavior: "expense",
+      subcategories: [
+        { id: "sub_groceries", name: "Groceries" },
+        { id: "sub_shopping", name: "Shopping" }
+      ]
+    },
+    { id: "type_card_payment", name: "Credit Card Payment", behavior: "card_payment", subcategories: [] }
+  ],
+  merchants: [
+    { name: "Ratnadeep", typeId: "type_expense", subcategoryId: "sub_groceries" },
+    { name: "Old shop", typeId: "type_expense", subcategoryId: "sub_since_deleted" }
+  ]
+};
+const draftOf = (reading: Partial<typeof nothingSaid>) => voice.draftFrom("said", { ...nothingSaid, ...reading }, voiceFixture);
+
+test("a transaction said aloud fills in what was said and asks which account when two fit", async () => {
+  const draft = draftOf({ amount: 300, accounts: [1, 3], type: 1, sub_type: 1, sub_type_was_said: true });
+  assert(draft.amountPaise === 300_00, `300 rupees: ${draft.amountPaise}`);
+  assert(draft.typeId === "type_expense" && draft.subcategoryId === "sub_groceries", `Groceries: ${JSON.stringify(draft)}`);
+  assert(draft.accountId === null, "Two accounts at HDFC, so neither is chosen for them.");
+  assert(draft.accountChoices.join() === "a-savings,a-card", `Both are offered: ${draft.accountChoices.join()}`);
+  assert(draft.merchant === null && draft.date === null && draft.method === null, "What was not said is left blank.");
+
+  const one = draftOf({ amount: 99.5, accounts: [2, 2] });
+  assert(one.accountId === "a-icici" && one.accountChoices.length === 0, `One account named twice is one account: ${JSON.stringify(one)}`);
+  assert(one.amountPaise === 99_50, `Paise survive: ${one.amountPaise}`);
+
+  const bill = draftOf({ amount: 12000, accounts: [2], to_account: 3, type: 2 });
+  assert(bill.toAccountId === "a-card" && bill.typeId === "type_card_payment" && bill.subcategoryId === null, `A card bill: ${JSON.stringify(bill)}`);
+  assert(draftOf({ accounts: [1], to_account: 1 }).toAccountId === null, "Money cannot move from an account to itself.");
+});
+
+test("a transaction said aloud never carries an answer that is not the person's own", async () => {
+  const wrong = draftOf({ amount: -5, accounts: [0, 9, 1.5], to_account: 44, type: 12, sub_type: 99, date: "2026-12-31" });
+  assert(wrong.accountId === null && wrong.accountChoices.length === 0, `No such account: ${JSON.stringify(wrong)}`);
+  assert(wrong.toAccountId === null && wrong.typeId === null && wrong.subcategoryId === null, `No such Type: ${JSON.stringify(wrong)}`);
+  assert(wrong.amountPaise === null, "An amount below zero is no amount.");
+  assert(wrong.date === null, "Tomorrow has not happened yet.");
+  assert(draftOf({ amount: 0 }).amountPaise === null, "Nothing is no amount.");
+  assert(draftOf({ amount: 1e20 }).amountPaise === null, "A figure too large to hold exactly is no amount.");
+  for (const date of ["2026-02-30", "yesterday", ""]) assert(draftOf({ date }).date === null, `Not a day: ${date}`);
+  assert(draftOf({ date: "2026-12-29" }).date === "2026-12-29", "Yesterday is.");
+});
+
+test("a shop said aloud brings back its last SubType unless what it was for was said", async () => {
+  const guessed = draftOf({ merchant: " ratnadeep ", sub_type: 2 });
+  assert(guessed.merchant === "Ratnadeep", `Spelled as before: ${guessed.merchant}`);
+  assert(guessed.subcategoryId === "sub_groceries" && guessed.subcategoryFromMerchant, `As last time: ${JSON.stringify(guessed)}`);
+  const said = draftOf({ merchant: "Ratnadeep", sub_type: 2, sub_type_was_said: true });
+  assert(said.subcategoryId === "sub_shopping" && !said.subcategoryFromMerchant, `What was said wins: ${JSON.stringify(said)}`);
+  const gone = draftOf({ merchant: "Old shop", sub_type: 2 });
+  assert(gone.subcategoryId === "sub_shopping" && !gone.subcategoryFromMerchant, `A SubType since deleted is not brought back: ${JSON.stringify(gone)}`);
+  assert(draftOf({ merchant: "New place" }).merchant === "New place", "A new shop keeps the name it was given.");
+});
+
+/* The Types a new person starts with, and one account of each kind, numbered as OpenAI is given them. */
+const everyType: Parameters<typeof voice.draftFrom>[2] = {
+  today: "2026-12-30",
+  accounts: [
+    { id: "a-hdfc", name: "HDFC Savings", type: "bank" },
+    { id: "a-icici", name: "ICICI Salary", type: "bank" },
+    { id: "a-millennia", name: "HDFC Millennia", type: "credit_card" },
+    { id: "a-neo", name: "Axis Neo", type: "credit_card" },
+    { id: "a-food", name: "Sodexo", type: "food_card" }
+  ],
+  types: DEFAULT_CATEGORY_TYPES.filter((type) => type.behavior !== "adjustment").map((type) => ({
+    id: type.id,
+    name: type.name,
+    behavior: type.behavior,
+    subcategories: type.subcategories.map((sub) => ({ id: sub.id, name: sub.name }))
+  })),
+  merchants: [
+    { name: "Amazon", typeId: "type_expense", subcategoryId: "sub_shopping" },
+    { name: "Ravi", typeId: "type_income", subcategoryId: "sub_other_income" },
+    { name: "Groww", typeId: "type_investment", subcategoryId: "sub_invest_mutual_funds" },
+    { name: "CRED", typeId: "type_expense", subcategoryId: "sub_bills_utilities" }
+  ]
+};
+const typeNo = (id: string) => everyType.types.findIndex((type) => type.id === id) + 1;
+const subNo = (id: string) => everyType.types.flatMap((type) => type.subcategories).findIndex((sub) => sub.id === id) + 1;
+
+/** Each case on its own line, and every one that is wrong reported, not just the first. */
+function checkEach<T>(cases: Array<[said: string, got: T, wanted: T]>) {
+  const wrong = cases
+    .filter(([, got, wanted]) => JSON.stringify(got) !== JSON.stringify(wanted))
+    .map(([said, got, wanted]) => `\n  ${said}: got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`);
+  assert(wrong.length === 0, `${wrong.length} of ${cases.length} wrong:${wrong.join("")}`);
+}
+
+test("money said to come in is never filed as money going out, or the other way round", async () => {
+  const filed = (reading: Partial<typeof nothingSaid>) => {
+    const draft = voice.draftFrom("said", { ...nothingSaid, amount: 500, ...reading }, everyType);
+    return [draft.typeId, draft.subcategoryId];
+  };
+  checkEach([
+    ["a refund from a shop used before", filed({ type: typeNo("type_refund"), merchant: "Amazon" }), ["type_refund", null]],
+    ["a refund for shoes", filed({ type: typeNo("type_refund"), sub_type: subNo("sub_shopping"), sub_type_was_said: true }), ["type_refund", null]],
+    ["money received from a shop used before", filed({ type: typeNo("type_income"), merchant: "Amazon" }), ["type_income", null]],
+    ["money paid to someone who last paid you", filed({ type: typeNo("type_expense"), merchant: "Ravi" }), ["type_expense", null]],
+    ["money from someone who last paid you", filed({ type: typeNo("type_income"), merchant: "Ravi" }), ["type_income", "sub_other_income"]],
+    ["a loan paid back, called income", filed({ type: typeNo("type_income"), sub_type: subNo("sub_loan_repaid"), sub_type_was_said: true }), ["type_loan", "sub_loan_repaid"]],
+    ["a card bill paid through CRED", filed({ type: typeNo("type_card_payment"), merchant: "CRED" }), ["type_card_payment", null]],
+    ["money sent to a friend with a shop's name", filed({ type: typeNo("type_transfer"), merchant: "Amazon" }), ["type_transfer", null]],
+    ["a plain payment to where you invest", filed({ type: typeNo("type_expense"), merchant: "Groww" }), ["type_investment", "sub_invest_mutual_funds"]],
+    ["an investment called an expense", filed({ type: typeNo("type_expense"), sub_type: subNo("sub_invest_gold"), sub_type_was_said: true }), ["type_investment", "sub_invest_gold"]],
+    ["a shop used before and nothing else", filed({ merchant: "Amazon" }), ["type_expense", "sub_shopping"]]
+  ]);
+});
+
+test("money said to move between a person's own accounts keeps both of them", async () => {
+  const moved = (reading: Partial<typeof nothingSaid>) => {
+    const draft = voice.draftFrom("said", { ...nothingSaid, amount: 5000, ...reading }, everyType);
+    return [draft.accountId, draft.accountChoices, draft.toAccountId, draft.typeId, draft.subcategoryId];
+  };
+  checkEach([
+    ["ICICI to HDFC", moved({ accounts: [2], to_account: 1, type: typeNo("type_transfer"), sub_type: subNo("sub_transfer_self") }), ["a-icici", [], "a-hdfc", "type_transfer", "sub_transfer_self"]],
+    ["ICICI to HDFC, with no SubType given", moved({ accounts: [2], to_account: 1, type: typeNo("type_transfer") }), ["a-icici", [], "a-hdfc", "type_transfer", "sub_transfer_self"]],
+    ["ICICI to HDFC, called an expense", moved({ accounts: [2], to_account: 1, type: typeNo("type_expense") }), ["a-icici", [], "a-hdfc", "type_transfer", "sub_transfer_self"]],
+    ["the Millennia bill from ICICI", moved({ accounts: [2], to_account: 3, type: typeNo("type_card_payment") }), ["a-icici", [], "a-millennia", "type_card_payment", null]],
+    ["the Millennia bill, called an expense", moved({ accounts: [2], to_account: 3, type: typeNo("type_expense"), sub_type: subNo("sub_bills_utilities") }), ["a-icici", [], "a-millennia", "type_card_payment", null]],
+    ["both accounts listed as the one paying", moved({ accounts: [2, 3], to_account: 3, type: typeNo("type_card_payment") }), ["a-icici", [], "a-millennia", "type_card_payment", null]],
+    ["the HDFC bill, from HDFC or its card", moved({ accounts: [1, 3], to_account: 3, type: typeNo("type_card_payment") }), ["a-hdfc", [], "a-millennia", "type_card_payment", null]],
+    ["the Millennia bill, from nowhere said", moved({ accounts: [3], to_account: 3, type: typeNo("type_card_payment") }), [null, [], "a-millennia", "type_card_payment", null]],
+    ["a card bill, from ICICI, with the card unclear", moved({ accounts: [2, 3, 4], type: typeNo("type_card_payment"), method: "credit_card" }), ["a-icici", [], null, "type_card_payment", null]],
+    ["salary, with the account given as where it went", moved({ to_account: 1, type: typeNo("type_income"), sub_type: subNo("sub_salary") }), ["a-hdfc", [], null, "type_income", "sub_salary"]],
+    ["a purchase, with the card paying given twice", moved({ accounts: [3], to_account: 3, type: typeNo("type_expense"), sub_type: subNo("sub_shopping") }), ["a-millennia", [], null, "type_expense", "sub_shopping"]],
+    ["a food card, which nothing can be moved to", moved({ accounts: [2], to_account: 5, type: typeNo("type_expense"), sub_type: subNo("sub_dining_food") }), ["a-icici", [], null, "type_expense", "sub_dining_food"]]
+  ]);
+});
+
+test("a payment said to be by credit card is not put on a bank account", async () => {
+  const paid = (reading: Partial<typeof nothingSaid>, accounts = everyType.accounts) => {
+    const draft = voice.draftFrom("said", { ...nothingSaid, amount: 500, ...reading }, { ...everyType, accounts });
+    return [draft.accountId, draft.accountChoices];
+  };
+  const oneCard = everyType.accounts.filter((account) => account.id !== "a-neo");
+  const noCard = everyType.accounts.filter((account) => account.type !== "credit_card");
+  checkEach([
+    ["by credit card, with two cards", paid({ method: "credit_card" }), [null, ["a-millennia", "a-neo"]]],
+    ["by credit card, with one card", paid({ method: "credit_card" }, oneCard), ["a-millennia", []]],
+    ["by credit card, with none", paid({ method: "credit_card" }, noCard), [null, []]],
+    ["HDFC credit card, where HDFC is a bank account too", paid({ method: "credit_card", accounts: [1, 3] }), ["a-millennia", []]],
+    ["HDFC by UPI, where HDFC is a card too", paid({ method: "upi", accounts: [1, 3] }), [null, ["a-hdfc", "a-millennia"]]]
+  ]);
+});
+
+test("a shop outside the sixty used most is still recognised, and only sixty names are sent", async () => {
+  await withScratchPerson("voice-shops", async () => {
+    const bank = await services.createAccount({ name: "Shops Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    for (let shop = 10; shop < 71; shop += 1) await scratchSpend(bank.id, "2026-03-01", "sub_groceries", 10, `Shop ${shop}`);
+    const context = await voice.voiceContext();
+    const last = voice.draftFrom("said", { ...nothingSaid, amount: 10, merchant: "shop 70" }, context);
+    assert(last.subcategoryId === "sub_groceries" && last.merchant === "Shop 70", `The sixty-first is recognised: ${JSON.stringify(last)}`);
+    await withFakeOpenAi(
+      (path) => (path === "audio/transcriptions" ? Response.json({ text: "10 at shop 70" }) : spokenReply({ ...nothingSaid, amount: 10 })),
+      async (sent) => {
+        await voice.draftFromRecording(Buffer.alloc(10), "audio/webm", context);
+        assert((sent[0].body as FormData).getAll("keywords[]").length === 61, "One account and sixty shops go with the recording.");
+        assert(!String(sent[1].body).includes("Shop 70"), "And the same sixty with the words.");
+      }
+    );
+  });
+});
+
+test("the card starts from what was said, and the full form takes what the card cannot", async () => {
+  const accounts = everyType.accounts as unknown as Parameters<typeof startFromDraft>[1];
+  const types = everyType.types as unknown as Parameters<typeof startFromDraft>[2];
+  const start = (reading: Partial<typeof nothingSaid>, usual = "a-icici") =>
+    startFromDraft(voice.draftFrom("said", { ...nothingSaid, amount: 500, ...reading }, everyType), accounts, types, usual);
+  const account = (reading: Partial<typeof nothingSaid>, usual?: string) => {
+    const fields = start(reading, usual);
+    return [fields.accountId, fields.method];
+  };
+  checkEach<unknown>([
+    ["no account said", account({}), ["a-icici", "upi"]],
+    ["no account said, and cash", account({ method: "cash" }), ["a-icici", "cash"]],
+    ["no account said, and the usual one is a card", account({}, "a-neo"), ["a-neo", "credit_card"]],
+    ["no account said, and the usual one is gone", account({}, "a-closed"), ["", "upi"]],
+    ["two that fit", account({ accounts: [1, 3] }), ["", "upi"]],
+    ["a card, by UPI", account({ accounts: [4], method: "upi" }), ["a-neo", "credit_card"]],
+    ["moved to the usual account, from one not said", [start({ to_account: 2 }).accountId, start({ to_account: 2 }).transferAccountId], ["", "a-icici"]],
+    ["a card's bill, when the usual account is a card", account({ to_account: 3 }, "a-neo"), ["", "upi"]],
+    ["no amount", start({ amount: null }).amount, ""],
+    ["one and a half lakh", start({ amount: 150000 }).amount, "150000"],
+    ["paise", start({ amount: 99.5 }).amount, "99.5"],
+    ["a day this device has not reached", startFromDraft({ ...voice.draftFrom("said", nothingSaid, everyType), date: "2099-01-01" }, accounts, types, "").date, todayISO()]
+  ]);
+  const opensCard = (reading: Partial<typeof nothingSaid>) => fitsTheCard(start(reading), types);
+  checkEach([
+    ["a spend", opensCard({ type: typeNo("type_expense"), sub_type: subNo("sub_groceries") }), true],
+    ["nothing but an amount", opensCard({}), true],
+    ["salary", opensCard({ type: typeNo("type_income"), sub_type: subNo("sub_salary") }), true],
+    ["a refund", opensCard({ type: typeNo("type_refund") }), true],
+    ["an AutoPay", opensCard({ type: typeNo("type_expense"), sub_type: subNo("sub_autopay") }), false],
+    ["a card EMI", opensCard({ type: typeNo("type_expense"), sub_type: subNo("sub_expense_emi") }), false],
+    ["a home loan", opensCard({ type: typeNo("type_loan"), sub_type: subNo("sub_home_loan") }), false],
+    ["money lent", opensCard({ type: typeNo("type_loan"), sub_type: subNo("sub_loan_lent") }), false],
+    ["gold", opensCard({ type: typeNo("type_investment"), sub_type: subNo("sub_invest_gold") }), false],
+    ["a card bill", opensCard({ accounts: [2], to_account: 3 }), false],
+    ["a self transfer", opensCard({ accounts: [2], to_account: 1 }), false]
+  ]);
+});
+
+test("a recording in a noisy room ends even though a microphone's first moment is silent", async () => {
+  /* Before sound reaches it the browser measures exactly nothing. That is not how quiet the room is. */
+  const finished = pauseDetector();
+  const levels = [...Array(3).fill(0), 0.008, ...Array(10).fill(0.03), ...Array(25).fill(0.2), ...Array(60).fill(0.03)];
+  const endedAt = levels.findIndex((level, index) => finished.push(level, index * 80));
+  assert(endedAt > 39 && endedAt < 66, `Ends about two seconds after the last word: reading ${endedAt} of ${levels.length}`);
+});
+
+test("a recording ends after a pause, not before anything is said", async () => {
+  const run = (levels: Array<[level: number, ms: number]>) => {
+    const finished = pauseDetector();
+    let at = 0;
+    for (const [level, ms] of levels) {
+      for (const end = at + ms; at < end; at += 80) if (finished.push(level, at)) return at;
+    }
+    return null;
+  };
+  assert(run([[0.003, 20_000]]) === null, "Silence before the first word does not end it.");
+  assert(run([[0.003, 1_000], [0.2, 1_500], [0.003, 1_000], [0.2, 1_000]]) === null, "A breath is not the end.");
+  const quiet = run([[0.003, 1_000], [0.2, 2_000], [0.003, 5_000]]);
+  assert(quiet !== null && quiet > 4_500 && quiet < 5_200, `Ends about two seconds after the last word: ${quiet}`);
+  const noisy = run([[0.03, 1_000], [0.2, 2_000], [0.03, 5_000]]);
+  assert(noisy !== null && noisy < 5_200, `A noisy room still ends: ${noisy}`);
+  assert(run([[0.003, 500], [0.2, 80], [0.003, 5_000]]) === null, "One knock is not speech.");
+});
+
+/** Runs with OpenAI replaced, and hands back everything that would have been sent to it. */
+async function withFakeOpenAi(
+  answer: (path: string) => Response | Promise<Response>,
+  run: (sent: Array<{ path: string; body: unknown; authorization: string | null }>) => Promise<void>
+) {
+  const saved = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, error: console.error };
+  const sent: Array<{ path: string; body: unknown; authorization: string | null }> = [];
+  const logged: string[] = [];
+  process.env.OPENAI_API_KEY = "qa-openai-key";
+  console.error = (...parts: unknown[]) => void logged.push(parts.join(" "));
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://api.openai.com/v1/", "");
+    sent.push({ path, body: init.body, authorization: new Headers(init.headers).get("authorization") });
+    return answer(path);
+  }) as typeof fetch;
+  try {
+    await run(sent);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    console.error = saved.error;
+    if (saved.key === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = saved.key;
+  }
+  assert(!logged.join().includes("qa-openai-key"), `The key is never logged: ${logged.join()}`);
+}
+
+const spokenReply = (reading: object) =>
+  Response.json({
+    status: "completed",
+    output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: JSON.stringify(reading) }] }]
+  });
+
+function recordingUpload(token: string | null, bytes = 2_000, type = "audio/webm;codecs=opus") {
+  const boundary = "qa-voice-boundary";
+  return {
+    method: "POST" as const,
+    url: "/api/voice/transaction",
+    headers: {
+      "content-type": `multipart/form-data; boundary=${boundary}`,
+      ...(token ? { cookie: `ft_session=${encodeURIComponent(token)}` } : {})
+    },
+    payload: Buffer.concat([
+      Buffer.from(`--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="transaction"\r\ncontent-type: ${type}\r\n\r\n`),
+      Buffer.alloc(bytes, 1),
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ])
+  };
+}
+
+test("a recording is read without saving anything, holding the database, or sending more than names", async () => {
+  const auth = await import("../server/auth.ts");
+  const { app, ready } = await import("../server/index.ts");
+  await ready;
+  await withScratchPerson("voice", async (email) => {
+    const bank = await services.createAccount({ name: "Voice <Bank>\nOne", type: "bank", startingBalancePaise: 98_765_43 });
+    await scratchSpend(bank.id, "2026-03-01", "sub_groceries", 4321, "Corner Store");
+    const { token } = await auth.startSession(dbModule.currentUserId());
+    const count = async () => (await services.listTransactions({})).total;
+    const before = await count();
+    let heldDatabase: boolean | undefined;
+
+    process.env.FINANCE_REQUEST_TX = "1";
+    try {
+      await withFakeOpenAi(
+        async (path) => {
+          /* Counting the day's turn writes, so a request still holding its transaction has an id here. */
+          const row = (await dbModule.db.prepare("SELECT pg_current_xact_id_if_assigned()::text AS id").get()) as { id: string | null };
+          heldDatabase = Boolean(heldDatabase) || row.id !== null;
+          return path === "audio/transcriptions"
+            ? Response.json({ text: " 250 at corner store ", languages: [] })
+            : spokenReply({ ...nothingSaid, amount: 250, merchant: "corner store" });
+        },
+        async (sent) => {
+          const response = await app.inject(recordingUpload(token));
+          assert(response.statusCode === 200, `It is read: ${response.statusCode} ${response.body}`);
+          const draft = JSON.parse(response.body);
+          assert(draft.heard === "250 at corner store" && draft.amountPaise === 250_00, `As heard: ${response.body}`);
+          assert(draft.merchant === "Corner Store" && draft.subcategoryId === "sub_groceries", `Matched to their own: ${response.body}`);
+          assert(!response.body.includes("qa-openai-key"), "The key stays on the server.");
+
+          assert(sent.map((call) => call.path).join() === "audio/transcriptions,responses", `Two calls: ${sent.map((call) => call.path).join()}`);
+          assert(sent.every((call) => call.authorization === "Bearer qa-openai-key"), "Both carry the key.");
+          const audio = sent[0].body as FormData;
+          const file = audio.get("file") as File;
+          assert(file.name === "payment.webm" && file.size === 2_000, `The clip as it was recorded: ${file.name} ${file.size}`);
+          const names = audio.getAll("keywords[]").map(String);
+          assert(names.join("|") === "Voice Bank One|Corner Store", `Names, without what OpenAI refuses: ${names.join("|")}`);
+          const asked = JSON.parse(String(sent[1].body));
+          assert(asked.store === false, "OpenAI is told not to keep it.");
+          assert(asked.text.format.strict === true && asked.text.format.schema.additionalProperties === false, "Only the fields asked for can come back.");
+          const everything = names.join() + String(audio.get("prompt")) + String(sent[1].body);
+          for (const secret of [email, "98765", "4321", bank.id, dbModule.currentUserId()]) {
+            assert(!everything.includes(secret), `Sent to OpenAI and should not be: ${secret}`);
+          }
+        }
+      );
+    } finally {
+      delete process.env.FINANCE_REQUEST_TX;
+    }
+    assert(heldDatabase === false, `The database is let go before OpenAI is asked: ${heldDatabase}`);
+    assert((await count()) === before, "Reading a recording saves nothing.");
+  });
+});
+
+test("a recording that cannot be read says so plainly", async () => {
+  const auth = await import("../server/auth.ts");
+  const { app, ready } = await import("../server/index.ts");
+  await ready;
+  const refused = async (label: string, upload: Parameters<typeof recordingUpload>, status: number, words: string, signedIn = true) => {
+    const response = await app.inject({ ...recordingUpload(...upload), remoteAddress: `10.9.8.${status % 250}` });
+    assert(response.statusCode === status, `${label}: ${response.statusCode} ${response.body}`);
+    if (signedIn) assert(JSON.parse(response.body).error.includes(words), `${label}: ${response.body}`);
+  };
+  await withScratchPerson("voice-refused", async () => {
+    const { token } = await auth.startSession(dbModule.currentUserId());
+    const key = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      await refused("No key", [token], 503, "not set up");
+      const boot = await app.inject({ method: "GET", url: "/api/bootstrap", headers: { cookie: `ft_session=${encodeURIComponent(token)}` } });
+      assert(JSON.parse(boot.body).voiceAvailable === false, "Without a key no microphone is offered.");
+    } finally {
+      if (key !== undefined) process.env.OPENAI_API_KEY = key;
+    }
+
+    let transcript = () => Response.json({ text: "300 for tea" });
+    let reading = () => spokenReply({ ...nothingSaid, amount: 300 });
+    await withFakeOpenAi(
+      (path) => (path === "audio/transcriptions" ? transcript() : reading()),
+      async (sent) => {
+        await refused("Not signed in", [null], 401, "", false);
+        await refused("Not a recording", [token, 10, "text/html"], 400, "Send a recording");
+        await refused("Too long", [token, VOICE_MAX_BYTES + 1], 413, "too long");
+        assert(sent.length === 0, "None of those reach OpenAI.");
+        transcript = () => Response.json({ text: "  " });
+        await refused("Silence", [token], 422, "Nothing was heard");
+        assert(sent.length === 1, "Silence is not read any further.");
+        transcript = () => Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key: qa-openai-key" } }, { status: 401 });
+        await refused("A wrong key", [token], 502, "not working right now");
+        transcript = () => Response.json({ text: "300 for tea" });
+        reading = () => Response.json({ status: "incomplete", output: [] });
+        await refused("An answer cut short", [token], 502, "not working right now");
+        const unusable: Array<[string, () => Response]> = [
+          ["A refusal", () => Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "No." }] }] })],
+          ["Not the fields asked for", () => spokenReply({ amount: "three hundred" })],
+          ["Not JSON", () => new Response("<html>Bad gateway</html>", { status: 200 })],
+          ["Out of credit", () => Response.json({ error: { code: "insufficient_quota" } }, { status: 429 })],
+          ["OpenAI down", () => new Response("", { status: 503 })],
+          ["No connection", () => { throw new TypeError("fetch failed"); }],
+          ["No answer in time", () => { throw new DOMException("timed out", "TimeoutError"); }]
+        ];
+        for (const [label, answer] of unusable) {
+          reading = answer;
+          await refused(label, [token], 502, "not working right now");
+        }
+        transcript = () => Response.json({ error: { code: "audio_too_short" } }, { status: 400 });
+        await refused("Too short to hear", [token], 422, "Try saying it again");
+
+        transcript = () => Response.json({ text: "300 for tea" });
+        reading = () => spokenReply({ ...nothingSaid, amount: 300 });
+        const recorders = ["audio/webm;codecs=opus", "audio/webm; codecs=\"opus\"", "audio/mp4", "audio/mp4;codecs=mp4a.40.2", "audio/mp4; codecs=opus", "audio/ogg; codecs=opus", "AUDIO/WEBM"];
+        for (const [index, type] of recorders.entries()) {
+          const response = await app.inject({ ...recordingUpload(token, 2_000, type), remoteAddress: `10.9.7.${index}` });
+          assert(response.statusCode === 200, `A browser that records ${type}: ${response.statusCode} ${response.body}`);
+        }
+        const json = await app.inject({ method: "POST", url: "/api/voice/transaction", headers: { cookie: `ft_session=${encodeURIComponent(token)}` }, payload: { file: "x" }, remoteAddress: "10.9.6.1" });
+        assert(json.statusCode >= 400 && json.statusCode < 500, `Something that is not an upload: ${json.statusCode} ${json.body}`);
+        let last = json;
+        for (let turn = 0; turn < 11; turn += 1) last = await app.inject({ ...recordingUpload(token, 10, "text/html"), remoteAddress: "10.9.5.1" });
+        assert(last.statusCode === 429 && JSON.parse(last.body).error.startsWith("Too many requests. Try again in"), `Eleven in a minute: ${last.statusCode} ${last.body}`);
+      }
+    );
+  });
+});
+
+test("a file too big or of the wrong kind does not hold up the request after it", async () => {
+  const auth = await import("../server/auth.ts");
+  const { app, ready } = await import("../server/index.ts");
+  await ready;
+  /* `inject` has no connection to hold up, so this one listens. One socket, as a browser reuses one. */
+  await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+  const { port } = app.server.address() as AddressInfo;
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const send = (method: string, path: string, headers: Record<string, string> = {}, body?: Buffer) =>
+    new Promise<number | string>((resolve) => {
+      const sent = httpRequest({ host: "127.0.0.1", port, method, path, headers, agent, timeout: 3_000 }, (response) => {
+        response.resume().on("end", () => resolve(response.statusCode ?? 0));
+      });
+      sent.on("timeout", () => sent.destroy(new Error("no answer in three seconds")));
+      sent.on("error", (error) => resolve(error.message));
+      sent.end(body);
+    });
+  try {
+    await withScratchPerson("voice-socket", async () => {
+      const { token } = await auth.startSession(dbModule.currentUserId());
+      const neverAsked = () => Response.json({}, { status: 500 });
+      await withFakeOpenAi(neverAsked, async (asked) => {
+        for (const [label, type, wanted] of [["A big PDF", "application/pdf", 400], ["A long recording", "audio/webm", 413]] as const) {
+          const upload = recordingUpload(token, 700_000, type);
+          const refused = await send("POST", upload.url, { ...upload.headers, "content-length": String(upload.payload.length) }, upload.payload);
+          assert(refused === wanted, `${label} is refused: ${refused}`);
+          const next = await send("GET", "/api/health");
+          assert(next === 200, `${label}, and then the next request on the same connection: ${next}`);
+        }
+        assert(asked.length === 0, "Neither is sent on to OpenAI.");
+      });
+    });
+  } finally {
+    agent.destroy();
+    app.server.closeAllConnections();
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
+test("a person can say only so many transactions in a day", async () => {
+  await withScratchPerson("voice-day", async () => {
+    for (let turn = 0; turn < VOICE_PER_DAY; turn += 1) await voice.takeVoiceTurn("2026-12-30");
+    await assertRejectsWithMessage("One more", () => voice.takeVoiceTurn("2026-12-30"), "the most for one day");
+    await voice.takeVoiceTurn("2026-12-31");
+  });
+});
+
+test("the browser may use the microphone on this site's own pages and nowhere else", async () => {
+  const policy = security.securityHeaders["permissions-policy"];
+  assert(policy.includes("microphone=(self)"), `The page can ask for the microphone: ${policy}`);
+  assert(policy.includes("camera=()") && policy.includes("geolocation=()"), `And nothing else is opened: ${policy}`);
 });
 
 await dbModule.asOwner(async () => {

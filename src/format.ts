@@ -1,4 +1,13 @@
 import type { HoldingGrouping } from "../shared/finance.ts";
+import type { PaymentMethod } from "./types.ts";
+
+export function methodLabel(method: PaymentMethod) {
+  if (method === "upi") return "UPI";
+  if (method === "credit_card") return "Credit card";
+  if (method === "bank_transfer") return "Bank transfer";
+  if (method === "cash") return "Cash";
+  return "Other";
+}
 
 export function formatINR(paise: number) {
   return new Intl.NumberFormat("en-IN", {
