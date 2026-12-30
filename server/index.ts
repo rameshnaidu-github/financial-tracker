@@ -24,7 +24,7 @@ import { getMonthlyStatement } from "./statement.ts";
 import { dismissRepeating, getNudges, getYearInReview, markMilestoneSeen } from "./engagement.ts";
 import { createGoal, deleteGoal, listGoals, updateGoal } from "./goals.ts";
 import { runDailyEmails } from "./email.ts";
-import { audioType, draftFromRecording, takeVoiceTurn, voiceAvailable, voiceContext } from "./voice.ts";
+import { audioType, draftFromRecording, neverHeard, returnVoiceTurn, takeVoiceTurn, voiceAvailable, voiceContext } from "./voice.ts";
 import { VOICE_MAX_BYTES } from "../shared/voice.ts";
 import { timingSafeEqual } from "node:crypto";
 import {
@@ -761,9 +761,18 @@ app.post("/api/voice/transaction", expensiveRouteLimit, async (request, reply) =
   await takeVoiceTurn();
   const context = await voiceContext();
   /* Listening takes seconds and the pool is three connections wide, so this request gives its own
-     back first, with the count committed. Nothing after this line may touch the database. */
+     back first, with the count committed. Nothing may touch the database while OpenAI is asked. */
   await endRequestTransaction(true);
-  return draftFromRecording(audio, type, context);
+  try {
+    return await draftFromRecording(audio, type, context);
+  } catch (error) {
+    if (neverHeard(error)) {
+      await beginRequestTransaction();
+      await returnVoiceTurn();
+      await endRequestTransaction(true);
+    }
+    throw error;
+  }
 });
 
 app.patch("/api/transactions/:id", async (request) => {

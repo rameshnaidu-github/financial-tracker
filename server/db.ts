@@ -605,6 +605,9 @@ async function startUp() {
 /** Settings that used to be shared and are now per person. See movePerPersonSettingsToOwner. */
 const MOVED_TO_PER_PERSON = ["simple_mode", "holding_grouping", "insurance_reminder_days"] as const;
 
+/** The whole site's count of voice transactions today. Everybody's, so no one person is shown it. */
+export const VOICE_SITE_DAY = "voice_site_day";
+
 const PER_PERSON_SETTINGS = new Set<string>([
   "profile_name",
   "profile_email",

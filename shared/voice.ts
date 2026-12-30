@@ -16,6 +16,8 @@ export type VoiceDraft = {
   accountId: string | null;
   /** Two or more accounts fit what was said ("HDFC", with a savings account and a card there). */
   accountChoices: string[];
+  /** A credit card was said, and none of their accounts is that card. */
+  cardMissing: boolean;
   /** The other account, for a card bill or a move between the person's own accounts. */
   toAccountId: string | null;
   typeId: string | null;
@@ -34,6 +36,8 @@ export const VOICE_MAX_SECONDS = 30;
 export const VOICE_MAX_BYTES = 600_000;
 /** How many a person can say in a day. Each one costs the site a little, and anyone can sign up. */
 export const VOICE_PER_DAY = 40;
+/** How many the whole site can take in a day, however many people sign up: five people's worth. */
+export const VOICE_SITE_PER_DAY = 200;
 
 /** A level, 0 to 1, below which a microphone is hearing the room rather than a person. */
 const QUIET_ROOM = 0.015;
