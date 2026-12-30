@@ -34,6 +34,7 @@ import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import { customFieldReminders, fieldSuggestions, fromDraftFields, newDraftField, toDraftFields } from "../src/custom-fields.ts";
 import { DEFAULT_CATEGORY_TYPES, customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
+import { recordClip } from "../src/voice-record.ts";
 import { fitsTheCard, startFromDraft } from "../src/voice-start.ts";
 import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand } from "../shared/brands.ts";
 import { VOICE_MAX_BYTES, VOICE_PER_DAY, pauseDetector } from "../shared/voice.ts";
@@ -9327,8 +9328,8 @@ const voiceFixture: Parameters<typeof voice.draftFrom>[2] = {
     { id: "type_card_payment", name: "Credit Card Payment", behavior: "card_payment", subcategories: [] }
   ],
   merchants: [
-    { name: "Ratnadeep", typeId: "type_expense", subcategoryId: "sub_groceries" },
-    { name: "Old shop", typeId: "type_expense", subcategoryId: "sub_since_deleted" }
+    { name: "Ratnadeep", count: 2, typeId: "type_expense", subcategoryId: "sub_groceries" },
+    { name: "Old shop", count: 2, typeId: "type_expense", subcategoryId: "sub_since_deleted" }
   ]
 };
 const draftOf = (reading: Partial<typeof nothingSaid>) => voice.draftFrom("said", { ...nothingSaid, ...reading }, voiceFixture);
@@ -9390,10 +9391,10 @@ const everyType: Parameters<typeof voice.draftFrom>[2] = {
     subcategories: type.subcategories.map((sub) => ({ id: sub.id, name: sub.name }))
   })),
   merchants: [
-    { name: "Amazon", typeId: "type_expense", subcategoryId: "sub_shopping" },
-    { name: "Ravi", typeId: "type_income", subcategoryId: "sub_other_income" },
-    { name: "Groww", typeId: "type_investment", subcategoryId: "sub_invest_mutual_funds" },
-    { name: "CRED", typeId: "type_expense", subcategoryId: "sub_bills_utilities" }
+    { name: "Amazon", count: 2, typeId: "type_expense", subcategoryId: "sub_shopping" },
+    { name: "Ravi", count: 2, typeId: "type_income", subcategoryId: "sub_other_income" },
+    { name: "Groww", count: 2, typeId: "type_investment", subcategoryId: "sub_invest_mutual_funds" },
+    { name: "CRED", count: 2, typeId: "type_expense", subcategoryId: "sub_bills_utilities" }
   ]
 };
 const typeNo = (id: string) => everyType.types.findIndex((type) => type.id === id) + 1;
@@ -9448,29 +9449,57 @@ test("money said to move between a person's own accounts keeps both of them", as
   ]);
 });
 
+test("a payment stays what it was said to be when a second account is named in it", async () => {
+  const filed = (reading: Partial<typeof nothingSaid>) => {
+    const draft = voice.draftFrom("said", { ...nothingSaid, amount: 5000, ...reading }, everyType);
+    return [draft.accountId, draft.accountChoices, draft.toAccountId, draft.typeId, draft.subcategoryId];
+  };
+  const said = { sub_type_was_said: true };
+  checkEach([
+    ["a home loan EMI to HDFC, from ICICI", filed({ accounts: [2], to_account: 1, type: typeNo("type_loan"), sub_type: subNo("sub_home_loan"), ...said }), ["a-icici", [], null, "type_loan", "sub_home_loan"]],
+    ["the same, with no SubType given", filed({ accounts: [2], to_account: 1, type: typeNo("type_loan") }), ["a-icici", [], null, "type_loan", null]],
+    ["a loan EMI to HDFC, from nowhere said", filed({ to_account: 1, type: typeNo("type_loan"), sub_type: subNo("sub_home_loan"), ...said }), [null, [], null, "type_loan", "sub_home_loan"]],
+    ["an HDFC mutual fund, from ICICI", filed({ accounts: [2], to_account: 1, type: typeNo("type_investment"), sub_type: subNo("sub_invest_mutual_funds"), ...said }), ["a-icici", [], null, "type_investment", "sub_invest_mutual_funds"]],
+    ["the same, called an expense", filed({ accounts: [2], to_account: 1, type: typeNo("type_expense"), sub_type: subNo("sub_invest_mutual_funds"), ...said }), ["a-icici", [], null, "type_investment", "sub_invest_mutual_funds"]],
+    ["rent sent to the landlord's HDFC, from ICICI", filed({ accounts: [2], to_account: 1, type: typeNo("type_expense"), sub_type: subNo("sub_rent"), ...said }), ["a-icici", [], null, "type_expense", "sub_rent"]],
+    ["a friend paying back into HDFC", filed({ to_account: 1, type: typeNo("type_loan"), sub_type: subNo("sub_loan_repaid"), ...said }), ["a-hdfc", [], null, "type_loan", "sub_loan_repaid"]],
+    ["salary into HDFC, with only the SubType given", filed({ to_account: 1, sub_type: subNo("sub_salary"), ...said }), ["a-hdfc", [], null, "type_income", "sub_salary"]],
+    ["a refund to the Axis card", filed({ to_account: 4, type: typeNo("type_refund"), method: "credit_card" }), ["a-neo", [], null, "type_refund", null]],
+    ["a move, with only the SubType given", filed({ accounts: [2], to_account: 1, sub_type: subNo("sub_transfer_self"), ...said }), ["a-icici", [], "a-hdfc", "type_transfer", "sub_transfer_self"]],
+    ["two of their accounts and nothing else", filed({ accounts: [2], to_account: 1 }), ["a-icici", [], "a-hdfc", "type_transfer", "sub_transfer_self"]]
+  ]);
+});
+
 test("a payment said to be by credit card is not put on a bank account", async () => {
   const paid = (reading: Partial<typeof nothingSaid>, accounts = everyType.accounts) => {
     const draft = voice.draftFrom("said", { ...nothingSaid, amount: 500, ...reading }, { ...everyType, accounts });
-    return [draft.accountId, draft.accountChoices];
+    return [draft.accountId, draft.accountChoices, draft.cardMissing];
   };
   const oneCard = everyType.accounts.filter((account) => account.id !== "a-neo");
   const noCard = everyType.accounts.filter((account) => account.type !== "credit_card");
   checkEach([
-    ["by credit card, with two cards", paid({ method: "credit_card" }), [null, ["a-millennia", "a-neo"]]],
-    ["by credit card, with one card", paid({ method: "credit_card" }, oneCard), ["a-millennia", []]],
-    ["by credit card, with none", paid({ method: "credit_card" }, noCard), [null, []]],
-    ["HDFC credit card, where HDFC is a bank account too", paid({ method: "credit_card", accounts: [1, 3] }), ["a-millennia", []]],
-    ["HDFC by UPI, where HDFC is a card too", paid({ method: "upi", accounts: [1, 3] }), [null, ["a-hdfc", "a-millennia"]]]
+    ["by credit card, with two cards", paid({ method: "credit_card" }), [null, ["a-millennia", "a-neo"], false]],
+    ["by credit card, with one card", paid({ method: "credit_card" }, oneCard), ["a-millennia", [], false]],
+    ["by credit card, with none", paid({ method: "credit_card" }, noCard), [null, [], true]],
+    ["HDFC credit card, where HDFC is a bank account too", paid({ method: "credit_card", accounts: [1, 3] }), ["a-millennia", [], false]],
+    ["ICICI credit card, where ICICI is only a bank account", paid({ method: "credit_card", accounts: [2] }), [null, [], true]],
+    ["by Sodexo, a food card", paid({ method: "credit_card", accounts: [5] }), ["a-food", [], false]],
+    ["HDFC by UPI, where HDFC is a card too", paid({ method: "upi", accounts: [1, 3] }), [null, ["a-hdfc", "a-millennia"], false]]
   ]);
 });
 
-test("a shop outside the sixty used most is still recognised, and only sixty names are sent", async () => {
+test("only what was written more than once is named to OpenAI, sixty at most, and the rest is still recognised", async () => {
   await withScratchPerson("voice-shops", async () => {
     const bank = await services.createAccount({ name: "Shops Bank", type: "bank", startingBalancePaise: 50_000_00 });
-    for (let shop = 10; shop < 71; shop += 1) await scratchSpend(bank.id, "2026-03-01", "sub_groceries", 10, `Shop ${shop}`);
+    for (let shop = 10; shop < 71; shop += 1) {
+      for (const day of ["2026-03-01", "2026-03-02"]) await scratchSpend(bank.id, day, "sub_groceries", 10, `Shop ${shop}`);
+    }
+    await scratchSpend(bank.id, "2026-03-03", "sub_groceries", 10, "Once Only");
     const context = await voice.voiceContext();
     const last = voice.draftFrom("said", { ...nothingSaid, amount: 10, merchant: "shop 70" }, context);
     assert(last.subcategoryId === "sub_groceries" && last.merchant === "Shop 70", `The sixty-first is recognised: ${JSON.stringify(last)}`);
+    const once = voice.draftFrom("said", { ...nothingSaid, amount: 10, merchant: "once only" }, context);
+    assert(once.subcategoryId === "sub_groceries", `One written once is recognised here: ${JSON.stringify(once)}`);
     await withFakeOpenAi(
       (path) => (path === "audio/transcriptions" ? Response.json({ text: "10 at shop 70" }) : spokenReply({ ...nothingSaid, amount: 10 })),
       async (sent) => {
@@ -9498,6 +9527,7 @@ test("the card starts from what was said, and the full form takes what the card 
     ["no account said, and the usual one is gone", account({}, "a-closed"), ["", "upi"]],
     ["two that fit", account({ accounts: [1, 3] }), ["", "upi"]],
     ["a card, by UPI", account({ accounts: [4], method: "upi" }), ["a-neo", "credit_card"]],
+    ["a credit card that is not here", account({ accounts: [2], method: "credit_card" }), ["", "upi"]],
     ["moved to the usual account, from one not said", [start({ to_account: 2 }).accountId, start({ to_account: 2 }).transferAccountId], ["", "a-icici"]],
     ["a card's bill, when the usual account is a card", account({ to_account: 3 }, "a-neo"), ["", "upi"]],
     ["no amount", start({ amount: null }).amount, ""],
@@ -9602,7 +9632,9 @@ test("a recording is read without saving anything, holding the database, or send
   await ready;
   await withScratchPerson("voice", async (email) => {
     const bank = await services.createAccount({ name: "Voice <Bank>\nOne", type: "bank", startingBalancePaise: 98_765_43 });
-    await scratchSpend(bank.id, "2026-03-01", "sub_groceries", 4321, "Corner Store");
+    for (const day of ["2026-03-01", "2026-03-02"]) await scratchSpend(bank.id, day, "sub_groceries", 4321, "Corner Store");
+    /* Among so few, it would be one of the sixty used most if being written once did not rule it out. */
+    await scratchSpend(bank.id, "2026-03-03", "sub_groceries", 1500, "Dr Rao, therapy session");
     const { token } = await auth.startSession(dbModule.currentUserId());
     const count = async () => (await services.listTransactions({})).total;
     const before = await count();
@@ -9638,7 +9670,7 @@ test("a recording is read without saving anything, holding the database, or send
           assert(asked.store === false, "OpenAI is told not to keep it.");
           assert(asked.text.format.strict === true && asked.text.format.schema.additionalProperties === false, "Only the fields asked for can come back.");
           const everything = names.join() + String(audio.get("prompt")) + String(sent[1].body);
-          for (const secret of [email, "98765", "4321", bank.id, dbModule.currentUserId()]) {
+          for (const secret of [email, "98765", "4321", "therapy", bank.id, dbModule.currentUserId()]) {
             assert(!everything.includes(secret), `Sent to OpenAI and should not be: ${secret}`);
           }
         }
@@ -9684,6 +9716,9 @@ test("a recording that cannot be read says so plainly", async () => {
         transcript = () => Response.json({ text: "  " });
         await refused("Silence", [token], 422, "Nothing was heard");
         assert(sent.length === 1, "Silence is not read any further.");
+        transcript = () => Response.json({ text: "three hundred for tea and ".repeat(50) });
+        await refused("Minutes of talking in a small file", [token], 413, "too long");
+        assert(sent.length === 2, "Nor is a speech.");
         transcript = () => Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key: qa-openai-key" } }, { status: 401 });
         await refused("A wrong key", [token], 502, "not working right now");
         transcript = () => Response.json({ text: "300 for tea" });
@@ -9767,6 +9802,178 @@ test("a person can say only so many transactions in a day", async () => {
     await assertRejectsWithMessage("One more", () => voice.takeVoiceTurn("2026-12-30"), "the most for one day");
     await voice.takeVoiceTurn("2026-12-31");
   });
+});
+
+/** How many recordings are counted today: this person's, and everybody's. */
+async function voiceCounts() {
+  const mine = (await dbModule.db
+    .prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = 'voice_day'")
+    .get(dbModule.currentUserId())) as { value: string } | undefined;
+  const everyone = (await dbModule.db.prepare("SELECT value FROM app_settings WHERE key = ?").get(dbModule.VOICE_SITE_DAY)) as
+    | { value: string }
+    | undefined;
+  return [mine, everyone].map((row) => Number(row?.value.split(":")[1] ?? 0));
+}
+
+test("the whole site has a daily limit too, which signing up again does not get round", async () => {
+  const day = "2026-12-29";
+  await withScratchPerson("voice-site-one", async () => {
+    await voice.takeVoiceTurn(day, 3);
+    await voice.takeVoiceTurn(day, 3);
+    assert(!(dbModule.VOICE_SITE_DAY in (await services.getSettings())), "Nobody is shown how much everyone else speaks.");
+  });
+  await withScratchPerson("voice-site-two", async () => {
+    await voice.takeVoiceTurn(day, 3);
+    await assertRejectsWithMessage("A fourth, by somebody new", () => voice.takeVoiceTurn(day, 3), "on this site today");
+    await voice.takeVoiceTurn("2026-12-30", 3);
+  });
+});
+
+test("a turn refused at the limit is not counted, so one given back can be used", async () => {
+  await withScratchPerson("voice-back", async () => {
+    const day = "2026-12-28";
+    for (let turn = 0; turn < VOICE_PER_DAY; turn += 1) await voice.takeVoiceTurn(day);
+    for (let turn = 0; turn < 3; turn += 1) {
+      await assertRejectsWithMessage("One more", () => voice.takeVoiceTurn(day), "the most for one day");
+    }
+    await voice.returnVoiceTurn("2026-12-27");
+    await assertRejectsWithMessage("One given back on another day", () => voice.takeVoiceTurn(day), "the most for one day");
+    await voice.returnVoiceTurn(day);
+    await voice.takeVoiceTurn(day);
+    await assertRejectsWithMessage("And then no more", () => voice.takeVoiceTurn(day), "the most for one day");
+  });
+});
+
+test("a recording OpenAI never heard does not use up a turn, and one it did hear does", async () => {
+  const auth = await import("../server/auth.ts");
+  const { app, ready } = await import("../server/index.ts");
+  await ready;
+  await withScratchPerson("voice-outage", async () => {
+    const { token } = await auth.startSession(dbModule.currentUserId());
+    let hear: () => Response = () => Response.json({ text: "300 for tea" });
+    let read: () => Response = () => spokenReply({ ...nothingSaid, amount: 300 });
+    let from = 0;
+    /* So that both counts are already today's, and what is added to them can be read off. */
+    await voice.takeVoiceTurn();
+    /* What one recording adds to the two counts, over the same request transaction the live site uses. */
+    const costs = async (status: number) => {
+      const before = await voiceCounts();
+      const response = await app.inject({ ...recordingUpload(token), remoteAddress: `10.9.4.${(from += 1)}` });
+      assert(response.statusCode === status, `Expected ${status}: ${response.statusCode} ${response.body}`);
+      const after = await voiceCounts();
+      return after.map((count, index) => count - before[index]);
+    };
+    process.env.FINANCE_REQUEST_TX = "1";
+    try {
+      await withFakeOpenAi((path) => (path === "audio/transcriptions" ? hear() : read()), async () => {
+        checkEach([["one that is read", await costs(200), [1, 1]]]);
+        hear = () => new Response("", { status: 503 });
+        checkEach([["OpenAI down", await costs(502), [0, 0]]]);
+        hear = () => { throw new TypeError("fetch failed"); };
+        checkEach([["no connection to OpenAI", await costs(502), [0, 0]]]);
+        hear = () => { throw new DOMException("timed out", "TimeoutError"); };
+        checkEach([["sent, and no answer in time", await costs(502), [1, 1]]]);
+        hear = () => Response.json({ text: "" });
+        checkEach([["silence", await costs(422), [1, 1]]]);
+        hear = () => Response.json({ text: "300 for tea" });
+        read = () => new Response("", { status: 503 });
+        checkEach([["heard, but not read", await costs(502), [1, 1]]]);
+      });
+    } finally {
+      delete process.env.FINANCE_REQUEST_TX;
+    }
+  });
+});
+
+test("the microphone is let go however a recording ends", async () => {
+  type Failing = "audio" | "recorder" | "midway" | "empty";
+  /** One recording with a stand-in browser: what came of it, and whether the microphone and the sound context were let go. */
+  const record = async (options: { failing?: Failing; leave?: "before" | "during"; done?: boolean }) => {
+    const names = ["navigator", "MediaRecorder", "AudioContext"] as const;
+    const saved = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
+    const leaving = new AbortController();
+    let microphoneOn = false;
+    let contextOpen = false;
+    const put = (name: (typeof names)[number], value: unknown) =>
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    put("navigator", {
+      mediaDevices: {
+        getUserMedia: async () => {
+          microphoneOn = true;
+          if (options.leave === "before") leaving.abort();
+          return { getTracks: () => [{ stop: () => (microphoneOn = false) }] };
+        }
+      }
+    });
+    put("AudioContext", class {
+      constructor() {
+        if (options.failing === "audio") throw new DOMException("Too many", "NotSupportedError");
+        contextOpen = true;
+      }
+      createAnalyser = () => ({ fftSize: 32, getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0) });
+      createMediaStreamSource = () => ({ connect: () => undefined });
+      resume = async () => undefined;
+      close = async () => void (contextOpen = false);
+    });
+    put("MediaRecorder", class {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable?: (event: { data: Blob }) => void;
+      onstop?: () => void;
+      onerror?: () => void;
+      constructor() {
+        if (options.failing === "recorder") throw new DOMException("No", "NotSupportedError");
+      }
+      start() {
+        this.state = "recording";
+        if (options.failing === "midway") setTimeout(() => this.onerror?.(), 5);
+        if (options.leave === "during") setTimeout(() => leaving.abort(), 5);
+      }
+      stop() {
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(options.failing === "empty" ? [] : ["sound"]) });
+        this.onstop?.();
+      }
+    });
+    try {
+      const ended = await recordClip(leaving.signal, (stop) => void setTimeout(stop, 20), () => undefined).then(
+        (clip) => `${clip.size} bytes`,
+        (error: Error) => error.name
+      );
+      return [ended, microphoneOn, contextOpen];
+    } finally {
+      names.forEach((name, index) => {
+        const was = saved[index];
+        if (was) Object.defineProperty(globalThis, name, was);
+        else delete (globalThis as Record<string, unknown>)[name];
+      });
+    }
+  };
+  checkEach([
+    ["said and done", await record({}), ["5 bytes", false, false]],
+    ["no sound context to be had", await record({ failing: "audio" }), ["NotSupportedError", false, false]],
+    ["no recorder to be had", await record({ failing: "recorder" }), ["NotSupportedError", false, false]],
+    ["the recorder failing midway", await record({ failing: "midway" }), ["Error", false, false]],
+    ["nothing recorded", await record({ failing: "empty" }), ["Error", false, false]],
+    ["closed before the microphone was allowed", await record({ leave: "before" }), ["AbortError", false, false]],
+    ["closed while listening", await record({ leave: "during" }), ["AbortError", false, false]]
+  ]);
+});
+
+test("a long account name wraps on the voice card rather than widening it past a small phone", async () => {
+  /* The width itself can only be measured in a browser. This holds the rules that keep it in. */
+  const css = readFileSync(new URL("../src/design/voice.css", import.meta.url), "utf8");
+  const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`)).split("}")[0];
+  for (const [selector, wanted] of [
+    [".voice-choices", "flex-wrap: wrap"],
+    [".voice-choices > button", "max-width: 100%"],
+    [".voice-choices > button", "white-space: normal"],
+    [".voice-choices > button", "overflow-wrap: anywhere"],
+    [".voice-heard > p", "overflow-wrap: anywhere"]
+  ]) {
+    assert(rule(selector).includes(`${wanted};`), `${selector} needs ${wanted}: ${rule(selector)}`);
+  }
 });
 
 test("the browser may use the microphone on this site's own pages and nowhere else", async () => {

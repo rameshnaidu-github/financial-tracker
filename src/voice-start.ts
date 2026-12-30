@@ -35,8 +35,9 @@ export function startFromDraft(
   const moves = Boolean(draft.toAccountId) || categoryTypes.find((type) => type.id === typeId)?.behavior === "card_payment";
   /* An account that was said but fits two is asked about. One that was not said at all is the
      person's own default, as it is on the entry form -- unless the money could not have left it:
-     the account it went to, or a card, when it was moved or paid a card's bill. */
-  const unsaid = draft.accountChoices.length === 0;
+     the account it went to, or a card, when it was moved or paid a card's bill. A card that is not
+     in the app was said, so it is asked about too. */
+  const unsaid = draft.accountChoices.length === 0 && !draft.cardMissing;
   const usual = accounts.length === 1 ? accounts[0] : accounts.find((account) => account.id === defaultAccountId);
   const couldBe = usual && !(moves && (usual.type !== "bank" || usual.id === draft.toAccountId));
   const accountId = draft.accountId ?? (unsaid && couldBe ? usual.id : "");

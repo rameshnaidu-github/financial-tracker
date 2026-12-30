@@ -331,9 +331,11 @@ without email set up it runs and sends nothing.
 
 **Speaking a transaction.** Speak sends the recording to [OpenAI](https://platform.openai.com), which turns it into
 words and then into the fields of a transaction. Set `OPENAI_API_KEY` in Vercel; until it is set, no microphone is
-shown. The key stays on the server. The names of the person's accounts, Types, SubTypes and most used merchants go
-with the recording so it can be matched to them; balances, past transactions, and their name and email do not.
-Each person can speak 40 a day. Anyone who can sign up can use it, so give the key a budget in OpenAI too.
+shown. The key stays on the server. The names of the person's accounts, Types and SubTypes, and whatever they have
+written in Merchant / note more than once, go with the recording so it can be matched to them; balances, past
+transactions, and their name and email do not. Each person can speak 40 a day and the whole site 200, both set in
+`shared/voice.ts`. Those limit how many recordings are sent, not how long each one is, so give the key a budget in
+OpenAI too.
 
 ## The iPhone app
 

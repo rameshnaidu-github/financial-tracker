@@ -84,7 +84,7 @@ import {
   type UpdateVacationInput
 } from "../shared/finance.ts";
 import { parseStoredCustomFields, type CustomField } from "../shared/finance.ts";
-import { asRecord, asRecords, currentUserId, db, isPerPersonSetting, setOwnerEmail, transaction } from "./db.ts";
+import { VOICE_SITE_DAY, asRecord, asRecords, currentUserId, db, isPerPersonSetting, setOwnerEmail, transaction } from "./db.ts";
 import { ensureBackupDir, pruneBackupFiles } from "./backup-files.ts";
 import { verifyPassword } from "./auth.ts";
 
@@ -443,12 +443,12 @@ export async function getSettings() {
   const rows = asRecords<{ key: string; value: string }>(
     (await db
       .prepare(
-        `SELECT key, value FROM app_settings
+        `SELECT key, value FROM app_settings WHERE key <> ?
          UNION ALL
          SELECT key, value FROM user_settings WHERE user_id = ?
          ORDER BY key`
       )
-      .all(currentUserId()))
+      .all(VOICE_SITE_DAY, currentUserId()))
   );
 
   return Object.fromEntries(rows.map((row) => [row.key, row.value]));

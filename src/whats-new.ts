@@ -23,7 +23,13 @@ export const WHATS_NEW: NewsEntry[] = [
   {
     date: "2026-12-30",
     added: [
-      "Say a transaction instead of filling one in. Tap Speak, beside Record at the bottom of a phone or beside Add transaction on the Transactions page on a larger screen, and say something like \"I paid 300 rupees from HDFC on groceries\". It stops listening when you do, and a card comes back with the amount, account, SubType, date and shop filled in. Correct anything that is wrong and tap Save; nothing is added until you do. If two of your accounts fit, it asks which one, and a shop you have used before brings back its last SubType. OpenAI reads the recording, along with the names of your accounts, SubTypes and usual shops, but no balances. Speak appears once this site is set up for it."
+      "Say a transaction instead of filling one in. Tap Speak, beside Record at the bottom of a phone or beside Add transaction on the Transactions page on a larger screen, and say something like \"I paid 300 rupees from HDFC on groceries\". It stops listening when you do, and a card comes back with the amount, account, SubType, date and shop filled in. Correct anything that is wrong and tap Save; nothing is added until you do. If two of your accounts fit, it asks which one, and a shop you have used before brings back its last SubType. OpenAI reads the recording, along with the names of your accounts, Types and SubTypes, and anything you have put in Merchant / note more than once, but no balances. Speak appears once this site is set up for it."
+    ],
+    fixed: [
+      "Speak could turn a loan EMI, an investment or a friend paying you back into a transfer between your own accounts when a second bank came up in the sentence. It now keeps what you said the payment was for.",
+      "Saying a payment was by a credit card you have not added here could put it on your account at the same bank. It now says that card is not here and asks which account to use.",
+      "Speak sent OpenAI your most used entries from Merchant / note, including ones written only once, which can be a private note. Only what you have written there more than once is sent now.",
+      "When OpenAI cannot be reached, that try no longer counts towards your 40 a day."
     ]
   },
   {
