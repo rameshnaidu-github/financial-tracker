@@ -407,7 +407,7 @@
 
 .selection-bar {
   position: sticky;
-  top: 8px;
+  top: calc(var(--frozen, 0px) + 8px);
   z-index: 5;
   display: flex;
   align-items: center;
@@ -442,7 +442,7 @@
 /* The day stands in the margin, as it does on a passbook page. */
 .ledger-day-heading {
   position: sticky;
-  top: 0;
+  top: var(--frozen, 0px);
   display: grid;
   grid-column: 1;
   grid-row: 1 / span 40;
@@ -565,6 +565,7 @@
 
 .refunded-note {
   display: block;
+  white-space: nowrap;
   color: var(--text-3);
   font-size: 13px;
   font-weight: 400;
@@ -688,6 +689,221 @@
   padding-top: 8px;
 }
 
+/* ========== Split with people ========== */
+
+.transaction-edit-grid .wide {
+  grid-column: 1 / -1;
+}
+
+.split-panel {
+  display: grid;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  padding: 16px;
+}
+
+/* On the edit form the panel would otherwise run the width of the ledger, names far from amounts. */
+.transaction-edit-grid .split-panel {
+  max-width: 560px;
+  background-color: var(--card);
+}
+
+.split-head,
+.split-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.split-count {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -10px;
+}
+
+.split-count strong {
+  min-width: 80px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* The bill cut where the shares fall. Widths move as the amounts are typed. */
+.split-strip {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+}
+
+.split-strip span {
+  flex: 0 1 0;
+  min-width: 2px;
+  border-radius: 3px;
+  background-color: var(--bar-faint);
+  transition: flex-grow var(--mid) var(--ease);
+}
+
+.split-strip .is-mine {
+  background-color: var(--thread);
+}
+
+.split-strip .is-left {
+  border: 1px dashed var(--line-strong);
+  background-color: transparent;
+}
+
+.split-rows {
+  display: grid;
+  gap: 8px;
+}
+
+.split-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px 40px;
+  gap: 4px 8px;
+  align-items: start;
+}
+
+.split-row input {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--r-control);
+  background-color: var(--card);
+  padding: 0 12px;
+  color: var(--text);
+  font-size: 16px;
+}
+
+.split-row .icon-button {
+  align-self: start;
+  margin-top: 2px;
+}
+
+.split-you {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding-left: 12px;
+  font-size: 16px;
+}
+
+.split-amount {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* An equal share is a figure in its own right, not a hint of what to type. */
+.split-amount::placeholder {
+  color: var(--text);
+  opacity: 1;
+}
+
+.split-row small {
+  grid-column: 1 / -1;
+  padding-left: 12px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.split-known {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.split-chip {
+  overflow: hidden;
+  max-width: 180px;
+  min-height: 36px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  padding: 0 14px;
+  color: var(--text-2);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.split-chip:hover {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+.split-chip.is-group {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.split-foot {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.split-foot p {
+  flex: 1 1 200px;
+}
+
+.split-foot .is-off {
+  color: var(--negative);
+}
+
+/* Up to four of them, which in one row would leave the last on a line of its own. */
+.loan-actions.lent-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* What one person owes, line by line, on their card in Loans. */
+.lent-lines {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+
+.lent-lines li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.lent-lines li + li {
+  border-top: 1px solid var(--line);
+}
+
+.lent-lines li > div {
+  min-width: 0;
+}
+
+.lent-lines li > div:last-child {
+  flex: none;
+  text-align: right;
+}
+
+.lent-lines strong {
+  display: block;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.lent-lines small {
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
 .table-head,
 .table-row {
   display: grid;
@@ -792,15 +1008,6 @@
   align-items: start;
 }
 
-.report-panel-pair .panel {
-  display: flex;
-  flex-direction: column;
-}
-
-.report-panel-pair .trend-chart {
-  margin-top: auto;
-}
-
 /* ========== Budget Planner: one ruled sheet, not a wall of boxes ========== */
 
 .budget-month-picker {
@@ -849,11 +1056,11 @@
 .budget-card {
   position: relative;
   display: grid;
-  grid-template-columns: 20px minmax(140px, 200px) minmax(0, 1fr) 156px 76px 40px;
+  grid-template-columns: 36px minmax(140px, 200px) minmax(0, 1fr) 156px 76px 40px;
   grid-template-areas:
     "icon name bar figure pill edit"
     "icon name foot figure pill edit";
-  gap: 6px 20px;
+  gap: 6px 16px;
   align-items: center;
   border-top: 1px solid var(--line);
   padding: 18px 16px 18px 24px;
@@ -869,7 +1076,6 @@
 
 .budget-card-icon {
   grid-area: icon;
-  color: var(--text-2);
 }
 
 .budget-card-name {
@@ -997,7 +1203,7 @@
   display: flex;
   align-items: center;
   justify-content: start;
-  gap: 20px;
+  gap: 16px;
   width: 100%;
   min-height: 56px;
   border-width: 1px 0 0;
@@ -1011,7 +1217,9 @@
   border-top: 0;
 }
 
+/* As wide as the logos above it, so the words under the plus start where theirs do. */
 .budget-page .budget-add-card .ui-icon {
+  width: 36px;
   margin: 0;
 }
 
@@ -1498,6 +1706,10 @@
   line-height: 18px;
 }
 
+.bank-account-note + .card-history-fold {
+  margin-top: 10px;
+}
+
 /* The account Add transaction opens on: one shade up from the type it follows, and no more. */
 .bank-account-name .account-default {
   color: var(--text-2);
@@ -1570,7 +1782,7 @@
   white-space: nowrap;
 }
 
-.loan-title span:not(.loan-icon) {
+.loan-title span:not(.loan-icon, .category-logo) {
   display: block;
   overflow: hidden;
   color: var(--text-3);
@@ -1674,6 +1886,7 @@
 
 .loan-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1757,10 +1970,6 @@
   align-items: center;
   gap: 10px;
   font-size: 16px;
-}
-
-.investment-group-name > .ui-icon {
-  color: var(--text-2);
 }
 
 .investment-group-count {
@@ -1969,7 +2178,7 @@
 
 .vacation-breakdown-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 84px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 84px;
   gap: 12px;
   align-items: center;
 }
@@ -1978,8 +2187,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  overflow: hidden;
+  min-width: 0;
   color: var(--text-2);
+}
+
+.vacation-breakdown-name > span:last-child {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2117,6 +2330,7 @@
 }
 
 .taxonomy-toggle .category-badge {
+  gap: 12px;
   color: var(--text);
   font-size: 16px;
 }
@@ -2136,8 +2350,12 @@
 .taxonomy-subtype-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  min-height: 40px;
+  min-height: 52px;
+}
+
+.taxonomy-subtype-row .category-badge {
+  flex: 1;
+  gap: 12px;
 }
 
 .taxonomy-subtype-row .icon-button,
@@ -2493,6 +2711,11 @@ form.delete-account-row .password-actions {
  * wide screen rather than becoming a sheet row: what matters is how far along each one is, and
  * a bar needs the width a card gives it.
  */
+/* Its priority and what fills it, both worth reading, so a narrow card wraps them. */
+.goal-card .loan-title > div > span {
+  white-space: normal;
+}
+
 .goal-percent {
   font-size: 24px;
   font-weight: 450;
@@ -2745,4 +2968,12 @@ form.delete-account-row .password-actions {
   .repeating-actions > button {
     flex: 1;
   }
+}
+
+/* A goal's place among the rest, where the other cards have their picture. */
+.goal-rank b {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }

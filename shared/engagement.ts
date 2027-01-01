@@ -85,6 +85,8 @@ export type GoalSource = "account" | "investment" | "manual";
 export type SavingsGoal = {
   id: string;
   name: string;
+  /** 1 for the goal that matters most, then 2, 3 and so on. Null once it is reached: nothing is left to rank. */
+  priority: number | null;
   targetPaise: number;
   targetDate: string | null;
   accountId: string | null;
@@ -107,6 +109,7 @@ export type SavingsGoal = {
 
 const goalId = z.string().trim().min(1).max(80);
 const goalDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2027-06-30.");
+const goalPriority = z.number().int().min(1, "A priority starts at 1.").max(1000);
 const goalPaise = z.number().int().positive().max(1_000_000_000_000);
 
 export const createGoalSchema = z
@@ -116,7 +119,8 @@ export const createGoalSchema = z
     targetDate: goalDate.nullable().optional(),
     accountId: goalId.nullable().optional(),
     investmentId: goalId.nullable().optional(),
-    savedPaise: z.number().int().min(0).max(1_000_000_000_000).optional()
+    savedPaise: z.number().int().min(0).max(1_000_000_000_000).optional(),
+    priority: goalPriority.optional()
   })
   .refine((value) => !(value.accountId && value.investmentId), {
     message: "Link a goal to an account or an investment, not both.",
@@ -130,7 +134,8 @@ export const updateGoalSchema = z
     targetDate: goalDate.nullable().optional(),
     accountId: goalId.nullable().optional(),
     investmentId: goalId.nullable().optional(),
-    savedPaise: z.number().int().min(0).max(1_000_000_000_000).optional()
+    savedPaise: z.number().int().min(0).max(1_000_000_000_000).optional(),
+    priority: goalPriority.optional()
   })
   .refine((value) => Object.keys(value).length > 0, "No goal changes provided.")
   .refine((value) => !(value.accountId && value.investmentId), {

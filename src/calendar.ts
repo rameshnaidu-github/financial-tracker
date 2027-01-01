@@ -4,7 +4,7 @@
  * Kept apart from the components, like attention.ts, so the QA suite can check it under Node's
  * own type stripping, which refuses .tsx.
  */
-import { debitsInMonth } from "../shared/finance.ts";
+import { debitsInMonth, pausedOn } from "../shared/finance.ts";
 import type { AutopaySubscription, Loan, ScheduledPayment } from "./types.ts";
 
 /**
@@ -92,6 +92,9 @@ function add(days: CalendarDays, day: number, item: CalendarItem) {
   else days.set(day, [item]);
 }
 
+/** What was really paid: the price may have changed since, and a day already paid keeps its own. */
+const sumPaid = (payments: ScheduledPayment[]) => payments.reduce((sum, payment) => sum + payment.amountPaise, 0);
+
 /**
  * When each AutoPay comes out in a month, and whether it did.
  *
@@ -112,7 +115,10 @@ export function autopayCalendar(
     const day = clampDay(Number(subscription.startDate.slice(8, 10)), month);
     const date = dayISO(month, day);
     if (date < subscription.startDate || (subscription.endDate && date >= subscription.endDate)) continue;
-    const paid = payments.some((payment) => payment.subscriptionId === subscription.id && payment.date.startsWith(month));
+    const recorded = payments.filter((payment) => payment.subscriptionId === subscription.id && payment.date.startsWith(month));
+    const paid = recorded.length > 0;
+    // Skipped by a pause: neither taken nor missed, so the day has nothing to say.
+    if (!paid && pausedOn(date, subscription)) continue;
     const from = subscription.accountName;
     const status: CalendarStatus = paid ? "done" : date < today ? "missing" : "due";
     const detail =
@@ -121,7 +127,8 @@ export function autopayCalendar(
         : status === "missing"
           ? from ? `Not taken from ${from}` : "Not recorded"
           : from ? `From ${from}` : "Reminder only, no bank attached";
-    add(days, day, { id: subscription.id, name: subscription.name, detail, amountPaise: subscription.amountPaise, status });
+    const amountPaise = paid ? sumPaid(recorded) : subscription.amountPaise;
+    add(days, day, { id: subscription.id, name: subscription.name, detail, amountPaise, status });
   }
   return days;
 }
@@ -155,7 +162,8 @@ export function loanCalendar(
     if (month < first || (last && month > last)) continue;
     const day = clampDay(loan.emiDueDay, month);
     const date = dayISO(month, day);
-    const paid = payments.some((payment) => payment.loanId === loan.id && payment.date.startsWith(month));
+    const recorded = payments.filter((payment) => payment.loanId === loan.id && payment.date.startsWith(month));
+    const paid = recorded.length > 0;
     /* A loan already paid off asks for nothing more: it shows only on the days it was paid,
        rather than flagging months it was never going to need. */
     if (!paid && loan.outstandingPaise <= 0) continue;
@@ -176,7 +184,9 @@ export function loanCalendar(
               ? `${loan.monthsLeft} EMI${loan.monthsLeft === 1 ? "" : "s"} left`
               : "Due";
     }
-    add(days, day, { id: loan.id, name: loan.name, detail, amountPaise: loan.monthlyEmiPaise, status });
+    // A card EMI is paid inside its card's bill, and that payment's amount is the whole bill's.
+    const amountPaise = paid && kind === "loan" ? sumPaid(recorded) : loan.monthlyEmiPaise;
+    add(days, day, { id: loan.id, name: loan.name, detail, amountPaise, status });
   }
   return days;
 }

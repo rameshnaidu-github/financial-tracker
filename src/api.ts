@@ -1,6 +1,7 @@
 import type { CustomField, HoldingGrouping } from "../shared/finance.ts";
 import type { MonthlyStatement } from "../shared/statement.ts";
 import type { VoiceDraft } from "../shared/voice.ts";
+import type { BudgetTrendReport, TrendMode, TrendReport, TrendWindow } from "../shared/trends.ts";
 import type { CreateGoalInput, Nudges, SavingsGoal, UpdateGoalInput, YearInReview } from "../shared/engagement.ts";
 import type {
   CardSpendHistory,
@@ -28,8 +29,6 @@ import type {
   Subcategory,
   Overview,
   Transaction,
-  TrendReport,
-  BudgetTrendReport,
   UserProfile,
   WealthSummary,
   UpcomingPayments
@@ -66,7 +65,12 @@ type InvestmentPayload = {
  * reads a null as "switch this off" and an absent key as "nobody touched it". A new holding has
  * nothing to switch off, so creating one takes the stricter shape above.
  */
-type InvestmentUpdate = Partial<{ [Field in keyof InvestmentPayload]: InvestmentPayload[Field] | null }>;
+type InvestmentUpdate = Partial<{ [Field in keyof InvestmentPayload]: InvestmentPayload[Field] | null }> & {
+  /** As an AutoPay's, for the fund's SIP. */
+  pause?: PauseChange;
+};
+
+export type PauseChange = { until: string | null } | null;
 
 /**
  * The same payload with every switched-off field dropped, for a create -- which has nothing to
@@ -86,7 +90,7 @@ type ApiOptions = Omit<RequestInit, "body"> & {
 /** "amountPaise" -> "Amount", "transferAccountId" -> "Transfer account": the field as a form names it. */
 function fieldLabel(path: string) {
   const last = path.split(".").filter((part) => !/^\d+$/.test(part)).pop() ?? "";
-  const words = last.replace(/(Paise|Id)$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  const words = last.replace(/(Paise|Id|Bps)$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
 }
 
@@ -155,6 +159,14 @@ async function answerOf<T>(path: string, response: Response): Promise<T> {
 }
 
 export type SignedIn = { signedIn: boolean; email?: string; isOwner?: boolean };
+
+function trendParams(mode: TrendMode, window: TrendWindow, accountId?: string) {
+  const params = new URLSearchParams({ mode });
+  if (window.year) params.set("year", String(window.year));
+  if (window.month) params.set("month", window.month);
+  if (accountId) params.set("accountId", accountId);
+  return params;
+}
 
 export const Api = {
   me: () => api<SignedIn>("/api/auth/me"),
@@ -250,9 +262,13 @@ export const Api = {
     api<CategoryType>("/api/category-types", { method: "POST", body }),
   /* Six calendar months of what went onto one credit card. */
   cardSpendHistory: (id: string) => api<CardSpendHistory>(`/api/accounts/${id}/spend-history`),
+  updateCategoryTypeLogo: (id: string, body: { icon: string; color: string }) =>
+    api<CategoryType>(`/api/category-types/${id}`, { method: "PATCH", body }),
   deleteCategoryType: (id: string) => api<{ ok: true }>(`/api/category-types/${id}`, { method: "DELETE" }),
   createSubcategory: (body: { typeId: string; name: string; icon: string; color: string }) =>
     api<Subcategory>("/api/subcategories", { method: "POST", body }),
+  updateSubcategoryLogo: (id: string, body: { icon: string; color: string }) =>
+    api<Subcategory>(`/api/subcategories/${id}`, { method: "PATCH", body }),
   deleteSubcategory: (id: string) => api<{ ok: true }>(`/api/subcategories/${id}`, { method: "DELETE" }),
   loans: (includeArchived = true) =>
     api<Loan[]>(`/api/loans?${new URLSearchParams({ includeArchived: String(includeArchived) })}`),
@@ -316,6 +332,8 @@ export const Api = {
       accountId: string | null;
       isArchived: boolean;
       logo: string | null;
+      /** Pauses it from today until a day, or until resumed; null resumes it. */
+      pause: PauseChange;
     }>
   ) => api<AutopaySubscription>(`/api/subscriptions/${id}`, { method: "PATCH", body }),
   deleteSubscription: (id: string) =>
@@ -456,18 +474,10 @@ export const Api = {
     if (to) params.set("to", to);
     return api<MonthlyReport>(`/api/reports/monthly?${params}`);
   },
-  trendReport: (typeId: string, mode: "month" | "year" | "week", accountId?: string, month?: string) => {
-    const params = new URLSearchParams({ typeId, mode });
-    if (accountId) params.set("accountId", accountId);
-    if (mode === "week" && month) params.set("month", month);
-    return api<TrendReport>(`/api/reports/trends?${params}`);
-  },
-  budgetTrend: (subcategoryId: string, mode: "month" | "year" | "week", accountId?: string, month?: string) => {
-    const params = new URLSearchParams({ subcategoryId, mode });
-    if (accountId) params.set("accountId", accountId);
-    if (mode === "week" && month) params.set("month", month);
-    return api<BudgetTrendReport>(`/api/reports/budget-trend?${params}`);
-  },
+  trendLines: (mode: TrendMode, window: TrendWindow, accountId?: string) =>
+    api<TrendReport>(`/api/reports/trend-lines?${trendParams(mode, window, accountId)}`),
+  budgetLines: (mode: TrendMode, window: TrendWindow, accountId?: string) =>
+    api<BudgetTrendReport>(`/api/reports/budget-lines?${trendParams(mode, window, accountId)}`),
   paymentHistory: (source: "loan" | "autopay" | "mutual_fund", id: string, year: number) => {
     const params = new URLSearchParams({ source, id, year: String(year) });
     return api<PaymentHistory>(`/api/payment-history?${params}`);

@@ -35,7 +35,8 @@ import {
   getMonthlyReport,
   listAccounts,
   listAutopaySubscriptions,
-  listLoans
+  listLoans,
+  ownShareSql
 } from "./services.ts";
 import { budgetName } from "./statement.ts";
 
@@ -411,10 +412,10 @@ export async function getYearInReview(requested: unknown, today = localIsoDate(n
       .get(person, `${year}-01-01`, end) as Promise<{ n: number | string; days: number | string } | undefined>,
     db
       .prepare(
-        `SELECT merchant, note, amount_paise, date FROM transactions
-         WHERE user_id = ? AND date >= ? AND date <= ? AND kind = 'expense' AND direction = 'outflow'
-           AND (subcategory_id IS NULL OR subcategory_id <> ?)
-         ORDER BY amount_paise DESC, date LIMIT 1`
+        `SELECT t.merchant, t.note, ${ownShareSql} AS amount_paise, t.date FROM transactions t
+         WHERE t.user_id = ? AND t.date >= ? AND t.date <= ? AND t.kind = 'expense' AND t.direction = 'outflow'
+           AND (t.subcategory_id IS NULL OR t.subcategory_id <> ?)
+         ORDER BY 3 DESC, t.date LIMIT 1`
       )
       .get(person, `${year}-01-01`, end, SELF_TRANSFER_SUBCATEGORY_ID) as Promise<
       { merchant: string | null; note: string | null; amount_paise: number | string; date: string } | undefined

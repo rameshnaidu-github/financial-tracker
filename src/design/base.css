@@ -584,7 +584,7 @@ details[open] > :not(summary) {
   animation: fade-out var(--exit) var(--ease-in) forwards !important;
 }
 
-[data-ghost] :is(.form-dialog, .import-modal, .confirm-modal) {
+[data-ghost] :is(.form-dialog, .confirm-modal) {
   animation: dialog-out var(--exit) var(--ease-in) forwards !important;
 }
 
@@ -622,7 +622,7 @@ body:has(> .modal-backdrop:not([data-ghost])) > .modal-backdrop[data-ghost] {
     animation: scrim-out var(--mid) var(--ease-in) forwards !important;
   }
 
-  [data-ghost] :is(.form-dialog, .import-modal, .confirm-modal) {
+  [data-ghost] :is(.form-dialog, .confirm-modal) {
     animation: sheet-out var(--mid) var(--ease-in) forwards !important;
   }
 }

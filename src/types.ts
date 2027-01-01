@@ -1,4 +1,5 @@
 import type { CustomField } from "../shared/finance.ts";
+import type { LentEntry } from "../shared/split-bill.ts";
 export type AccountType = "bank" | "credit_card" | "food_card";
 export type Direction = "inflow" | "outflow";
 export type LoanPaymentType = "emi" | "prepayment";
@@ -130,6 +131,8 @@ export type Transaction = {
   /** The lent loan this lending or repayment belongs to. */
   lentLoanId: string | null;
   lentLoanName: string | null;
+  /** What other people owe of this bill, when it was split with them. The amount stays the whole bill. */
+  sharedWith: BillShare[];
   createdAt: string;
   updatedAt: string;
 };
@@ -177,6 +180,9 @@ export type AutopaySubscription = {
   /** The date of the latest payment linked to it. */
   lastPaidOn: string | null;
   isArchived: boolean;
+  /** Skips every debit from pausedFrom up to, and not including, pausedUntil; null waits for a resume. */
+  pausedFrom: string | null;
+  pausedUntil: string | null;
   /** As Account.logo. */
   logo: string | null;
 };
@@ -228,18 +234,24 @@ export type Bootstrap = {
   insurancePolicies: InsurancePolicy[];
   lentLoans: LentLoan[];
   investments: Investment[];
-  /** The household's price for a gram of 24K and of 22K gold. */
+  /** The household's price for a gram of 24K, 22K and 18K gold. */
   goldPrices: GoldPrices;
   vacations: Vacation[];
   /** Whether this site can hear a transaction said aloud. Without it no microphone is shown. */
   voiceAvailable: boolean;
 };
 
+/** One other person's part of a bill. */
+export type BillShare = { name: string; amountPaise: number };
+
 /** Money lent to someone: what was lent, what has come back, and what is still owed. */
 export type LentLoan = {
   id: string;
   name: string;
+  /** Everything they have had: lent outright, and their shares of bills. */
   amountPaise: number;
+  /** The part lent outright. Nought for somebody who only owes shares of bills. */
+  directPaise: number;
   lentOn: string;
   repaidPaise: number;
   owedPaise: number;
@@ -248,6 +260,8 @@ export type LentLoan = {
   /** The ledger entry the app wrote for the lending; null when it was already recorded. */
   lendingTransactionId: string | null;
   createdAt: string;
+  /** Where the total comes from, newest first. */
+  entries: LentEntry[];
 };
 
 /**
@@ -409,7 +423,7 @@ export type WealthSummary = {
   runwayMonths: number | null;
 };
 
-export type GoldPurity = "24k" | "22k";
+export type GoldPurity = "24k" | "22k" | "18k";
 export type GoldPrice = { pricePaise: number; asOf: string };
 export type GoldPrices = Record<GoldPurity, GoldPrice | null>;
 
@@ -441,7 +455,7 @@ export type Investment = {
   /** Gold and stocks: the units held now, payments since included. Null until it is typed in. */
   quantity: number | null;
   quantityUnit: "g" | "shares" | null;
-  /** Gold only: 24K or 22K, which decides the price it is valued at. */
+  /** Gold only: 24K, 22K or 18K, which decides the price it is valued at. */
   purity: GoldPurity | null;
   /** The price of one unit it is valued at, and the day that price was set. */
   unitPricePaise: number | null;
@@ -465,6 +479,9 @@ export type Investment = {
   sipDay: number | null;
   sipAccountId: string | null;
   sipAccountName: string | null;
+  /** As AutopaySubscription's pause, for the SIP. */
+  sipPausedFrom: string | null;
+  sipPausedUntil: string | null;
   nextSipDate: string | null;
   payoutCreditedPaise: number;
   payoutCreditCount: number;
@@ -475,36 +492,6 @@ export type Investment = {
   updatedAt: string;
   /** Fields the person added themselves, in the order they added them. */
   customFields: CustomField[];
-};
-
-export type TrendMode = "month" | "year" | "week";
-
-export type TrendPoint = {
-  label: string;
-  amountPaise: number;
-};
-
-export type TrendReport = {
-  mode: TrendMode;
-  typeId: string;
-  typeName: string;
-  color: string;
-  month: string | null;
-  points: TrendPoint[];
-};
-
-export type BudgetTrendPoint = {
-  label: string;
-  actualPaise: number;
-  budgetPaise: number | null;
-};
-
-export type BudgetTrendReport = {
-  mode: TrendMode;
-  subcategoryId: string;
-  name: string;
-  month: string | null;
-  points: BudgetTrendPoint[];
 };
 
 export type PaymentHistory = { source: string; id: string; year: number; months: boolean[] };
@@ -614,6 +601,8 @@ export type CreateTransactionPayload = {
   investmentQuantity?: number;
   vacationId?: string;
   lentLoanId?: string;
+  /** What other people owe of this bill. */
+  sharedWith?: BillShare[];
   /** For a card payment: the EMIs on that card this payment settled, and for how much each. */
   cardEmiPayments?: Array<{
     loanId: string;

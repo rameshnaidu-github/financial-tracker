@@ -14,8 +14,10 @@ import {
   SELF_TRANSFER_SUBCATEGORY_ID,
   cadenceLabel,
   debitsInMonth,
+  pausedOn,
   insuranceKindLabel
 } from "../shared/finance.ts";
+import { averageName } from "../shared/statement.ts";
 import type {
   MonthlyStatement,
   StatementBudgetRow,
@@ -27,6 +29,7 @@ import type {
   StatementTransaction,
   StatementTypeRow
 } from "../shared/statement.ts";
+import { ownSharePaise } from "../shared/split-bill.ts";
 import { asRecords, currentUserId, db } from "./db.ts";
 import {
   getBudgetPlan,
@@ -182,8 +185,15 @@ export async function getMonthlyStatement(
     allTransactions(start, end)
   ]);
   const current = trendReports[5];
-  const priorThree = trendReports.slice(2, 5);
-  const hasHistory = priorThree.some((report) => report.totalOutflowPaise > 0 || report.totalInflowPaise > 0);
+  const hasRecords = (report: (typeof trendReports)[number]) => report.totalOutflowPaise > 0 || report.totalInflowPaise > 0;
+  /* Up to three months before this one, zeros included, but none from before recording began:
+     someone in their third month has two to average, and dividing those by three would call the
+     same rent every month a rise. */
+  const began = trendReports.findIndex(hasRecords);
+  const before = trendReports.slice(Math.max(2, began), 5);
+  const prior = before.some(hasRecords) ? before : [];
+  const averageOver = (amount: (report: (typeof trendReports)[number]) => number) =>
+    prior.length > 0 ? Math.round(prior.reduce((sum, report) => sum + amount(report), 0) / prior.length) : null;
 
   /* ---- At a glance ---- */
   const inflowPaise = current.totalInflowPaise;
@@ -191,9 +201,7 @@ export async function getMonthlyStatement(
   const savedPaise = inflowPaise - outflowPaise;
   const savingsRate = (saved: number, inflow: number) => (inflow > 0 ? Math.round((saved / inflow) * 1000) / 10 : null);
   const savingsRatePercent = savingsRate(savedPaise, inflowPaise);
-  const averageOutflowPaise = hasHistory
-    ? Math.round(priorThree.reduce((sum, report) => sum + report.totalOutflowPaise, 0) / 3)
-    : null;
+  const averageOutflowPaise = averageOver((report) => report.totalOutflowPaise);
 
   const recorded = new Map(wealth.history.map((row) => [row.month, row.netWorthPaise]));
   const monthFigure = partial ? wealth.netWorth.netWorthPaise : recorded.get(month);
@@ -206,14 +214,7 @@ export async function getMonthlyStatement(
 
   /* ---- Where it went ---- */
   const averageOf = (typeId: string) =>
-    hasHistory
-      ? Math.round(
-          priorThree.reduce(
-            (sum, report) => sum + (outflowTypes(report).find((type) => type.typeId === typeId)?.amountPaise ?? 0),
-            0
-          ) / 3
-        )
-      : null;
+    averageOver((report) => outflowTypes(report).find((type) => type.typeId === typeId)?.amountPaise ?? 0);
   const types: StatementTypeRow[] = outflowTypes(current).map((type) => ({
     typeId: type.typeId,
     name: type.name,
@@ -226,14 +227,7 @@ export async function getMonthlyStatement(
 
   const typeNames = new Map(current.types.map((type) => [type.typeId, type.name]));
   const categoryAverage = (subcategoryId: string) =>
-    hasHistory
-      ? Math.round(
-          priorThree.reduce(
-            (sum, report) => sum + (report.categories.find((item) => item.subcategoryId === subcategoryId)?.amountPaise ?? 0),
-            0
-          ) / 3
-        )
-      : null;
+    averageOver((report) => report.categories.find((item) => item.subcategoryId === subcategoryId)?.amountPaise ?? 0);
   const categories: StatementCategoryRow[] = current.categories.map((item) => ({
     subcategoryId: item.subcategoryId,
     name: item.name,
@@ -271,8 +265,10 @@ export async function getMonthlyStatement(
       !transaction.subscriptionId &&
       !transaction.loanId
   );
-  const biggest: StatementPayment[] = [...payments]
-    .sort((a, b) => b.amountPaise - a.amountPaise)
+  /* A bill split with people is as big as the part of it that was theirs to pay. */
+  const biggest: StatementPayment[] = payments
+    .filter((transaction) => ownSharePaise(transaction) > 0)
+    .sort((a, b) => ownSharePaise(b) - ownSharePaise(a))
     .slice(0, 5)
     .map((transaction) => ({
       date: transaction.date,
@@ -280,7 +276,7 @@ export async function getMonthlyStatement(
       typeName: transaction.subcategoryName ?? transaction.typeName ?? "Uncategorised",
       subcategoryId: transaction.subcategoryId,
       accountName: transaction.accountName,
-      amountPaise: transaction.amountPaise
+      amountPaise: ownSharePaise(transaction)
     }));
 
   /* ---- Owe ---- */
@@ -357,6 +353,7 @@ export async function getMonthlyStatement(
         subscription.status === "active" &&
         date >= subscription.startDate &&
         date < subscription.endDate &&
+        !pausedOn(date, subscription) &&
         debitsInMonth(subscription.startDate, nextMonth, subscription.cadence)
       ) {
         items.push({ date, name: subscription.name, kind: "autopay", amountPaise: subscription.amountPaise });
@@ -380,7 +377,9 @@ export async function getMonthlyStatement(
     }
     for (const holding of investments) {
       if (holding.sipAmountPaise && holding.sipDay) {
-        items.push({ date: dueDay(nextMonth, holding.sipDay), name: holding.name, kind: "sip", amountPaise: holding.sipAmountPaise });
+        const date = dueDay(nextMonth, holding.sipDay);
+        if (pausedOn(date, { pausedFrom: holding.sipPausedFrom, pausedUntil: holding.sipPausedUntil })) continue;
+        items.push({ date, name: holding.name, kind: "sip", amountPaise: holding.sipAmountPaise });
       }
     }
     for (const account of accounts) {
@@ -402,6 +401,7 @@ export async function getMonthlyStatement(
     month,
     partial,
     categories,
+    averageMonths: prior.length,
     budgets,
     plan,
     loans: loanRows.map(({ loan }) => ({ loan, repaid: principalRepaid.get(loan.id)?.principal ?? 0 })),
@@ -422,7 +422,8 @@ export async function getMonthlyStatement(
           typeName: transaction.subcategoryName ?? transaction.typeName ?? "Uncategorised",
           accountName: transaction.accountName,
           direction: transaction.direction,
-          amountPaise: transaction.amountPaise
+          amountPaise: transaction.amountPaise,
+          ownSharePaise: transaction.sharedWith.length ? ownSharePaise(transaction) : null
         }))
     : null;
 
@@ -445,6 +446,7 @@ export async function getMonthlyStatement(
         throughDay
       },
       averageOutflowPaise,
+      averageMonths: prior.length,
       netWorth
     },
     standouts,
@@ -471,6 +473,7 @@ export async function getMonthlyStatement(
         .reduce((sum, account) => sum + account.balancePaise, 0),
       investedPaise: holdings.reduce((sum, item) => sum + item.investedPaise, 0),
       investmentsPaise: holdings.reduce((sum, item) => sum + item.netWorthValuePaise, 0),
+      holdingCount: holdings.length,
       holdings: holdings.slice(0, 6).map((item) => ({
         name: item.name,
         typeLabel: item.typeLabel,
@@ -500,6 +503,7 @@ async function writeStandouts(input: {
   month: string;
   partial: boolean;
   categories: StatementCategoryRow[];
+  averageMonths: number;
   budgets: StatementBudgetRow[];
   plan: Awaited<ReturnType<typeof getBudgetPlan>>;
   loans: Array<{ loan: Awaited<ReturnType<typeof listLoans>>[number]; repaid: number }>;
@@ -530,8 +534,8 @@ async function writeStandouts(input: {
         lead,
         detail:
           (type.averagePaise ?? 0) === 0
-            ? `${rupees(type.amountPaise)} this month, against nothing in the three months before.`
-            : `${rupees(type.amountPaise)} this month, ${rupees(Math.abs(change))} ${change > 0 ? "above" : "below"} your 3-month average of ${rupees(type.averagePaise ?? 0)}.`
+            ? `${rupees(type.amountPaise)} this month, against nothing in the ${input.averageMonths === 1 ? "month" : `${input.averageMonths} months`} before.`
+            : `${rupees(type.amountPaise)} this month, ${rupees(Math.abs(change))} ${change > 0 ? "above" : "below"} ${averageName(input.averageMonths)} (${rupees(type.averagePaise ?? 0)}).`
       });
     }
   }

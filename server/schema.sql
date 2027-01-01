@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS lent_loans (
   id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   name CITEXT NOT NULL,
-  amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
+  -- Lent outright. Nought for somebody who only owes their share of bills; see bill_shares.
+  amount_paise BIGINT NOT NULL CHECK (amount_paise >= 0),
   lent_on TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
@@ -107,6 +108,20 @@ CREATE TABLE IF NOT EXISTS lent_loan_transactions (
   created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
   PRIMARY KEY (id, user_id),
   UNIQUE (user_id, transaction_id)
+);
+
+-- What each person owes of a bill the owner paid. The transaction keeps the whole amount, because
+-- that is what left the account; only what is not here counts as the owner's own spending. The
+-- lent loan goes blank when that record is deleted, and the share stays so the bill still adds up.
+CREATE TABLE IF NOT EXISTS bill_shares (
+  id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  transaction_id TEXT NOT NULL,
+  lent_loan_id TEXT,
+  name CITEXT NOT NULL,
+  amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
+  created_at TEXT NOT NULL DEFAULT to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'),
+  PRIMARY KEY (id, user_id)
 );
 
 -- A policy, and the premium it takes. Shaped on autopay_subscriptions deliberately: the money
@@ -753,6 +768,23 @@ CREATE INDEX IF NOT EXISTS idx_lent_loan_transactions_owner ON lent_loan_transac
 CREATE INDEX IF NOT EXISTS idx_lent_loan_transactions_loan ON lent_loan_transactions(lent_loan_id);
 CREATE INDEX IF NOT EXISTS idx_lent_loan_transactions_transaction ON lent_loan_transactions(transaction_id);
 
+-- Bills split with people, on a database that predates them. Somebody who owes only shares has
+-- been lent nothing outright, which the first version of this table did not allow.
+ALTER TABLE lent_loans DROP CONSTRAINT IF EXISTS lent_loans_amount_paise_check;
+ALTER TABLE lent_loans ADD CONSTRAINT lent_loans_amount_paise_check CHECK (amount_paise >= 0);
+ALTER TABLE bill_shares DROP CONSTRAINT IF EXISTS fk_bill_shares_user;
+ALTER TABLE bill_shares ADD CONSTRAINT fk_bill_shares_user
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE bill_shares DROP CONSTRAINT IF EXISTS fk_bill_shares_transaction;
+ALTER TABLE bill_shares ADD CONSTRAINT fk_bill_shares_transaction
+  FOREIGN KEY (transaction_id, user_id) REFERENCES transactions(id, user_id) ON DELETE CASCADE;
+ALTER TABLE bill_shares DROP CONSTRAINT IF EXISTS fk_bill_shares_loan;
+ALTER TABLE bill_shares ADD CONSTRAINT fk_bill_shares_loan
+  FOREIGN KEY (lent_loan_id, user_id) REFERENCES lent_loans(id, user_id) ON DELETE SET NULL (lent_loan_id);
+CREATE INDEX IF NOT EXISTS idx_bill_shares_owner ON bill_shares(user_id);
+CREATE INDEX IF NOT EXISTS idx_bill_shares_transaction ON bill_shares(transaction_id);
+CREATE INDEX IF NOT EXISTS idx_bill_shares_loan ON bill_shares(lent_loan_id);
+
 -- A holding that pays money back at an interval, on a database that predates post office schemes.
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_frequency TEXT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS payout_amount_paise BIGINT;
@@ -780,14 +812,14 @@ ALTER TABLE investments ADD CONSTRAINT investments_type_check
 
 -- Gold by the gram and stocks by the share. The typed quantity stays in shares (grams for gold),
 -- counted as of its own day the way invested is, so a payment dated after it adds its quantity on
--- top. Gold is 24K or 22K and valued at the household's price for that purity, kept in
+-- top. Gold is 24K, 22K or 18K and valued at the household's price for that purity, kept in
 -- user_settings; a stock carries its own price per share and the day it was set.
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS quantity_as_of TEXT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS purity TEXT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS unit_price_paise BIGINT;
 ALTER TABLE investments ADD COLUMN IF NOT EXISTS price_as_of TEXT;
 ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_purity_check;
-ALTER TABLE investments ADD CONSTRAINT investments_purity_check CHECK (purity IN ('24k', '22k'));
+ALTER TABLE investments ADD CONSTRAINT investments_purity_check CHECK (purity IN ('24k', '22k', '18k'));
 ALTER TABLE investments DROP CONSTRAINT IF EXISTS investments_unit_price_paise_check;
 ALTER TABLE investments ADD CONSTRAINT investments_unit_price_paise_check CHECK (unit_price_paise > 0);
 -- The grams or shares one payment bought. Empty on payments from before it was asked.
@@ -815,6 +847,20 @@ CREATE TABLE IF NOT EXISTS savings_goals (
 CREATE INDEX IF NOT EXISTS idx_savings_goals_owner ON savings_goals(user_id);
 ALTER TABLE savings_goals DROP CONSTRAINT IF EXISTS fk_savings_goals_owner;
 ALTER TABLE savings_goals ADD CONSTRAINT fk_savings_goals_owner FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+-- The order the goals were put in: lowest first, and one never placed comes after them all. Only the
+-- order is read from it; the 1, 2, 3 a person sees is counted off, so removing a goal leaves no gap.
+ALTER TABLE savings_goals ADD COLUMN IF NOT EXISTS priority INTEGER;
+
+-- An AutoPay or a fund's SIP stopped for a while: nothing is taken from paused_from up to, and not
+-- including, paused_until. No paused_until waits until the person resumes it. A pause that is over
+-- stays here, so the days it skipped are still known to be skipped rather than missed; once there is
+-- another, it moves to the earlier ones, a JSON list.
+ALTER TABLE autopay_subscriptions ADD COLUMN IF NOT EXISTS paused_from TEXT;
+ALTER TABLE autopay_subscriptions ADD COLUMN IF NOT EXISTS paused_until TEXT;
+ALTER TABLE autopay_subscriptions ADD COLUMN IF NOT EXISTS earlier_pauses TEXT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS sip_paused_from TEXT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS sip_paused_until TEXT;
+ALTER TABLE investments ADD COLUMN IF NOT EXISTS sip_earlier_pauses TEXT;
 
 -- Deny by default to anyone who does not bypass row level security.
 --
@@ -833,6 +879,7 @@ ALTER TABLE autopay_subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE insurance_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE insurance_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lent_loans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bill_shares ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lent_loan_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sign_in_failures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE password_resets ENABLE ROW LEVEL SECURITY;
@@ -917,6 +964,7 @@ BEGIN
   EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.password_resets TO finance_app';
   -- Tables added since the role's grants were given, for the same reason.
   EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.savings_goals TO finance_app';
+  EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.bill_shares TO finance_app';
   DROP POLICY IF EXISTS app_password_resets ON public.password_resets;
   EXECUTE 'CREATE POLICY app_password_resets ON public.password_resets FOR ALL TO finance_app USING ('
     || unidentified || ') WITH CHECK (' || unidentified || ')';

@@ -1,4 +1,5 @@
-import type { HoldingGrouping } from "../shared/finance.ts";
+import { LENDING_SUBCATEGORY_IDS, SELF_TRANSFER_SUBCATEGORY_ID, type HoldingGrouping } from "../shared/finance.ts";
+import { ownSharePaise } from "../shared/split-bill.ts";
 import type { PaymentMethod } from "./types.ts";
 
 export function methodLabel(method: PaymentMethod) {
@@ -43,6 +44,16 @@ export function formatINRCompact(paise: number) {
   const crore = absolute / ONE_CRORE_PAISE;
   if (Number(crore.toFixed(2)) >= 1) return `${sign}₹${crore.toFixed(2)} Cr`;
   return `${sign}₹${(absolute / ONE_LAKH_PAISE).toFixed(2)} L`;
+}
+
+/** A chart's label: ₹850, ₹2.5k, ₹1.9L, ₹1.2Cr, and the same below zero with a minus. */
+export function compactINR(paise: number) {
+  const rupees = Math.abs(paise) / 100;
+  const sign = paise < 0 ? "-" : "";
+  if (rupees >= 10000000) return `${sign}₹${(rupees / 10000000).toFixed(1).replace(/\.0$/, "")}Cr`;
+  if (rupees >= 100000) return `${sign}₹${(rupees / 100000).toFixed(1).replace(/\.0$/, "")}L`;
+  if (rupees >= 1000) return `${sign}₹${(rupees / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${sign}₹${Math.round(rupees)}`;
 }
 
 /** Digits with at most one decimal point: what an amount looks like once ₹, commas and spaces go. */
@@ -326,6 +337,10 @@ export type LedgerDayItem = {
   date: string;
   amountPaise: number;
   direction: "inflow" | "outflow";
+  subcategoryId?: string | null;
+  kind: string;
+  cardEmiPaise: number;
+  sharedWith: Array<{ amountPaise: number }>;
 };
 
 export type LedgerDay<T> = {
@@ -335,12 +350,24 @@ export type LedgerDay<T> = {
   netPaise: number;
 };
 
+/** What one row adds to the figures over the list: `countedAmount` in server/services.ts, for rows already here. */
+export function countedInLedger(underOneCategory: boolean) {
+  return (row: LedgerDayItem) => {
+    if (row.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID) return 0;
+    if (!underOneCategory) {
+      if (row.kind === "adjustment" || LENDING_SUBCATEGORY_IDS.has(row.subcategoryId ?? "")) return 0;
+      if (row.kind === "card_payment") return row.cardEmiPaise;
+    }
+    return ownSharePaise(row);
+  };
+}
+
 /**
  * Splits a ledger into one group per day, in the order the rows arrived rather than by sorting
  * them. A new group starts whenever the date changes, so the grouping can neither reorder the
  * list nor lose a row: joining the groups back together gives exactly the list it was handed.
  */
-export function groupTransactionsByDay<T extends LedgerDayItem>(items: T[]): LedgerDay<T>[] {
+export function groupTransactionsByDay<T extends LedgerDayItem>(items: T[], counted: (item: T) => number): LedgerDay<T>[] {
   const days: LedgerDay<T>[] = [];
   for (const item of items) {
     let day = days[days.length - 1];
@@ -349,9 +376,18 @@ export function groupTransactionsByDay<T extends LedgerDayItem>(items: T[]): Led
       days.push(day);
     }
     day.items.push(item);
-    day.netPaise += item.direction === "inflow" ? item.amountPaise : -item.amountPaise;
+    day.netPaise += item.direction === "inflow" ? counted(item) : -counted(item);
   }
   return days;
+}
+
+/** Money in less money out by the end of each day of a month, for the line in its story. */
+export function dailyNet(month: string, rows: LedgerDayItem[]) {
+  const byDay = new Array<number>(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).fill(0);
+  const counted = countedInLedger(false);
+  for (const row of rows) byDay[Number(row.date.slice(8, 10)) - 1] += row.direction === "inflow" ? counted(row) : -counted(row);
+  let running = 0;
+  return byDay.map((value) => (running += value));
 }
 
 /**

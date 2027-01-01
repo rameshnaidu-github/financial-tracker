@@ -475,29 +475,22 @@ input[type="checkbox"]:checked::before {
   color: var(--text);
 }
 
-.color-grid,
-.icon-grid {
+.color-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.color-grid button,
-.icon-grid button {
+.color-grid button {
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 50%;
 }
 
-.color-grid button {
-  border-color: transparent;
-}
-
-.color-grid button.selected,
-.icon-grid button.selected {
+.color-grid button.selected {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
@@ -565,8 +558,7 @@ input[type="checkbox"]:checked::before {
   padding-top: 20px;
 }
 
-.two-column,
-.report-panel-pair {
+.two-column {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
@@ -866,10 +858,112 @@ input[type="checkbox"]:checked::before {
   color: var(--text-2);
 }
 
-.category-badge .ui-icon,
-.transaction-tag .ui-icon,
-.transaction-tag svg {
+.transaction-tag > svg {
   color: var(--text-3);
+}
+
+/*
+ * A Type's or SubType's logo: a filled picture on a round badge of its own colour.
+ *
+ * One colour is stored for both themes, so its lightness is held down on paper and up on the dark
+ * plate. At these limits every colour in the palette keeps at least 3:1 against its badge on every
+ * surface, which is what a picture that carries meaning needs, and white keeps 4:1 on the solid
+ * one. Mixing in black or white does the same job where a browser cannot, only duller.
+ */
+.category-logo {
+  --logo-deep: color-mix(in oklab, var(--cat-color) 80%, #000);
+  --logo-bright: color-mix(in oklab, var(--cat-color) 62%, #fff);
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--logo-size);
+  height: var(--logo-size);
+  border-radius: 50%;
+  background-color: color-mix(in srgb, var(--cat-color) 14%, transparent);
+  color: var(--logo-deep);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+@supports (color: oklch(from red l c h)) {
+  .category-logo {
+    --logo-deep: oklch(from var(--cat-color) min(l, 0.55) c h);
+    --logo-bright: oklch(from var(--cat-color) max(l, 0.74) c h);
+  }
+}
+
+:root[data-theme="dark"] .category-logo {
+  background-color: color-mix(in srgb, var(--cat-color) 22%, transparent);
+  color: var(--logo-bright);
+}
+
+.category-logo > svg {
+  width: 60%;
+  height: 60%;
+  fill: currentColor;
+}
+
+/* The one chosen, solid, and the same in both themes. */
+:root .logo-grid button[aria-pressed="true"] .category-logo,
+:root .type-filter-chips button.active .category-logo {
+  background-color: var(--logo-deep);
+  color: #fff;
+}
+
+.logo-field {
+  display: grid;
+  gap: 8px;
+}
+
+/* Every logo there is, in a window of its own: laid out in full they would push Save off a phone. */
+.logo-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  justify-items: center;
+  max-height: 232px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px;
+  scrollbar-width: thin;
+}
+
+.logo-grid button {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  transition: transform var(--fast) var(--ease);
+}
+
+.logo-grid button:hover .category-logo {
+  background-color: color-mix(in srgb, var(--cat-color) 32%, transparent);
+}
+
+.logo-grid button:active {
+  transform: scale(0.94);
+}
+
+.logo-select {
+  position: relative;
+  display: block;
+}
+
+.logo-select > .category-logo {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.logo-select > select {
+  width: 100%;
+}
+
+.logo-select > .category-logo + select {
+  padding-left: 46px;
 }
 
 .category-badge-label,
@@ -914,8 +1008,7 @@ input[type="checkbox"]:checked::before {
   color: var(--text);
 }
 
-.type-filter-chips button.active .category-badge,
-.type-filter-chips button.active .ui-icon {
+.type-filter-chips button.active .category-badge {
   color: var(--text);
 }
 
@@ -934,7 +1027,6 @@ input[type="checkbox"]:checked::before {
 }
 
 .form-dialog,
-.import-modal,
 .confirm-modal {
   display: flex;
   flex-direction: column;
@@ -946,7 +1038,6 @@ input[type="checkbox"]:checked::before {
 }
 
 .form-dialog,
-.import-modal,
 .confirm-modal {
   animation: dialog-in var(--enter) var(--ease) backwards;
 }
@@ -964,8 +1055,7 @@ input[type="checkbox"]:checked::before {
   width: min(100%, 720px);
 }
 
-.form-dialog-header,
-.modal-title-row {
+.form-dialog-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -973,8 +1063,7 @@ input[type="checkbox"]:checked::before {
   padding: 20px 16px 4px 24px;
 }
 
-.form-dialog-header h2,
-.modal-title-row h2 {
+.form-dialog-header h2 {
   font-size: 20px;
   font-weight: 450;
   line-height: 28px;
@@ -998,13 +1087,9 @@ input[type="checkbox"]:checked::before {
   min-height: 48px;
 }
 
-.import-modal {
+.import-form {
+  display: grid;
   gap: 16px;
-  padding: 0 24px 24px;
-}
-
-.import-modal .modal-title-row {
-  margin: 0 -24px;
 }
 
 .import-errors {
@@ -1320,10 +1405,6 @@ button.donut-legend-item:hover .donut-legend-name {
   stroke: var(--line-strong);
 }
 
-.trend-bar:not(.is-latest) {
-  fill: var(--bar-faint);
-}
-
 .trend-line {
   fill: none;
   stroke-width: 2.5;
@@ -1334,14 +1415,7 @@ button.donut-legend-item:hover .donut-legend-name {
   animation: line-draw 820ms var(--ease) 80ms both;
 }
 
-/* Bars rise from the baseline left to right; a line's points land once the line reaches them. */
-.chart-mark > rect {
-  transform-box: fill-box;
-  transform-origin: 50% 100%;
-  animation: bar-grow 560ms var(--ease) both;
-  animation-delay: calc(60ms + var(--i, 0) * 45ms);
-}
-
+/* A line's points land once the line reaches them. */
 .chart-mark > circle {
   animation: fade 280ms var(--ease) both;
   animation-delay: calc(300ms + var(--i, 0) * 60ms);
@@ -1354,6 +1428,11 @@ button.donut-legend-item:hover .donut-legend-name {
 .trend-value {
   fill: var(--text);
   font-size: 17px;
+  /* An outline in the card's own colour, so the line passing behind a figure does not strike it out. */
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 5px;
+  stroke-linejoin: round;
 }
 
 .trend-value.over {
@@ -1361,60 +1440,355 @@ button.donut-legend-item:hover .donut-legend-name {
 }
 
 .trend-label,
-.trend-axis-zero,
-.budget-axis-label {
+.trend-axis-zero {
   fill: var(--text-3);
   font-size: 16px;
 }
 
-.budget-axis-tick {
-  stroke: var(--line-strong);
+/* ---------- Reports: several lines on one chart ---------- */
+
+.trend-body {
+  transition: opacity var(--mid) var(--ease);
 }
 
-.budget-threshold-line {
-  fill: none;
-  stroke: var(--thread);
-  stroke-width: 2.5;
-  stroke-dasharray: 9 4;
+/* The chart that was there stays until the next one arrives. */
+.trend-body[aria-busy="true"] {
+  opacity: 0.5;
 }
 
-.trend-caption {
-  margin-bottom: 4px;
+.trend-headline {
+  max-width: 62ch;
+  margin-bottom: 16px;
+  font-size: 18px;
+  line-height: 26px;
+  text-wrap: pretty;
 }
 
-.trend-legend-slot,
-.budget-trend-legend {
+.line-chart-plot svg {
+  display: block;
+  border-radius: var(--r-tag);
+  cursor: pointer;
+  /* Sliding sideways reads the chart; up and down still scrolls the page. */
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Browsers ring a pressed drawing as well as one reached by keyboard. Only the second needs it. */
+.line-chart-plot svg:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.line-chart-plot .trend-line {
+  stroke: currentColor;
+}
+
+.trend-line.is-dashed {
+  stroke-dasharray: 6 5;
+  animation: fade var(--slow) var(--ease) both;
+}
+
+.line-chart-plot circle {
+  fill: currentColor;
+  stroke: var(--card);
+}
+
+.line-chart-plot circle.is-over {
+  fill: var(--negative);
+}
+
+.line-chart-wash {
+  fill: currentColor;
+  opacity: 0.1;
+}
+
+.line-chart-over {
+  fill: var(--negative);
+  opacity: 0.16;
+}
+
+.line-chart-at {
+  stroke: var(--text-3);
+}
+
+/* A level to judge the lines by is dashed, and no line's colour. */
+.line-chart-mark {
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.line-chart-word {
+  fill: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.line-chart-word.is-at {
+  fill: var(--text);
+}
+
+.trend-value.line-chart-value {
+  font-size: 13px;
+}
+
+.line-chart-at-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  min-height: 20px;
-  margin-bottom: 12px;
-  color: var(--text-2);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  margin-top: 8px;
+}
+
+.line-chart-at-head strong {
+  font-weight: 500;
+}
+
+.line-chart-at-head > span {
+  color: var(--text-3);
   font-size: 14px;
 }
 
-.budget-trend-legend-item {
+.line-chart-at-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.line-chart-open {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  border: 0;
+  padding: 0 8px;
+  background: none;
+  color: var(--thread);
+}
+
+/* The chart's key and its figures in one. */
+.line-key {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 8px;
 }
 
-.budget-trend-swatch {
+.line-key > * {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  padding: 10px 12px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+.line-key > button:disabled {
+  color: var(--text);
+  cursor: default;
+  opacity: 1;
+}
+
+.line-key > [aria-pressed="true"] {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+
+.line-key > .is-off > * {
+  opacity: 0.55;
+}
+
+@media (hover: hover) {
+  .line-key > button:not(:disabled):hover {
+    background: var(--raised);
+  }
+}
+
+/* A short piece of the line itself, with its point. */
+.line-key-mark {
+  position: relative;
+  width: 18px;
+  height: 10px;
+  background: linear-gradient(currentColor, currentColor) center / 100% 2.5px no-repeat;
+}
+
+.line-key-mark::after {
+  position: absolute;
+  top: 0;
+  left: 4px;
   width: 10px;
   height: 10px;
-  border-radius: 3px;
-  background-color: var(--bar-quiet);
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
 }
 
-.budget-trend-swatch.over {
-  background-color: var(--negative);
+.line-key-mark.is-dashed {
+  background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 9px) center / 100% 2.5px no-repeat;
 }
 
-.budget-trend-swatch.budget-line {
-  width: 22px;
-  height: 2px;
-  border-radius: 0;
-  background: var(--thread-h);
+.line-key-mark.is-dashed::after {
+  content: none;
+}
+
+.line-key-name {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.line-key strong {
+  grid-column: 1 / -1;
+  font-size: 17px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+
+.line-key > div > .line-key-name {
+  grid-column: 1 / -1;
+}
+
+.line-key > .is-over strong {
+  color: var(--negative);
+}
+
+.went-over {
+  margin-top: 24px;
+}
+
+.went-over h3 {
+  margin-bottom: 4px;
+  font-size: 15px;
+  font-weight: 450;
+}
+
+.went-over ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.went-over li + li {
+  border-top: 1px solid var(--line);
+}
+
+.went-over button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(88px, auto);
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+.went-over small {
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.went-over strong {
+  color: var(--negative);
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.period-table {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.period-table > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 15px;
+  list-style: none;
+}
+
+.period-table > summary::-webkit-details-marker {
+  display: none;
+}
+
+.period-table > summary::after {
+  width: 7px;
+  height: 7px;
+  margin-left: 10px;
+  border: solid var(--text-3);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--mid) var(--ease);
+  content: "";
+}
+
+.period-table[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.period-table-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.period-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.period-table :is(th, td) {
+  border-bottom: 1px solid var(--line);
+  padding: 9px 7px;
+  font-weight: 400;
+  text-align: right;
+}
+
+.period-table thead th {
+  color: var(--text-3);
+}
+
+/* The names stay put while the months slide under them. */
+.period-table :is(th:first-child) {
+  position: sticky;
+  left: 0;
+  max-width: 148px;
+  overflow: hidden;
+  padding-left: 0;
+  background: var(--card);
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.period-table :is(.is-total, .is-strong td, .is-strong th) {
+  font-weight: 500;
+}
+
+.period-table .is-nothing {
+  color: var(--text-3);
+}
+
+.period-table .is-over {
+  color: var(--negative);
+}
+
+.period-table tbody tr:last-child > * {
+  border-bottom: 0;
 }
 
 /* ---------- Payment history ---------- */

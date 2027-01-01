@@ -4,10 +4,23 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import ExcelJS from "exceljs";
 import {
+  budgetsTogether,
+  type BudgetTrendLine,
+  type BudgetTrendReport,
+  type TrendLine,
+  type TrendMode,
+  type TrendPeriod,
+  type TrendReport,
+  type TrendWindow
+} from "../shared/trends.ts";
+import {
   AUTOPAY_SUBCATEGORY_ID,
   INSURANCE_SUBCATEGORY_ID,
   cadenceMonths,
   debitsInMonth,
+  GOLD_PURITIES,
+  pausedOn,
+  type Pause,
   INCOME_TYPE_ID,
   INFLOW_BEHAVIORS,
   EMI_SUBCATEGORY_IDS,
@@ -38,11 +51,13 @@ import {
   updateInsurancePolicySchema,
   createBudgetLineSchema,
   createBatchSchema,
+  categoryLogoSchema,
   createCategoryTypeSchema,
   createInvestmentSchema,
   createLoanSchema,
   createSubcategorySchema,
   createTransactionSchema,
+  dateSchema,
   createVacationSchema,
   updateAccountSchema,
   updateAutopaySubscriptionSchema,
@@ -65,6 +80,7 @@ import {
   type CreateCategoryTypeInput,
   type CreateInvestmentInput,
   type CreateLoanInput,
+  type CategoryLogoInput,
   type CreateSubcategoryInput,
   type CreateTransactionInput,
   type CreateVacationInput,
@@ -84,6 +100,8 @@ import {
   type UpdateVacationInput
 } from "../shared/finance.ts";
 import { parseStoredCustomFields, type CustomField } from "../shared/finance.ts";
+import { logoForName } from "../shared/category-icons.ts";
+import { personKey, settleOldestFirst, type LentEntry } from "../shared/split-bill.ts";
 import { VOICE_SITE_DAY, asRecord, asRecords, currentUserId, db, isPerPersonSetting, setOwnerEmail, transaction } from "./db.ts";
 import { ensureBackupDir, pruneBackupFiles } from "./backup-files.ts";
 import { verifyPassword } from "./auth.ts";
@@ -251,6 +269,8 @@ export type TransactionSummary = {
   vacationName: string | null;
   lentLoanId: string | null;
   lentLoanName: string | null;
+  /** What other people owe of this bill, when it was split with them. */
+  sharedWith: BillShare[];
   createdAt: string;
   updatedAt: string;
 };
@@ -805,13 +825,16 @@ export type AutopaySubscriptionRow = {
   cadence: string;
   account_id: string | null;
   debited_through: string | null;
+  paused_from: string | null;
+  paused_until: string | null;
+  earlier_pauses: string | null;
   is_archived: number;
   created_at: string;
   updated_at: string;
   logo: string | null;
 };
 
-export type AutopaySubscriptionSummary = {
+export type AutopaySubscriptionSummary = Pause & {
   id: string;
   name: string;
   amountPaise: number;
@@ -836,7 +859,7 @@ export async function listAutopaySubscriptions(includeArchived = false): Promise
     (await db
       .prepare(
         `SELECT id, name, amount_paise, start_date, duration_months, end_date, cadence, account_id, debited_through,
-                is_archived, created_at, updated_at, logo
+                paused_from, paused_until, earlier_pauses, is_archived, created_at, updated_at, logo
          FROM autopay_subscriptions
          WHERE user_id = ?${includeArchived ? "" : " AND is_archived = 0"}
          ORDER BY is_archived ASC, name ASC`
@@ -891,6 +914,7 @@ export async function updateAutopaySubscription(
     endDate: patch.endDate ??(await existing).end_date,
     cadence: patch.cadence ??(await existing).cadence,
     accountId: patched(patch, "accountId",(await existing).account_id),
+    pause: changedPause(autopayPause(existing), patch.pause),
     isArchived: patch.isArchived ?? Boolean((await existing).is_archived),
     logo: patch.logo === undefined ? (await existing).logo : patch.logo
   };
@@ -919,7 +943,8 @@ export async function updateAutopaySubscription(
   (await db.prepare(
     `UPDATE autopay_subscriptions
      SET name = ?, amount_paise = ?, start_date = ?, duration_months = ?, end_date = ?,
-         cadence = ?, account_id = ?, debited_through = ?, is_archived = ?, logo = ?,
+         cadence = ?, account_id = ?, debited_through = ?, paused_from = ?, paused_until = ?, earlier_pauses = ?,
+         is_archived = ?, logo = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
   ).run(
@@ -931,6 +956,9 @@ export async function updateAutopaySubscription(
     merged.cadence,
     merged.accountId ?? null,
     debitedThrough,
+    merged.pause.pausedFrom,
+    merged.pause.pausedUntil,
+    storedPauses(merged.pause),
     merged.isArchived ? 1 : 0,
     merged.logo,
     id,
@@ -951,6 +979,38 @@ function previousDay(isoDate: string) {
   const [year, month, day] = isoDate.split("-").map(Number);
   const date = new Date(year, month - 1, day - 1);
   return localIsoDate(date);
+}
+
+/** A pause as the person just changed it, or as it was when they did not. */
+function changedPause(current: Pause, change: { until: string | null } | null | undefined): Pause {
+  if (change === undefined) return current;
+  const today = currentIsoDate();
+  const paused = pausedOn(today, current);
+  // Resumed, it starts again today. The pause is kept rather than cleared: it is what says the days
+  // before today were skipped, and without it they would all be taken at once.
+  if (change === null) return paused ? { ...current, pausedUntil: today } : current;
+  if (change.until !== null && change.until <= today) throw badRequest("Choose a day after today to start again.");
+  if (paused) return { ...current, pausedUntil: change.until };
+  const { earlierPauses = [], ...last } = current;
+  // One resumed the day it began skipped nothing, so there is nothing of it to remember.
+  const skipped = last.pausedFrom !== null && last.pausedFrom !== last.pausedUntil;
+  return { pausedFrom: today, pausedUntil: change.until, earlierPauses: skipped ? [...earlierPauses, last] : earlierPauses };
+}
+
+function autopayPause(row: AutopaySubscriptionRow): Pause {
+  return { pausedFrom: row.paused_from, pausedUntil: row.paused_until, earlierPauses: readPauses(row.earlier_pauses) };
+}
+
+function sipPause(row: InvestmentRow): Pause {
+  return { pausedFrom: row.sip_paused_from, pausedUntil: row.sip_paused_until, earlierPauses: readPauses(row.sip_earlier_pauses) };
+}
+
+function readPauses(stored: string | null): Pause[] {
+  return stored ? JSON.parse(stored) : [];
+}
+
+function storedPauses({ earlierPauses }: Pause) {
+  return earlierPauses?.length ? JSON.stringify(earlierPauses) : null;
 }
 
 /** An AutoPay row, described to the shared engine in the terms it understands. */
@@ -976,6 +1036,16 @@ function autopayPlan(row: AutopaySubscriptionRow): ScheduledDebit {
  */
 function autopayDebitedThrough(row: AutopaySubscriptionRow, today: string) {
   return row.debited_through ?? previousDay(laterOf(row.start_date, today));
+}
+
+/**
+ * What a subscription owes and has not been taken for, up to today.
+ *
+ * A payment a pause skipped is never made up, which is what a fund house does too. One that was due
+ * before the pause, and that the bank could not cover, is still owed.
+ */
+function autopayDueDates(row: AutopaySubscriptionRow, today: string) {
+  return scheduledDueDates(autopayPlan(row), autopayDebitedThrough(row, today), today).filter((date) => !pausedOn(date, autopayPause(row)));
 }
 
 /** An AutoPay is taken from a real bank account; a card has an outstanding, not a balance. */
@@ -1014,7 +1084,7 @@ export async function catchUpAutopayDebits(today = currentIsoDate()) {
   const skipped: Array<{ id: string; dueDate: string; reason: "short" | "archived" }> = [];
   for (const subscription of subscriptions) {
     const row = await requireAutopayRow(subscription.id);
-    const due = scheduledDueDates(autopayPlan(row), autopayDebitedThrough(row, today), today);
+    const due = autopayDueDates(row, today);
     if (!due.length) continue;
 
     /* A bank that has been archived cannot be taken from, and saying nothing about it is how a
@@ -1507,6 +1577,9 @@ type InvestmentRow = {
   sip_day: number | null;
   sip_account_id: string | null;
   sip_through: string | null;
+  sip_paused_from: string | null;
+  sip_paused_until: string | null;
+  sip_earlier_pauses: string | null;
   subcategory_id: string | null;
   quantity_as_of: string | null;
   purity: GoldPurity | null;
@@ -1541,7 +1614,7 @@ export type InvestmentSummary = {
   /** Gold and stocks: the units held now, the typed figure plus what linked payments bought since. */
   quantity: number | null;
   quantityUnit: "g" | "shares" | null;
-  /** Gold only: 24K or 22K, which decides the price it is valued at. */
+  /** Gold only: 24K, 22K or 18K, which decides the price it is valued at. */
   purity: GoldPurity | null;
   /** The price of one unit it is valued at, and the day that price was set. */
   unitPricePaise: number | null;
@@ -1565,6 +1638,8 @@ export type InvestmentSummary = {
   sipDay: number | null;
   sipAccountId: string | null;
   sipAccountName: string | null;
+  sipPausedFrom: string | null;
+  sipPausedUntil: string | null;
   nextSipDate: string | null;
   /** What it has credited so far, and when the next credit falls due. */
   payoutCreditedPaise: number;
@@ -1586,7 +1661,8 @@ export type InvestmentSummary = {
 const INVESTMENT_COLUMNS =
   "id, type, name, invested_paise, current_value_paise, shares, purchase_date, note, created_at, updated_at, " +
   "invested_as_of, value_as_of, payout_frequency, payout_amount_paise, payout_day, payout_account_id, " +
-  "payout_through, payout_end_date, payout_from, sip_amount_paise, sip_day, sip_account_id, sip_through, subcategory_id, " +
+  "payout_through, payout_end_date, payout_from, sip_amount_paise, sip_day, sip_account_id, sip_through, " +
+  "sip_paused_from, sip_paused_until, sip_earlier_pauses, subcategory_id, " +
   "quantity_as_of, purity, unit_price_paise, price_as_of, custom_fields";
 
 export async function listInvestments(): Promise<InvestmentSummary[]> {
@@ -1607,11 +1683,11 @@ export async function listInvestments(): Promise<InvestmentSummary[]> {
 export type GoldPrice = { pricePaise: number; asOf: string };
 export type GoldPrices = Record<GoldPurity, GoldPrice | null>;
 
-/** The household's price for a gram of 24K and of 22K gold, as last set. Either may be unset. */
+/** The household's price for a gram of 24K, 22K and 18K gold, as last set. Any may be unset. */
 export async function getGoldPrices(): Promise<GoldPrices> {
   const rows = asRecords<{ key: string; value: string }>(
     await db
-      .prepare("SELECT key, value FROM user_settings WHERE user_id = ? AND key IN ('gold_price_24k', 'gold_price_22k')")
+      .prepare("SELECT key, value FROM user_settings WHERE user_id = ? AND key IN ('gold_price_24k', 'gold_price_22k', 'gold_price_18k')")
       .all(currentUserId())
   );
   const read = (key: string): GoldPrice | null => {
@@ -1626,7 +1702,7 @@ export async function getGoldPrices(): Promise<GoldPrices> {
       return null;
     }
   };
-  return { "24k": read("gold_price_24k"), "22k": read("gold_price_22k") };
+  return { "24k": read("gold_price_24k"), "22k": read("gold_price_22k"), "18k": read("gold_price_18k") };
 }
 
 /** Sets a gold price as of today. The same price again leaves its day alone. */
@@ -1648,7 +1724,7 @@ export async function updateInvestmentPrices(input: UpdateInvestmentPricesInput)
   const parsed = updateInvestmentPricesSchema.parse(input);
   const today = currentIsoDate();
   await transaction(async () => {
-    for (const purity of ["24k", "22k"] as const) {
+    for (const { id: purity } of GOLD_PURITIES) {
       const price = parsed.gold?.[purity];
       if (price) await setGoldPrice(purity, price);
     }
@@ -1668,8 +1744,8 @@ export async function updateInvestmentPrices(input: UpdateInvestmentPricesInput)
 }
 
 /**
- * A gold or stock holding has to say how many grams or shares it holds, gold has to be 24K or
- * 22K, and there has to be a price to value it at: the stock's own, or the household's for that
+ * A gold or stock holding has to say how many grams or shares it holds, gold has to be 24K, 22K
+ * or 18K, and there has to be a price to value it at: the stock's own, or the household's for that
  * purity of gold. Checked on the holding as it will be saved, so an edit that only renames an old
  * holding still has to supply what it was never asked for.
  */
@@ -1685,7 +1761,7 @@ async function requireUnitsAndPrice(holding: {
     throw badRequest(`Enter how many ${unit} this holding has.`);
   }
   if (holding.type === "gold") {
-    if (!holding.purity) throw badRequest("Choose whether this gold is 24K or 22K.");
+    if (!holding.purity) throw badRequest("Choose whether this gold is 24K, 22K or 18K.");
     if (!(await getGoldPrices())[holding.purity]) {
       throw badRequest(`Enter today's price for a gram of ${holding.purity.toUpperCase()} gold.`);
     }
@@ -1864,6 +1940,8 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
     sipDay: patched(patch, "sipDay",(await existing).sip_day),
     sipAccountId: patched(patch, "sipAccountId",(await existing).sip_account_id)
   };
+  if (patch.pause && !merged.sipAmountPaise) throw badRequest("This fund has no SIP to pause.");
+  const pause = merged.sipAmountPaise ? changedPause(sipPause(existing), patch.pause) : { pausedFrom: null, pausedUntil: null };
   if (patch.payoutAccountId) {
     await requirePayoutAccount(patch.payoutAccountId);
   }
@@ -1892,7 +1970,7 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
      SET type = ?, name = ?, invested_paise = ?, current_value_paise = ?, shares = ?, purchase_date = ?, note = ?,
          invested_as_of = ?, value_as_of = ?, payout_frequency = ?, payout_amount_paise = ?, payout_day = ?,
          payout_account_id = ?, payout_end_date = ?, payout_from = ?, sip_amount_paise = ?, sip_day = ?,
-         sip_account_id = ?, sip_through = ?, subcategory_id = ?, quantity_as_of = ?, purity = ?,
+         sip_account_id = ?, sip_through = ?, sip_paused_from = ?, sip_paused_until = ?, sip_earlier_pauses = ?, subcategory_id = ?, quantity_as_of = ?, purity = ?,
          unit_price_paise = ?, price_as_of = ?, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND user_id = ?`
   ).run(
@@ -1920,6 +1998,9 @@ export async function updateInvestment(id: string, input: UpdateInvestmentInput)
       ?(await existing).sip_through ??
         previousDay(laterOf(merged.purchaseDate ?? currentIsoDate(), currentIsoDate()))
       : null,
+    pause.pausedFrom,
+    pause.pausedUntil,
+    storedPauses(pause),
     kind.subcategoryId,
     merged.quantityAsOf,
     purity,
@@ -2223,7 +2304,7 @@ export async function catchUpPayoutCredits(today = currentIsoDate()) {
   return { created };
 }
 
-/** The days a fund's instalment goes out on, after `afterDate` and up to `through`. */
+/** The days a fund's instalment goes out on, after `afterDate` and up to `through`, less those a pause skipped. */
 function sipDueDates(row: InvestmentRow, afterDate: string, through: string) {
   if (!row.sip_day || !row.sip_amount_paise) {
     return [];
@@ -2234,12 +2315,12 @@ function sipDueDates(row: InvestmentRow, afterDate: string, through: string) {
   for (let month = 0; month <= 1200; month += 1) {
     const due = addMonthsToIsoDate(anchor, month);
     if (due > through) break;
-    if (due > afterDate) dates.push(due);
+    if (due > afterDate && !pausedOn(due, sipPause(row))) dates.push(due);
   }
   return dates;
 }
 
-/** The next instalment still to come, for the fund to show. */
+/** The next instalment still to come, for the fund to show. A paused one has none until it starts again. */
 function nextSipDueDate(row: InvestmentRow) {
   if (!row.sip_day || !row.sip_amount_paise) {
     return null;
@@ -2249,7 +2330,7 @@ function nextSipDueDate(row: InvestmentRow) {
   const today = currentIsoDate();
   for (let month = 0; month <= 1200; month += 1) {
     const due = addMonthsToIsoDate(anchor, month);
-    if (due > today) return due;
+    if (due > today && !pausedOn(due, sipPause(row))) return due;
   }
   return null;
 }
@@ -2437,6 +2518,8 @@ async function mapInvestment(row: InvestmentRow, goldPrices?: GoldPrices): Promi
     sipDay: row.sip_day,
     sipAccountId: row.sip_account_id,
     sipAccountName: sipAccount?.name ?? null,
+    sipPausedFrom: row.sip_paused_from,
+    sipPausedUntil: row.sip_paused_until,
     nextSipDate: row.sip_amount_paise ? nextSipDueDate(row) : null,
     payoutCreditedPaise: credits.total,
     payoutCreditCount: credits.count,
@@ -2497,8 +2580,9 @@ async function vacationSpendByVacation(): Promise<Map<string, VacationSpend>> {
       .prepare(
         // Less whatever came back. A refund tied to a purchase reduces that purchase
         // everywhere else; a trip used to be the one place that still counted the full amount.
+        // And less what the others on the trip owe of a bill that was split with them.
         `SELECT ve.vacation_id AS vacation_id,
-                SUM(t.amount_paise - COALESCE((
+                SUM(${ownShareSql} - COALESCE((
                   SELECT SUM(r.amount_paise) FROM transactions r
                   WHERE r.linked_transaction_id = t.id
                     AND r.user_id = t.user_id
@@ -2532,7 +2616,7 @@ async function vacationSpendByVacation(): Promise<Map<string, VacationSpend>> {
         `SELECT ve.vacation_id AS vacation_id,
                 COALESCE(ts.subcategory_id, t.subcategory_id) AS subcategory_id,
                 sc.name AS name, sc.icon AS icon, sc.color AS color,
-                SUM(COALESCE(ts.amount_paise, t.amount_paise) - COALESCE((
+                SUM(COALESCE(ts.amount_paise, ${ownShareSql}) - COALESCE((
                   SELECT SUM(r.amount_paise) FROM transactions r
                   WHERE r.linked_transaction_id = t.id
                     AND r.user_id = t.user_id
@@ -2705,7 +2789,10 @@ async function getVacationExpenseForTransaction(transactionId: string) {
 export type LentLoanSummary = {
   id: string;
   name: string;
+  /** Everything they have had: what was lent outright and their shares of bills. */
   amountPaise: number;
+  /** The part lent outright. Nought for somebody who only owes shares of bills. */
+  directPaise: number;
   lentOn: string;
   repaidPaise: number;
   owedPaise: number;
@@ -2714,12 +2801,15 @@ export type LentLoanSummary = {
   /** The ledger entry the app wrote when the loan was added; null when it was already recorded. */
   lendingTransactionId: string | null;
   createdAt: string;
+  /** Where the total comes from, newest first: lending, shares of bills, and repayments. */
+  entries: LentEntry[];
 };
 
 type LentLoanRow = {
   id: string;
   name: string;
   amount_paise: number;
+  bills_paise: number | string;
   lent_on: string;
   created_at: string;
   repaid_paise: number;
@@ -2730,6 +2820,8 @@ type LentLoanRow = {
 
 const lentLoanSelect = `
   SELECT ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at,
+         (SELECT COALESCE(SUM(bs.amount_paise), 0) FROM bill_shares bs
+           WHERE bs.lent_loan_id = ll.id AND bs.user_id = ll.user_id) AS bills_paise,
          COALESCE(SUM(CASE WHEN t.subcategory_id = '${LOAN_REPAID_SUBCATEGORY_ID}' THEN t.amount_paise ELSE 0 END), 0) AS repaid_paise,
          COUNT(CASE WHEN t.subcategory_id = '${LOAN_REPAID_SUBCATEGORY_ID}' THEN 1 END) AS repayment_count,
          MAX(CASE WHEN t.subcategory_id = '${LOAN_REPAID_SUBCATEGORY_ID}' THEN t.date END) AS last_repaid_on,
@@ -2739,37 +2831,92 @@ const lentLoanSelect = `
     LEFT JOIN transactions t ON t.id = llt.transaction_id AND t.user_id = ll.user_id
    WHERE ll.user_id = ?`;
 
-function mapLentLoan(row: LentLoanRow): LentLoanSummary {
+type LentLine = Omit<LentEntry, "leftPaise">;
+
+function mapLentLoan(row: LentLoanRow, lines: LentLine[]): LentLoanSummary {
+  const direct = Number(row.amount_paise);
+  const amount = direct + Number(row.bills_paise);
   const repaid = Number(row.repaid_paise);
+  const lent: LentLine[] = direct
+    ? [{ kind: "lent", transactionId: row.lending_transaction_id, date: row.lent_on, title: null, amountPaise: direct, billPaise: null, people: null }]
+    : [];
   return {
     id: row.id,
     name: row.name,
-    amountPaise: Number(row.amount_paise),
+    amountPaise: amount,
+    directPaise: direct,
     lentOn: row.lent_on,
     repaidPaise: repaid,
-    owedPaise: Math.max(Number(row.amount_paise) - repaid, 0),
+    owedPaise: Math.max(amount - repaid, 0),
     repaymentCount: Number(row.repayment_count),
     lastRepaidOn: row.last_repaid_on,
     lendingTransactionId: row.lending_transaction_id,
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    entries: settleOldestFirst([...lent, ...lines])
   };
 }
 
-export async function listLentLoans(): Promise<LentLoanSummary[]> {
-  return asRecords<LentLoanRow>(
+/** Each lent loan's shares of bills and repayments, by loan. */
+async function lentLines(): Promise<Map<string, LentLine[]>> {
+  const rows = asRecords<{
+    lent_loan_id: string; kind: "bill" | "repaid"; transaction_id: string; date: string; title: string | null;
+    amount_paise: number | string; bill_paise: number | string | null; people: number | string | null;
+  }>(
     (await db
-      .prepare(`${lentLoanSelect} GROUP BY ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at ORDER BY ll.lent_on DESC, ll.created_at DESC`)
+      .prepare(
+        `SELECT bs.lent_loan_id, 'bill' AS kind, t.id AS transaction_id, t.date,
+                COALESCE(NULLIF(t.merchant, ''), NULLIF(t.note, ''), sc.name) AS title,
+                bs.amount_paise, t.amount_paise AS bill_paise,
+                (SELECT COUNT(*) + CASE WHEN SUM(o.amount_paise) < t.amount_paise THEN 1 ELSE 0 END
+                   FROM bill_shares o WHERE o.transaction_id = t.id AND o.user_id = t.user_id) AS people,
+                t.created_at
+           FROM bill_shares bs
+           JOIN transactions t ON t.id = bs.transaction_id AND t.user_id = bs.user_id
+           LEFT JOIN subcategories sc ON sc.id = t.subcategory_id AND sc.user_id = t.user_id
+          WHERE bs.user_id = ? AND bs.lent_loan_id IS NOT NULL
+         UNION ALL
+         SELECT llt.lent_loan_id, 'repaid', t.id, t.date, NULL, t.amount_paise, NULL, NULL, t.created_at
+           FROM lent_loan_transactions llt
+           JOIN transactions t ON t.id = llt.transaction_id AND t.user_id = llt.user_id
+          WHERE llt.user_id = ? AND t.subcategory_id = ?
+          ORDER BY date, created_at`
+      )
+      .all(currentUserId(), currentUserId(), LOAN_REPAID_SUBCATEGORY_ID))
+  );
+  const byLoan = new Map<string, LentLine[]>();
+  for (const row of rows) {
+    const lines = byLoan.get(row.lent_loan_id) ?? [];
+    lines.push({
+      kind: row.kind,
+      transactionId: row.transaction_id,
+      date: row.date,
+      title: row.title,
+      amountPaise: Number(row.amount_paise),
+      billPaise: row.bill_paise === null ? null : Number(row.bill_paise),
+      people: row.people === null ? null : Number(row.people)
+    });
+    byLoan.set(row.lent_loan_id, lines);
+  }
+  return byLoan;
+}
+
+/** Whoever still owes comes first, and among them whoever something happened with last. */
+export async function listLentLoans(): Promise<LentLoanSummary[]> {
+  const rows = asRecords<LentLoanRow>(
+    (await db
+      .prepare(`${lentLoanSelect} GROUP BY ll.user_id, ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at ORDER BY ll.lent_on DESC, ll.created_at DESC, ll.name`)
       .all(currentUserId()))
-  ).map(mapLentLoan);
+  );
+  if (!rows.length) return [];
+  const lines = await lentLines();
+  const last = (loan: LentLoanSummary) => loan.entries[0]?.date ?? loan.lentOn;
+  return rows
+    .map((row) => mapLentLoan(row, lines.get(row.id) ?? []))
+    .sort((a, b) => Number(b.owedPaise > 0) - Number(a.owedPaise > 0) || last(b).localeCompare(last(a)));
 }
 
 async function findLentLoan(id: string): Promise<LentLoanSummary | undefined> {
-  const row = asRecord<LentLoanRow | undefined>(
-    (await db
-      .prepare(`${lentLoanSelect} AND ll.id = ? GROUP BY ll.id, ll.name, ll.amount_paise, ll.lent_on, ll.created_at`)
-      .get(currentUserId(), id))
-  );
-  return row ? mapLentLoan(row) : undefined;
+  return (await listLentLoans()).find((loan) => loan.id === id);
 }
 
 async function requireLentLoan(id: string): Promise<LentLoanSummary> {
@@ -2813,17 +2960,21 @@ export async function createLentLoan(input: CreateLentLoanInput): Promise<LentLo
 export async function updateLentLoan(id: string, input: UpdateLentLoanInput): Promise<LentLoanSummary> {
   const existing = await requireLentLoan(id);
   const patch = updateLentLoanSchema.parse(input);
-  const amountPaise = patch.amountPaise ?? existing.amountPaise;
+  const amountPaise = patch.amountPaise ?? existing.directPaise;
   const lentOn = patch.lentOn ?? existing.lentOn;
   refuseFutureLending(lentOn);
-  if (amountPaise < existing.repaidPaise) {
+  if (amountPaise + existing.amountPaise - existing.directPaise < existing.repaidPaise) {
     throw badRequest(`More than that has already been repaid: ${rupees(existing.repaidPaise)}.`);
   }
+  if (patch.name) await refuseNameOnSameBill(id, patch.name);
   await transaction(async () => {
     (await db.prepare(
       `UPDATE lent_loans SET name = ?, amount_paise = ?, lent_on = ?, updated_at = CURRENT_TIMESTAMP
        WHERE id = ? AND user_id = ?`
     ).run(patch.name ?? existing.name, amountPaise, lentOn, id, currentUserId()));
+    if (patch.name) {
+      (await db.prepare("UPDATE bill_shares SET name = ? WHERE lent_loan_id = ? AND user_id = ?").run(patch.name, id, currentUserId()));
+    }
     // The ledger entry the app wrote says the same thing as the loan, so it changes with it.
     if (existing.lendingTransactionId) {
       (await db.prepare(
@@ -2833,6 +2984,21 @@ export async function updateLentLoan(id: string, input: UpdateLentLoanInput): Pr
     }
   });
   return requireLentLoan(id);
+}
+
+/** A bill tells its people apart by name, so two of them under one name could never be saved again. */
+async function refuseNameOnSameBill(loanId: string, name: string) {
+  const others = asRecords<{ name: string }>(
+    (await db
+      .prepare(
+        `SELECT other.name FROM bill_shares mine
+         JOIN bill_shares other ON other.transaction_id = mine.transaction_id AND other.user_id = mine.user_id AND other.id <> mine.id
+         WHERE mine.lent_loan_id = ? AND mine.user_id = ?`
+      )
+      .all(loanId, currentUserId()))
+  );
+  const taken = others.find((other) => personKey(other.name) === personKey(name));
+  if (taken) throw badRequest(`They share a bill with ${taken.name}. Add something to the name to tell the two apart.`);
 }
 
 /** The loan goes; every ledger entry that moved money for it stays where it is. */
@@ -2876,7 +3042,7 @@ async function syncLentLoanForTransaction(
     }
   } else {
     // The lending itself, edited in the ledger: the loan says what the ledger says.
-    if (input.amountPaise < loan.repaidPaise) {
+    if (input.amountPaise + loan.amountPaise - loan.directPaise < loan.repaidPaise) {
       throw badRequest(`More than that has already been repaid: ${rupees(loan.repaidPaise)}.`);
     }
     (await db.prepare(
@@ -2886,6 +3052,101 @@ async function syncLentLoanForTransaction(
   (await db.prepare(
     `INSERT INTO lent_loan_transactions (id, lent_loan_id, transaction_id, user_id) VALUES (?, ?, ?, ?)`
   ).run(randomUUID(), loan.id, transactionId, currentUserId()));
+}
+
+export type BillShare = { name: string; amountPaise: number };
+
+/** The owner's own part of a payment: all of it, less what people it was split with owe. */
+export const ownShareSql = `(t.amount_paise - COALESCE((SELECT SUM(own.amount_paise) FROM bill_shares own
+  WHERE own.transaction_id = t.id AND own.user_id = t.user_id), 0))::bigint`;
+
+type BillShareRow = { id: string; lent_loan_id: string | null; name: string; amount_paise: number };
+
+async function billSharesOf(transactionId: string): Promise<BillShareRow[]> {
+  return asRecords<BillShareRow>(
+    (await db
+      .prepare("SELECT id, lent_loan_id, name, amount_paise FROM bill_shares WHERE transaction_id = ? AND user_id = ? ORDER BY name")
+      .all(transactionId, currentUserId()))
+  );
+}
+
+/**
+ * The lent loan somebody's share is added to: the one already under their name, or a new one.
+ *
+ * One running total a person, so a second dinner with Ravi lands where the first did. Where money
+ * was lent to the same name more than once, shares stay with the one that already has some.
+ */
+async function lentLoanForPerson(name: string, date: string): Promise<string> {
+  const known = asRecord<{ id: string } | undefined>(
+    (await db
+      .prepare(
+        `SELECT ll.id FROM lent_loans ll WHERE ll.user_id = ? AND ll.name = ?
+          ORDER BY EXISTS (SELECT 1 FROM bill_shares bs WHERE bs.lent_loan_id = ll.id AND bs.user_id = ll.user_id) DESC,
+                   ll.lent_on DESC, ll.created_at DESC LIMIT 1`
+      )
+      .get(currentUserId(), name))
+  );
+  if (known) return known.id;
+  const id = randomUUID();
+  (await db
+    .prepare("INSERT INTO lent_loans (id, name, amount_paise, lent_on, user_id) VALUES (?, ?, 0, ?, ?)")
+    .run(id, name, date, currentUserId()));
+  return id;
+}
+
+/** Brings what people owe of a bill, and their totals in Loans, in line with what was saved. */
+async function syncBillShares(transactionId: string, input: CreateTransactionInput, existing: BillShareRow[] = []) {
+  const wanted = input.sharedWith ?? [];
+  if (wanted.length && !existing.length) {
+    const refund = (await db
+      .prepare("SELECT 1 FROM transactions WHERE linked_transaction_id = ? AND user_id = ? AND kind IN ('refund', 'reversal') LIMIT 1")
+      .get(transactionId, currentUserId()));
+    if (refund) throw badRequest("This purchase has a refund, so it can't be split with people.");
+  }
+
+  const kept = new Set<string>();
+  for (const share of wanted) {
+    const row = existing.find((item) => personKey(item.name) === personKey(share.name));
+    if (row) {
+      kept.add(row.id);
+      // Somebody taken off Loans stays off while their share is as it was. Given a new one, they owe it.
+      const changed = share.amountPaise !== Number(row.amount_paise);
+      const loanId = row.lent_loan_id ?? (changed ? await lentLoanForPerson(row.name, input.date) : null);
+      (await db
+        .prepare("UPDATE bill_shares SET amount_paise = ?, lent_loan_id = ? WHERE id = ? AND user_id = ?")
+        .run(share.amountPaise, loanId, row.id, currentUserId()));
+    } else {
+      const loanId = await lentLoanForPerson(share.name, input.date);
+      (await db
+        .prepare("INSERT INTO bill_shares (id, transaction_id, lent_loan_id, name, amount_paise, user_id) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(randomUUID(), transactionId, loanId, share.name, share.amountPaise, currentUserId()));
+    }
+  }
+  for (const row of existing) {
+    if (!kept.has(row.id)) (await db.prepare("DELETE FROM bill_shares WHERE id = ? AND user_id = ?").run(row.id, currentUserId()));
+  }
+  await settleAfterShares(existing.map((row) => row.lent_loan_id));
+}
+
+/**
+ * After shares were lowered or taken away: nobody is left having repaid more than they were lent,
+ * and somebody who owes nothing and never did is taken off Loans.
+ */
+async function settleAfterShares(loanIds: Array<string | null>) {
+  const touched = new Set(loanIds);
+  touched.delete(null);
+  if (!touched.size) return;
+  for (const loan of await listLentLoans()) {
+    if (!touched.has(loan.id)) continue;
+    if (loan.repaidPaise > loan.amountPaise) {
+      throw badRequest(
+        `${loan.name} has already paid back ${rupees(loan.repaidPaise)}, which is more than they would owe. Change or delete that repayment first.`
+      );
+    }
+    if (loan.amountPaise === 0) {
+      (await db.prepare("DELETE FROM lent_loans WHERE id = ? AND user_id = ?").run(loan.id, currentUserId()));
+    }
+  }
 }
 
 async function syncVacationExpenseForTransaction(transactionId: string, input: CreateTransactionInput) {
@@ -3003,6 +3264,22 @@ export async function createSubcategory(input: CreateSubcategoryInput) {
      VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`
   ).run(id, parsed.typeId, parsed.name, parsed.icon, parsed.color, (maxSort.max_sort ?? 0) + 1, currentUserId()));
 
+  return getSubcategory(id);
+}
+
+export async function updateCategoryTypeLogo(id: string, input: CategoryLogoInput) {
+  const logo = categoryLogoSchema.parse(input);
+  await db
+    .prepare("UPDATE category_types SET icon = ?, color = ? WHERE id = ? AND user_id = ?")
+    .run(logo.icon, logo.color, id, currentUserId());
+  return getCategoryType(id);
+}
+
+export async function updateSubcategoryLogo(id: string, input: CategoryLogoInput) {
+  const logo = categoryLogoSchema.parse(input);
+  await db
+    .prepare("UPDATE subcategories SET icon = ?, color = ? WHERE id = ? AND user_id = ?")
+    .run(logo.icon, logo.color, id, currentUserId());
   return getSubcategory(id);
 }
 
@@ -3355,9 +3632,10 @@ function buildTransactionFilters(query: TransactionQuery) {
         SELECT 1 FROM transaction_splits sp
         JOIN subcategories spx ON spx.id = sp.subcategory_id
         WHERE sp.transaction_id = t.id AND spx.name ILIKE ?
-      )`
+      )`,
+      "EXISTS (SELECT 1 FROM bill_shares bx WHERE bx.transaction_id = t.id AND bx.user_id = t.user_id AND bx.name ILIKE ?)"
     ];
-    params.push(like, like, like, like, like);
+    params.push(like, like, like, like, like, like);
     // …and an exact amount ("420", "₹1,250.50") so a figure on a statement can be found.
     const amountText = term.replace(/[₹,\s]/g, "");
     if (/^\d+(\.\d{1,2})?$/.test(amountText)) {
@@ -3377,10 +3655,31 @@ export type TransactionTotals = {
 };
 
 /**
- * The count, Money out and Money in for whatever the ledger is showing.
+ * What one row adds to Money out or Money in, on the rule Reports follows.
  *
- * A self transfer is counted as a row but not as money in or out: moving money between your own
- * accounts is neither, which is how Overview and Reports have always treated it.
+ * Paying a card bill is not spending: what was bought counted on the day it was bought, and
+ * counting the bill as well counted it twice. Only the EMI instalments a bill settled are added,
+ * because the ledger folds those rows into the bill (see buildTransactionFilters). Money lent and
+ * repaid, balance corrections and other people's shares of a bill are left out too.
+ *
+ * Under one Type or SubType those rows are what was asked for, so there they count. A self transfer
+ * never does. `countedInLedger` in src/format.ts is the same rule for rows the page already holds.
+ */
+function countedAmount(query: TransactionQuery) {
+  if (query.typeId || query.subcategoryId) {
+    return `CASE WHEN t.subcategory_id = '${SELF_TRANSFER_SUBCATEGORY_ID}' THEN 0 ELSE ${ownShareSql} END`;
+  }
+  const notCounted = [SELF_TRANSFER_SUBCATEGORY_ID, ...LENDING_SUBCATEGORY_IDS].map((id) => `'${id}'`).join(", ");
+  return `CASE
+    WHEN t.kind = 'adjustment' OR t.subcategory_id IN (${notCounted}) THEN 0
+    WHEN t.kind = 'card_payment' THEN (SELECT COALESCE(SUM(e.amount_paise), 0) FROM transactions e
+      WHERE e.linked_transaction_id = t.id AND e.kind = 'emi' AND e.user_id = t.user_id)
+    ELSE ${ownShareSql} END`;
+}
+
+/**
+ * The count, Money out and Money in for whatever the ledger is showing. Every row is in the count,
+ * including those that are neither money in nor out.
  */
 export async function summarizeTransactions(query: TransactionQuery = {}): Promise<TransactionTotals> {
   const { where, params } = buildTransactionFilters(query);
@@ -3388,12 +3687,12 @@ export async function summarizeTransactions(query: TransactionQuery = {}): Promi
     (await db
       .prepare(
         `SELECT COUNT(*) AS count,
-                SUM(CASE WHEN t.direction = 'outflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS outflow,
-                SUM(CASE WHEN t.direction = 'inflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS inflow
+                SUM(CASE WHEN t.direction = 'outflow' THEN ${countedAmount(query)} ELSE 0 END) AS outflow,
+                SUM(CASE WHEN t.direction = 'inflow' THEN ${countedAmount(query)} ELSE 0 END) AS inflow
          FROM transactions t
          ${where}`
       )
-      .get(SELF_TRANSFER_SUBCATEGORY_ID, SELF_TRANSFER_SUBCATEGORY_ID, ...params))
+      .get(...params))
   );
   return { count: row.count, outflowPaise: row.outflow ?? 0, inflowPaise: row.inflow ?? 0 };
 }
@@ -3417,14 +3716,14 @@ export async function summarizeTransactionsByDay(query: TransactionQuery): Promi
     (await db
       .prepare(
         `SELECT t.date AS date, COUNT(*) AS count,
-                SUM(CASE WHEN t.direction = 'outflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS outflow,
-                SUM(CASE WHEN t.direction = 'inflow' AND COALESCE(t.subcategory_id, '') <> ? THEN t.amount_paise ELSE 0 END) AS inflow
+                SUM(CASE WHEN t.direction = 'outflow' THEN ${countedAmount(query)} ELSE 0 END) AS outflow,
+                SUM(CASE WHEN t.direction = 'inflow' THEN ${countedAmount(query)} ELSE 0 END) AS inflow
          FROM transactions t
          ${where}
          GROUP BY t.date
          ORDER BY t.date`
       )
-      .all(SELF_TRANSFER_SUBCATEGORY_ID, SELF_TRANSFER_SUBCATEGORY_ID, ...params))
+      .all(...params))
   );
   return rows.map((row) => ({
     date: String(row.date).slice(0, 10),
@@ -3652,6 +3951,7 @@ async function insertValidatedTransaction(parsed: CreateTransactionInput) {
   await syncInvestmentPaymentForTransaction(id, parsed, { creating: true, reprice: true });
   await syncVacationExpenseForTransaction(id, parsed);
   await syncLentLoanForTransaction(id, parsed);
+  if (parsed.sharedWith?.length) await syncBillShares(id, parsed);
 
   return id;
 }
@@ -3702,6 +4002,10 @@ async function validateLinkedRefund(input: CreateTransactionInput, selfId?: stri
     // A refund can't tell which split line it belongs to, so it can't net out correctly.
     throw badRequest("A split transaction can't take a linked refund. Lower the split line that was refunded instead.");
   }
+  if ((await billSharesOf(original.id)).length) {
+    // Whose share came back is not something a refund can say, so the bill itself is corrected.
+    throw badRequest("This bill is split with people. Edit it and lower the amount instead.");
+  }
   const alreadyRefunded = asRecord<{ total: number }>(
     (await db
       .prepare(
@@ -3733,6 +4037,7 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
   const existingVacationExpense = await getVacationExpenseForTransaction(id);
   const existingLentLoanId = await lentLoanIdForTransaction(id);
   const existingSplits = await getTransactionSplits(id);
+  const existingShares = await billSharesOf(id);
   // Carried through the merge so that editing a payment's date or note leaves the installments it
   // settled exactly as they were, rather than silently dropping them.
   const existingCardEmiCharges = await cardEmiChargesForPayment(id);
@@ -3766,7 +4071,10 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
     cardEmiPayments: existingCardEmiCharges.length
       ? existingCardEmiCharges.map((charge) => ({ loanId: charge.loan_id, amountPaise: charge.amount_paise }))
       : undefined,
-    splits:existingSplits.length ? existingSplits : undefined
+    splits:existingSplits.length ? existingSplits : undefined,
+    sharedWith: existingShares.length
+      ? existingShares.map((share) => ({ name: share.name, amountPaise: share.amount_paise }))
+      : undefined
   };
   Object.assign(mergedInput, patch);
   // Null is the quantity cleared; the create schema spells that as absent.
@@ -3800,6 +4108,7 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
   }
   if (mergedInput.kind !== "expense") {
     mergedInput.vacationId = undefined;
+    mergedInput.sharedWith = undefined;
   }
   if (!LENDING_SUBCATEGORY_IDS.has(String(mergedInput.subcategoryId ?? ""))) {
     mergedInput.lentLoanId = undefined;
@@ -3882,6 +4191,7 @@ export async function updateTransaction(id: string, input: UpdateTransactionInpu
     await syncLentLoanForTransaction(id, merged, {
       allowUnlinked: !existingLentLoanId && existing.subcategory_id === merged.subcategoryId
     });
+    if (existingShares.length || merged.sharedWith?.length) await syncBillShares(id, merged, existingShares);
 
     await syncCardEmiCharges(id, merged, existing.transfer_account_id);
   });
@@ -3909,6 +4219,7 @@ export async function deleteTransaction(id: string) {
   // along with it. Leaving them would be worse still -- each charge would stand on the card with
   // nothing paying it off.
   const settledCharges = await cardEmiChargesForPayment(id);
+  const shares = await billSharesOf(id);
   let changed = 0;
   await transaction(async () => {
     for (const charge of settledCharges) {
@@ -3917,6 +4228,7 @@ export async function deleteTransaction(id: string) {
     changed = Number(
       (await db.prepare("DELETE FROM transactions WHERE id = ? AND user_id = ?").run(id, currentUserId())).changes
     );
+    await settleAfterShares(shares.map((share) => share.lent_loan_id));
   });
   if (changed === 0) {
     throw notFound("Transaction not found.");
@@ -4322,8 +4634,7 @@ async function heldBackAutopay(
 ) {
   if (!subscription.accountId) return null;
   const row = await requireAutopayRow(subscription.id);
-  const due = scheduledDueDates(autopayPlan(row), autopayDebitedThrough(row, today), today)
-    .filter((date) => !paidMonths.has(date.slice(0, 7)));
+  const due = autopayDueDates(row, today).filter((date) => !paidMonths.has(date.slice(0, 7)));
   if (!due.length) return null;
   const account = await getAccountRow(subscription.accountId);
   if (!account) return null;
@@ -4388,6 +4699,7 @@ export async function getUpcomingPayments(windowDays = 14, today = currentIsoDat
       (dueDate) =>
         dueDate >= subscription.startDate &&
         dueDate < subscription.endDate &&
+        !pausedOn(dueDate, subscription) &&
         // A quarterly or yearly subscription is on the start day only in its own months.
         debitsInMonth(subscription.startDate, dueDate.slice(0, 7), subscription.cadence)
     );
@@ -4724,175 +5036,196 @@ export async function deleteBudgetLine(id: string) {
   return { ok: true };
 }
 
-export type TrendMode = "month" | "year" | "week";
+/** One point along a Reports chart: a week of one month, a month, or a year. */
+function trendPeriod(label: string, title: string, start: string, end: string): TrendPeriod {
+  return { label, title, start, end, partial: currentIsoDate() < end };
+}
 
-export type TrendPoint = {
-  label: string;
-  amountPaise: number;
-};
+/**
+ * The points a Reports chart runs along, and the years there are to choose from, newest first.
+ *
+ * Month on month is the twelve months up to this one unless a year is asked for, and a year that is
+ * over has all twelve of its months. It used to be this January to today and nothing else, so on
+ * New Year's Day the whole of the year before went out of reach.
+ */
+async function trendPeriods(mode: TrendMode, { year, month }: TrendWindow) {
+  const thisMonth = currentMonth();
+  const thisYear = Number(thisMonth.slice(0, 4));
+  const firstRow = asRecord<{ first: string | null }>(
+    (await db.prepare("SELECT MIN(date) AS first FROM transactions WHERE user_id = ?").get(currentUserId()))
+  );
+  const firstYear = firstRow?.first ? Number(firstRow.first.slice(0, 4)) : thisYear;
+  // Ten years at most, so one payment dated 1926 by mistake does not draw a century.
+  const startYear = Math.max(Math.min(firstYear, thisYear), thisYear - 9);
+  const years = Array.from({ length: thisYear - startYear + 1 }, (_, index) => thisYear - index);
 
-export type TrendReport = {
-  mode: TrendMode;
-  typeId: string;
-  typeName: string;
-  color: string;
-  month: string | null;
-  points: TrendPoint[];
-};
+  if (mode === "year") {
+    const periods = [...years].reverse().map((each) => trendPeriod(String(each), String(each), `${each}-01-01`, `${each}-12-31`));
+    return { years, year: null, periods };
+  }
 
+  if (mode === "week") {
+    // Within one month, in 7-day windows: every week of a year is too many points to read.
+    const inMonth = /^\d{4}-\d{2}$/.test(month ?? "") ? (month as string) : thisMonth;
+    const lastDay = Number(monthEndDate(inMonth).slice(8, 10));
+    const name = new Date(Number(inMonth.slice(0, 4)), Number(inMonth.slice(5)) - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+    const periods: TrendPeriod[] = [];
+    for (let startDay = 1; startDay <= lastDay; startDay += 7) {
+      const endDay = Math.min(startDay + 6, lastDay);
+      periods.push(
+        trendPeriod(
+          `${startDay}-${endDay}`,
+          `${startDay} to ${endDay} ${name}`,
+          `${inMonth}-${String(startDay).padStart(2, "0")}`,
+          `${inMonth}-${String(endDay).padStart(2, "0")}`
+        )
+      );
+    }
+    return { years, year: null, periods };
+  }
+
+  const shownYear = year && year <= thisYear ? year : null;
+  const first = shownYear ? `${shownYear}-01` : addMonths(thisMonth, -11);
+  const periods = Array.from({ length: 12 }, (_, index) => addMonths(first, index))
+    .filter((each) => each <= thisMonth)
+    .map((each) => {
+      const date = new Date(Number(each.slice(0, 4)), Number(each.slice(5)) - 1, 1);
+      return trendPeriod(
+        date.toLocaleDateString("en-IN", { month: "short" }),
+        date.toLocaleDateString("en-IN", { month: "long", year: "numeric" }),
+        `${each}-01`,
+        monthEndDate(each)
+      );
+    });
+  return { years, year: shownYear, periods };
+}
+
+function rowsWithin(rows: ReportSourceRow[], { start, end }: { start: string; end: string }) {
+  return rows.filter((row) => row.date >= start && row.date <= end);
+}
+
+/** What every Type and SubType came to in each period, read once and added up as the report does. */
 export async function getTrendReport(
   accountId: string | undefined,
-  typeId: string,
   mode: TrendMode,
-  month?: string
+  window: TrendWindow = {}
 ): Promise<TrendReport> {
-  const type = await requireCategoryType(typeId);
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const points: TrendPoint[] = [];
-  let selectedMonth: string | null = null;
+  const { years, year, periods } = await trendPeriods(mode, window);
+  const rows = await reportRows(periods[0].start, periods[periods.length - 1].end, accountId);
+  const types = new Map<string, TrendLine & { behavior: string; subcategories: Map<string, TrendLine> }>();
+  const lineIn = <T extends TrendLine>(lines: Map<string, T>, id: string, blank: () => T) => {
+    const line = lines.get(id) ?? blank();
+    lines.set(id, line);
+    return line;
+  };
+  const nothing = () => periods.map(() => 0);
 
-  const amountForType = (report: Awaited<ReturnType<typeof getMonthlyReport>>) =>
-    report.types.find((item) => item.typeId === typeId)?.amountPaise ?? 0;
-
-  if (mode === "month") {
-    for (let index = 0; index <= now.getMonth(); index += 1) {
-      const month = `${currentYear}-${String(index + 1).padStart(2, "0")}`;
-      points.push({
-        label: new Date(currentYear, index, 1).toLocaleDateString("en-IN", { month: "short" }),
-        amountPaise: amountForType(await getMonthlyReport(accountId, month))
-      });
-    }
-  } else if (mode === "week") {
-    // Week-on-week within a single month: split the month into 7-day windows
-    // so the chart stays readable instead of plotting every week of the year.
-    selectedMonth = /^\d{4}-\d{2}$/.test(month ?? "") ? (month as string) : currentMonth();
-    const daysInMonth = Number(monthEndDate(selectedMonth).slice(8, 10));
-    for (let startDay = 1; startDay <= daysInMonth; startDay += 7) {
-      const endDay = Math.min(startDay + 6, daysInMonth);
-      const from = `${selectedMonth}-${String(startDay).padStart(2, "0")}`;
-      const to = `${selectedMonth}-${String(endDay).padStart(2, "0")}`;
-      points.push({
-        label: `${startDay}-${endDay}`,
-        amountPaise: amountForType(await getMonthlyReport(accountId, selectedMonth, from, to))
-      });
-    }
-  } else {
-    const firstRow = asRecord<{ first: string | null }>(
-      (await db.prepare("SELECT MIN(date) AS first FROM transactions WHERE user_id = ?").get(currentUserId()))
-    );
-    const firstYear = firstRow?.first ? Number(firstRow.first.slice(0, 4)) : currentYear;
-    // Cap the window so a mis-dated transaction can never trigger an unbounded
-    // number of per-year report queries.
-    const startYear = Math.max(Math.min(firstYear, currentYear), currentYear - 9);
-    for (let year = startYear; year <= currentYear; year += 1) {
-      points.push({
-        label: String(year),
-        amountPaise: amountForType(await getMonthlyReport(accountId, `${year}-01`, `${year}-01-01`, `${year}-12-31`))
-      });
-    }
-  }
-
-  return { mode, typeId, typeName:(await type).name, color:(await type).color, month: selectedMonth, points };
-}
-
-export type BudgetTrendPoint = {
-  label: string;
-  actualPaise: number;
-  budgetPaise: number | null;
-};
-
-export type BudgetTrendReport = {
-  mode: TrendMode;
-  subcategoryId: string;
-  name: string;
-  month: string | null;
-  points: BudgetTrendPoint[];
-};
-
-async function subcategoryBudgetForMonth(subcategoryId: string, month: string): Promise<number | null> {
-  const row = asRecord<{ amount_paise: number } | undefined>(
-    (await db
-      .prepare(
-        `SELECT amount_paise FROM budget_lines
-         WHERE scope_subcategory_id = ? AND month = ? AND user_id = ? LIMIT 1`
-      )
-      .get(subcategoryId, month, currentUserId()))
-  );
-  return row ? row.amount_paise : null;
-}
-
-export async function getBudgetTrendReport(
-  accountId: string | undefined,
-  subcategoryId: string,
-  mode: TrendMode,
-  month?: string
-): Promise<BudgetTrendReport> {
-  // Validates the SubType is real and budgetable, and resolves its display name/colour.
-  const scope = await resolveBudgetScope("subcategory", subcategoryId);
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const points: BudgetTrendPoint[] = [];
-  let selectedMonth: string | null = null;
-
-  const actualForSub = async (report: Awaited<ReturnType<typeof getMonthlyReport>>) =>
-    (await budgetActualMaps(report)).subcategoryActuals.get(subcategoryId) ?? 0;
-
-  if (mode === "month") {
-    for (let index = 0; index <= now.getMonth(); index += 1) {
-      const periodMonth = `${currentYear}-${String(index + 1).padStart(2, "0")}`;
-      points.push({
-        label: new Date(currentYear, index, 1).toLocaleDateString("en-IN", { month: "short" }),
-        actualPaise: await actualForSub(await getMonthlyReport(accountId, periodMonth)),
-        budgetPaise: await subcategoryBudgetForMonth(subcategoryId, periodMonth)
-      });
-    }
-  } else if (mode === "week") {
-    // Budgets are monthly, so the monthly budget is pro-rated evenly across the month's weeks.
-    selectedMonth = /^\d{4}-\d{2}$/.test(month ?? "") ? (month as string) : currentMonth();
-    const daysInMonth = Number(monthEndDate(selectedMonth).slice(8, 10));
-    const monthBudget = await subcategoryBudgetForMonth(subcategoryId, selectedMonth);
-    const weekCount = Math.ceil(daysInMonth / 7);
-    const weeklyBudget = monthBudget === null ? null : Math.round(monthBudget / weekCount);
-    for (let startDay = 1; startDay <= daysInMonth; startDay += 7) {
-      const endDay = Math.min(startDay + 6, daysInMonth);
-      const from = `${selectedMonth}-${String(startDay).padStart(2, "0")}`;
-      const to = `${selectedMonth}-${String(endDay).padStart(2, "0")}`;
-      points.push({
-        label: `${startDay}-${endDay}`,
-        actualPaise: await actualForSub(await getMonthlyReport(accountId, selectedMonth, from, to)),
-        budgetPaise: weeklyBudget
-      });
-    }
-  } else {
-    const firstRow = asRecord<{ first: string | null }>(
-      (await db.prepare("SELECT MIN(date) AS first FROM transactions WHERE user_id = ?").get(currentUserId()))
-    );
-    const firstYear = firstRow?.first ? Number(firstRow.first.slice(0, 4)) : currentYear;
-    const startYear = Math.max(Math.min(firstYear, currentYear), currentYear - 9);
-    for (let year = startYear; year <= currentYear; year += 1) {
-      // A year's budget is the sum of whatever monthly budgets were set that year.
-      let budgetSum: number | null = null;
-      for (let monthIndex = 1; monthIndex <= 12; monthIndex += 1) {
-        const monthly = await subcategoryBudgetForMonth(subcategoryId, `${year}-${String(monthIndex).padStart(2, "0")}`);
-        if (monthly !== null) {
-          budgetSum = (budgetSum ?? 0) + monthly;
-        }
+  periods.forEach((period, index) => {
+    for (const type of addUpReport(rowsWithin(rows, period)).typeRows) {
+      // A balance correction is neither spending nor income, so it is not a line beside them.
+      if (NEUTRAL_BEHAVIORS.has(type.behavior)) continue;
+      const line = lineIn(types, type.typeId, () => ({
+        id: type.typeId,
+        name: type.name,
+        behavior: type.behavior,
+        amounts: nothing(),
+        subcategories: new Map()
+      }));
+      line.amounts[index] = type.amountPaise;
+      for (const item of type.subcategories) {
+        lineIn(line.subcategories, item.subcategoryId, () => ({ id: item.subcategoryId, name: item.name, amounts: nothing() }))
+          .amounts[index] = item.amountPaise;
       }
-      points.push({
-        label: String(year),
-        actualPaise: await actualForSub(await getMonthlyReport(accountId, `${year}-01`, `${year}-01-01`, `${year}-12-31`)),
-        budgetPaise: budgetSum
-      });
     }
-  }
+  });
 
   return {
     mode,
-    subcategoryId,
-    name:scope.name,
-    month: selectedMonth,
-    points
+    years,
+    year,
+    periods,
+    types: [...types.values()].map((type) => ({ ...type, subcategories: [...type.subcategories.values()] }))
+  };
+}
+
+/**
+ * Every budget against what was spent on it, period by period, with all of them together first.
+ *
+ * Budgets are kept by month. Within one, each week is what had been spent by its end against the
+ * whole month's: a share of it for each week called rent far over in the week it was paid. A
+ * year's is the months that had one, and is set against the spending of those same months: two
+ * months of budget beside twelve months of spending would always read as far over.
+ */
+export async function getBudgetTrendReport(
+  accountId: string | undefined,
+  mode: TrendMode,
+  window: TrendWindow = {}
+): Promise<BudgetTrendReport> {
+  const { years, year, periods: along } = await trendPeriods(mode, window);
+  const start = along[0].start;
+  const end = along[along.length - 1].end;
+  const periods =
+    mode !== "week"
+      ? along
+      : along.map((week) => {
+          const day = new Date(Number(week.end.slice(0, 4)), Number(week.end.slice(5, 7)) - 1, Number(week.end.slice(8)));
+          const until = (month: "short" | "long") => day.toLocaleDateString("en-IN", { day: "numeric", month });
+          return { ...week, start, label: until("short"), title: `Up to ${until("long")} ${week.end.slice(0, 4)}` };
+        });
+  // A budget set ahead for a month still to come has nothing to be held against yet.
+  const lastMonth = [end.slice(0, 7), currentMonth()].sort()[0];
+  const budgetRows = asRecords<{ month: string; scope: string; name: string; amount_paise: number }>(
+    (await db
+      .prepare(
+        `SELECT b.month, b.scope_type || ':' || COALESCE(b.scope_type_id, b.scope_subcategory_id) AS scope,
+                COALESCE(t.name, s.name) AS name, b.amount_paise
+         FROM budget_lines b
+         LEFT JOIN category_types t ON t.id = b.scope_type_id AND t.user_id = b.user_id
+         LEFT JOIN subcategories s ON s.id = b.scope_subcategory_id AND s.user_id = b.user_id
+         WHERE b.user_id = ? AND b.month >= ? AND b.month <= ?`
+      )
+      .all(currentUserId(), start.slice(0, 7), lastMonth))
+  );
+  const rows = await reportRows(start, end, accountId);
+
+  /* A longer period is made of its months so far, so that a year can leave out the ones that had no
+     budget. A week still to come is made of nothing. */
+  const pieces = periods.map((period, index) =>
+    mode === "week"
+      ? along[index].start <= currentIsoDate() ? [period] : []
+      : Array.from({ length: mode === "year" ? 12 : 1 }, (_, index) => addMonths(period.start.slice(0, 7), index))
+          .filter((each) => each <= lastMonth)
+          .map((each) => ({ start: `${each}-01`, end: monthEndDate(each) }))
+  );
+  const spentIn = await Promise.all(
+    pieces.map((each) => Promise.all(each.map((piece) => budgetActualMaps({ types: addUpReport(rowsWithin(rows, piece)).typeRows }))))
+  );
+
+  const scopes = new Map(budgetRows.map((row) => [row.scope, row.name]));
+  const budgets = [...scopes].map(([id, name]): BudgetTrendLine => {
+    const [scopeType, scopeId] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+    const inMonth = new Map(budgetRows.filter((row) => row.scope === id).map((row) => [row.month, row.amount_paise]));
+    const points = pieces.map((each, index) => {
+      const spent = each.map((_, piece) => scopeActual(spentIn[index][piece], scopeType, scopeId));
+      const planned = each.map((piece) => inMonth.get(piece.start.slice(0, 7)) ?? null);
+      const sum = (amounts: number[]) => amounts.reduce((total, amount) => total + amount, 0);
+      return planned.every((amount) => amount === null)
+        ? { budget: null, actual: null }
+        : {
+            budget: sum(planned.map((amount) => amount ?? 0)),
+            actual: sum(spent.filter((_, piece) => planned[piece] !== null))
+          };
+    });
+    return { id, name, budget: points.map((point) => point.budget), actual: points.map((point) => point.actual) };
+  });
+  budgets.sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    mode,
+    years,
+    year,
+    periods,
+    budgets: budgets.length > 1 ? [budgetsTogether(budgets, "all", "All budgets"), ...budgets] : budgets
   };
 }
 
@@ -5057,24 +5390,18 @@ export async function getPaymentHistory(
   return { source, id, year: safeYear, months };
 }
 
-export async function getMonthlyReport(
-  accountId?: string,
-  month = currentMonth(),
-  from?: string,
-  to?: string
-) {
-  const range = resolveReportRange(month, from, to);
-  const { start, end } = range;
+/** Every transaction line between two dates, with the Type and SubType each belongs to. */
+async function reportRows(start: string, end: string, accountId?: string) {
   const params: SqlParam[] = [currentUserId(), start, end];
   const accountFilter = accountId ? "AND (t.account_id = ? OR t.transfer_account_id = ?)" : "";
   if (accountId) {
     params.push(accountId, accountId);
   }
 
-  const reportRows = asRecords<ReportSourceRow>(
+  return asRecords<ReportSourceRow>(
     (await db
       .prepare(
-        `SELECT t.kind, t.direction, t.amount_paise, t.transfer_account_id,
+        `SELECT t.date, t.kind, t.direction, ${ownShareSql} AS amount_paise, t.transfer_account_id,
                 tt.id AS type_id, tt.name AS type_name, tt.behavior AS type_behavior,
                 tt.icon AS type_icon, tt.color AS type_color,
                 ts.id AS subcategory_id, ts.name AS subcategory_name,
@@ -5107,12 +5434,15 @@ export async function getMonthlyReport(
       )
       .all(...params))
   );
+}
 
+/** What a set of transaction lines comes to, by Type and SubType: the one rule every report is added up by. */
+function addUpReport(rows: ReportSourceRow[]) {
   const typeTotals = new Map<string, ReportTypeAccumulator>();
   const subcategoryTotals = new Map<string, ReportSubcategoryAccumulator>();
   let totalSpending = 0;
 
-  for (const row of reportRows) {
+  for (const row of rows) {
     const bucket = reportBucket(row);
     const sign = reportSign(row);
     const amount = row.split_amount_paise ?? row.amount_paise;
@@ -5186,24 +5516,6 @@ export async function getMonthlyReport(
     }
   }
 
-  const totals = asRecord<{
-    income: number | null;
-    loan: number | null;
-    investment: number | null;
-  }>(
-    (await db
-      .prepare(
-        `SELECT
-           SUM(CASE WHEN kind = 'income' AND direction = 'inflow' THEN amount_paise ELSE 0 END) AS income,
-           SUM(CASE WHEN kind = 'emi' AND direction = 'outflow' THEN amount_paise ELSE 0 END) AS loan,
-           SUM(CASE WHEN kind = 'investment' AND direction = 'outflow' THEN amount_paise ELSE 0 END) AS investment
-         FROM transactions t
-         WHERE t.user_id = ? AND t.date >= ? AND t.date <= ?
-           ${accountFilter}`
-      )
-      .get(...params))
-  );
-
   const typeRows = Array.from(typeTotals.values())
     .map((type) => {
       const subcategories = Array.from(type.subcategories.values())
@@ -5227,6 +5539,45 @@ export async function getMonthlyReport(
     })
     .filter((type) => type.amountPaise > 0)
     .sort((a, b) => b.amountPaise - a.amountPaise);
+
+  return { typeRows, subcategoryTotals, totalSpending };
+}
+
+export async function getMonthlyReport(
+  accountId?: string,
+  month = currentMonth(),
+  from?: string,
+  to?: string
+) {
+  const range = resolveReportRange(month, from, to);
+  const { start, end } = range;
+  const params: SqlParam[] = [currentUserId(), start, end];
+  const accountFilter = accountId ? "AND (t.account_id = ? OR t.transfer_account_id = ?)" : "";
+  if (accountId) {
+    params.push(accountId, accountId);
+  }
+
+  const rows = await reportRows(start, end, accountId);
+
+  const { typeRows, subcategoryTotals, totalSpending } = addUpReport(rows);
+
+  const totals = asRecord<{
+    income: number | null;
+    loan: number | null;
+    investment: number | null;
+  }>(
+    (await db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN kind = 'income' AND direction = 'inflow' THEN amount_paise ELSE 0 END) AS income,
+           SUM(CASE WHEN kind = 'emi' AND direction = 'outflow' THEN amount_paise ELSE 0 END) AS loan,
+           SUM(CASE WHEN kind = 'investment' AND direction = 'outflow' THEN amount_paise ELSE 0 END) AS investment
+         FROM transactions t
+         WHERE t.user_id = ? AND t.date >= ? AND t.date <= ?
+           ${accountFilter}`
+      )
+      .get(...params))
+  );
 
   const positiveTotal = typeRows.reduce((sum, type) => sum + type.amountPaise, 0);
   const reportTypes = typeRows.map((type) => ({
@@ -5285,6 +5636,7 @@ export async function getMonthlyReport(
 }
 
 type ReportSourceRow = {
+    date: string;
     kind: TransactionKind;
     direction: Direction;
     amount_paise: number;
@@ -5486,7 +5838,7 @@ async function getBudgetLine(id: string): Promise<BudgetLineSummary> {
   );
 }
 
-async function budgetActualMaps(report: Awaited<ReturnType<typeof getMonthlyReport>>) {
+async function budgetActualMaps(report: Pick<Awaited<ReturnType<typeof getMonthlyReport>>, "types">) {
   const typeActuals = new Map<string, number>();
   const subcategoryActuals = new Map<string, number>();
 
@@ -6628,6 +6980,7 @@ async function mapAutopaySubscription(row: AutopaySubscriptionRow): Promise<Auto
     accountId: row.account_id,
     accountName: account?.name ?? null,
     lastPaidOn: payments.last ?? null,
+    ...autopayPause(row),
     isArchived: Boolean(row.is_archived),
     logo: row.logo
   };
@@ -6638,7 +6991,7 @@ async function requireAutopayRow(id: string) {
     (await db
       .prepare(
         `SELECT id, name, amount_paise, start_date, duration_months, end_date, cadence, account_id, debited_through,
-                is_archived, created_at, updated_at, logo
+                paused_from, paused_until, earlier_pauses, is_archived, created_at, updated_at, logo
          FROM autopay_subscriptions
          WHERE id = ? AND user_id = ?`
       )
@@ -6741,7 +7094,7 @@ async function syncInvestmentPaymentForTransaction(
       throw badRequest(type === "gold" ? "Enter how many grams this bought." : "Enter how many shares this bought.");
     }
     if (type === "gold" && !input.newInvestment.purity) {
-      throw badRequest("Choose whether this gold is 24K or 22K.");
+      throw badRequest("Choose whether this gold is 24K, 22K or 18K.");
     }
     const id = randomUUID();
     const asOf = previousDay(input.date);
@@ -7329,9 +7682,9 @@ async function parseImportRow(
   context: ImportContext,
   batchId?: string
 ): Promise<{ payload: CreateTransactionInput } | { error: string }> {
-  const date = await normalizeImportDate(row.date);
-  if (!date) {
-    return { error: "Date must use ISO format YYYY-MM-DD." };
+  const date = row.date.trim();
+  if (!dateSchema.safeParse(date).success) {
+    return { error: "Date must be a real calendar date, written YYYY-MM-DD." };
   }
 
   const accountResult = await ensureImportAccount(context, row.account, row.accountType);
@@ -7607,7 +7960,7 @@ async function ensureImportType(
     return { error: `Use the default "Credit Card Payment" Type instead of creating another card-payment Type.` };
   }
 
-  const style = defaultImportStyleForBehavior(parsedBehavior);
+  const style = logoForName(name) ?? defaultImportStyleForBehavior(parsedBehavior);
   const now = new Date().toISOString();
   const type: CategoryTypeRow = {
     id: randomUUID(),
@@ -7644,12 +7997,13 @@ async function ensureImportSubcategory(
   }
 
   const now = new Date().toISOString();
+  const style = logoForName(name) ?? type;
   const subcategory: SubcategoryRow = {
     id: randomUUID(),
     type_id: type.id,
     name,
-    icon: type.icon,
-    color: type.color,
+    icon: style.icon,
+    color: style.color,
     is_system: 0,
     is_locked: 0,
     sort_order: await nextImportSubcategorySort(context, type.id),
@@ -7771,18 +8125,18 @@ function defaultImportStyleForBehavior(behavior: TaxonomyBehavior) {
     case "income":
       return { icon: "arrow-down-circle", color: "#059669" };
     case "loan":
-      return { icon: "calendar-clock", color: "#be123c" };
+      return { icon: "hand-coins", color: "#be123c" };
     case "investment":
-      return { icon: "trending-up", color: "#0284c7" };
+      return { icon: "chart-line", color: "#0284c7" };
     case "transfer":
-      return { icon: "arrow-left-right", color: "#4f46e5" };
+      return { icon: "paper-plane", color: "#4f46e5" };
     case "refund":
       return { icon: "rotate-ccw", color: "#d97706" };
     case "card_payment":
       return { icon: "credit-card", color: "#ea580c" };
     case "expense":
     default:
-      return { icon: "shopping-basket", color: "#16a34a" };
+      return { icon: "receipt", color: "#16a34a" };
   }
 }
 
@@ -7820,14 +8174,6 @@ function parseImportAmount(value: string) {
   }
   const [rupees, paise = ""] = cleaned.split(".");
   return Number(rupees) * 100 + Number(paise.padEnd(2, "0"));
-}
-
-function normalizeImportDate(value: string) {
-  const trimmed = value.trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return null;
-  }
-  return trimmed;
 }
 
 function normalizeHeader(value: string) {
@@ -8066,6 +8412,7 @@ type JoinedFields = {
   vacation_name: string | null;
   lent_loan_id: string | null;
   lent_loan_name: string | null;
+  shared_with: BillShare[];
 };
 
 /**
@@ -8133,7 +8480,9 @@ const transactionSelectFields = `
   vx.vacation_id AS vacation_id,
   vc.name AS vacation_name,
   llt.lent_loan_id AS lent_loan_id,
-  ll.name AS lent_loan_name
+  ll.name AS lent_loan_name,
+  (SELECT COALESCE(json_agg(json_build_object('name', bs.name, 'amountPaise', bs.amount_paise) ORDER BY bs.name), '[]'::json)
+   FROM bill_shares bs WHERE bs.transaction_id = t.id AND bs.user_id = t.user_id) AS shared_with
 `;
 
 function mapTransaction(row: TransactionRow & JoinedFields): TransactionSummary {
@@ -8182,6 +8531,7 @@ function mapTransaction(row: TransactionRow & JoinedFields): TransactionSummary 
     vacationName: row.vacation_name,
     lentLoanId: row.lent_loan_id,
     lentLoanName: row.lent_loan_name,
+    sharedWith: row.shared_with,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

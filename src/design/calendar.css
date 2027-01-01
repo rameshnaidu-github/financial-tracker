@@ -381,12 +381,8 @@
   margin-right: 12px;
 }
 
-@media (max-width: 720px) {
-  .month-calendar,
-  .month-calendar:not(.panel) {
-    padding: 16px;
-  }
-
+/* Beside the day's list on a tablet, a day is too narrow for its amount, which was cut to "+…". */
+@media (max-width: 900px) {
   .month-calendar-body {
     grid-template-columns: 1fr;
     gap: 16px;
@@ -397,6 +393,13 @@
     padding-left: 0;
     border-top: 1px solid var(--line);
     border-left: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .month-calendar,
+  .month-calendar:not(.panel) {
+    padding: 16px;
   }
 
   .month-calendar-week,
