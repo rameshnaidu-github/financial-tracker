@@ -1,73 +1,112 @@
-// One module per icon keeps the bundle to the glyphs actually used.
-import { Airplane } from "@phosphor-icons/react/dist/csr/Airplane";
-import { ArrowCircleDown } from "@phosphor-icons/react/dist/csr/ArrowCircleDown";
-import { ArrowCounterClockwise } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
-import { ArrowsLeftRight } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
-import { Bank } from "@phosphor-icons/react/dist/csr/Bank";
-import { Basket } from "@phosphor-icons/react/dist/csr/Basket";
-import { BookOpen } from "@phosphor-icons/react/dist/csr/BookOpen";
-import { Briefcase } from "@phosphor-icons/react/dist/csr/Briefcase";
-import { CalendarCheck } from "@phosphor-icons/react/dist/csr/CalendarCheck";
-import { Car } from "@phosphor-icons/react/dist/csr/Car";
-import { Coffee } from "@phosphor-icons/react/dist/csr/Coffee";
-import { CreditCard } from "@phosphor-icons/react/dist/csr/CreditCard";
-import { FilmSlate } from "@phosphor-icons/react/dist/csr/FilmSlate";
-import { Gift } from "@phosphor-icons/react/dist/csr/Gift";
-import { GraduationCap } from "@phosphor-icons/react/dist/csr/GraduationCap";
-import { Heartbeat } from "@phosphor-icons/react/dist/csr/Heartbeat";
-import { House } from "@phosphor-icons/react/dist/csr/House";
-import { Lightning } from "@phosphor-icons/react/dist/csr/Lightning";
-import { Money } from "@phosphor-icons/react/dist/csr/Money";
-import { Question } from "@phosphor-icons/react/dist/csr/Question";
-import { Receipt } from "@phosphor-icons/react/dist/csr/Receipt";
-import { ShieldCheck } from "@phosphor-icons/react/dist/csr/ShieldCheck";
-import { ShoppingBag } from "@phosphor-icons/react/dist/csr/ShoppingBag";
-import { Sparkle } from "@phosphor-icons/react/dist/csr/Sparkle";
-import { Ticket } from "@phosphor-icons/react/dist/csr/Ticket";
-import { TrendUp } from "@phosphor-icons/react/dist/csr/TrendUp";
-import { Wallet } from "@phosphor-icons/react/dist/csr/Wallet";
-import { ForkKnife } from "@phosphor-icons/react/dist/csr/ForkKnife";
-import type { Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { CATEGORY_ICONS, ICON_OPTIONS, logoForName, type CategoryIcon } from "../shared/category-icons";
+import { COLOR_OPTIONS } from "../shared/finance";
+import { CATEGORY_GLYPHS } from "./category-glyphs";
 
-type IconProps = {
-  size?: number;
-  strokeWidth?: number;
-  className?: string;
-};
+/**
+ * The logo of a Type or SubType: a filled picture in its own colour, on a round badge of that
+ * colour. Round is a category and square is a company, so the two never read as one another where
+ * they sit side by side in the ledger.
+ *
+ * It is always drawn beside the name it stands for, so it says nothing to a screen reader.
+ */
+export function CategoryLogo({ icon, color, size = 24 }: { icon: string; color: string; size?: number }) {
+  return (
+    <span
+      className="category-logo"
+      style={{ "--cat-color": color, "--logo-size": `${size}px` } as CSSProperties}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 256 256">
+        <path d={CATEGORY_GLYPHS[icon as CategoryIcon] ?? CATEGORY_GLYPHS["circle-question"]} />
+      </svg>
+    </span>
+  );
+}
 
-// Category glyphs, keyed by the icon ids stored with each Type/SubType (unchanged ids).
-const iconMap: Record<string, PhosphorIcon> = {
-  "shopping-basket": Basket,
-  utensils: ForkKnife,
-  ticket: Ticket,
-  film: FilmSlate,
-  car: Car,
-  receipt: Receipt,
-  "shopping-bag": ShoppingBag,
-  "heart-pulse": Heartbeat,
-  plane: Airplane,
-  wallet: Wallet,
-  "credit-card": CreditCard,
-  "arrow-down-circle": ArrowCircleDown,
-  "arrow-left-right": ArrowsLeftRight,
-  "rotate-ccw": ArrowCounterClockwise,
-  "circle-question": Question,
-  home: House,
-  "book-open": BookOpen,
-  coffee: Coffee,
-  gift: Gift,
-  briefcase: Briefcase,
-  landmark: Bank,
-  banknote: Money,
-  "trending-up": TrendUp,
-  "calendar-clock": CalendarCheck,
-  zap: Lightning,
-  shield: ShieldCheck,
-  "graduation-cap": GraduationCap,
-  sparkles: Sparkle
-};
+/** A Type or SubType field with the logo of what is chosen in it. A list's own options cannot hold a picture. */
+export function LogoSelect({ logo, children }: { logo?: { icon: string; color: string } | null; children: ReactNode }) {
+  return (
+    <span className="logo-select">
+      {logo && <CategoryLogo icon={logo.icon} color={logo.color} size={26} />}
+      {children}
+    </span>
+  );
+}
 
-export function IconGlyph({ name, size = 16, className }: IconProps & { name: string }) {
-  const Glyph = iconMap[name] ?? Question;
-  return <Glyph size={size} weight="regular" className={className ? `ui-icon ${className}` : "ui-icon"} />;
+/** What a new Type or SubType starts with: the logo its name asks for, or else the one it sits under. */
+export function startingLogo(name: string, parent?: { icon: string; color: string }) {
+  return (
+    logoForName(name) ?? {
+      icon: ICON_OPTIONS.find((icon) => icon === parent?.icon) ?? "receipt",
+      color: COLOR_OPTIONS.find((color) => color === parent?.color) ?? COLOR_OPTIONS[0]
+    }
+  );
+}
+
+/**
+ * Choosing a logo: every picture in a colour of its own, the chosen one solid, and the colours under
+ * them. A picture arrives in its own colour, and the row below changes it.
+ */
+export function LogoPicker({
+  icon,
+  color,
+  onChange
+}: {
+  icon: string;
+  color: string;
+  onChange: (logo: { icon: string; color: string }) => void;
+}) {
+  const chosen = useRef<HTMLButtonElement>(null);
+  /* Ninety pictures are more than fit, so the list scrolls inside itself and opens, or follows a
+     name being typed, at the one chosen. Only the list moves: scrollIntoView would move the page. */
+  useEffect(() => {
+    const button = chosen.current;
+    const list = button?.parentElement;
+    if (!button || !list) return;
+    const above = button.offsetTop < list.scrollTop;
+    const below = button.offsetTop + button.offsetHeight > list.scrollTop + list.clientHeight;
+    if (above || below) list.scrollTop = button.offsetTop - (list.clientHeight - button.offsetHeight) / 2;
+  }, [icon]);
+
+  return (
+    <>
+      <div className="logo-field">
+        <span className="field-label">
+          Logo: {CATEGORY_ICONS.find((option) => option.id === icon)?.label ?? "Not sure"}
+        </span>
+        <div className="logo-grid" role="group" aria-label="Logo">
+          {CATEGORY_ICONS.map((option) => (
+            <button
+              key={option.id}
+              ref={icon === option.id ? chosen : undefined}
+              type="button"
+              aria-label={option.label}
+              aria-pressed={icon === option.id}
+              title={option.label}
+              onClick={() => onChange({ icon: option.id, color: option.color })}
+            >
+              <CategoryLogo icon={option.id} color={icon === option.id ? color : option.color} size={40} />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="logo-field">
+        <span className="field-label">Color</span>
+        <div className="color-grid">
+          {COLOR_OPTIONS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={color === option ? "selected" : ""}
+              style={{ background: option }}
+              onClick={() => onChange({ icon, color: option })}
+              aria-pressed={color === option}
+              title={option}
+            />
+          ))}
+        </div>
+      </div>
+    </>
+  );
 }

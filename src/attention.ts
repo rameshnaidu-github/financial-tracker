@@ -10,6 +10,7 @@
 import {
   INSURANCE_REMINDER_DEFAULT_DAYS,
   debitsInMonth,
+  pausedOn,
   insuranceKindLabel,
   policyExpiry,
   policyExpiryLabel
@@ -49,6 +50,8 @@ export type AttentionItem = {
   label: string;
   detail: string;
   page: Page;
+  /** What the page opens showing only, where the whole page would leave it to be hunted for. */
+  filters?: Record<string, string>;
   tone: "warning" | "danger" | "neutral";
   /** Pressed, it opens the entry form rather than a page. */
   action?: "record";
@@ -145,6 +148,7 @@ export function attentionItems({
       } a category`,
       detail: "Until they have one they are missing from reports and budgets.",
       page: "transactions",
+      filters: { status: "uncategorized" },
       tone: "warning"
     });
   }
@@ -214,6 +218,7 @@ export function attentionItems({
     const dueMonth = new Date(year, monthIndex - 1 + (debitDay >= day ? 0 : 1), 1);
     const dueMonthKey = `${dueMonth.getFullYear()}-${String(dueMonth.getMonth() + 1).padStart(2, "0")}`;
     if (!debitsInMonth(subscription.startDate, dueMonthKey, subscription.cadence)) continue;
+    if (pausedOn(`${dueMonthKey}-${subscription.startDate.slice(8, 10)}`, subscription)) continue;
     if (paidThisCycle(debitDay, subscription.lastPaidOn)) continue;
     items.push({
       id: `autopay-${subscription.id}`,
@@ -250,15 +255,23 @@ export function attentionItems({
             page: "budgets",
             tone: "danger"
           }
-        : {
-            id: `budget-${line.id}`,
-            label: `${line.name} is on course to go over`,
-            detail: `${formatINRWhole(line.actualPaise)} of ${formatINRWhole(line.amountPaise)} spent, heading for ${formatINRWhole(
-              line.projectedPaise
-            )}.`,
-            page: "budgets",
-            tone: "warning"
-          }
+        : line.projectedPaise <= line.amountPaise
+          ? {
+              id: `budget-${line.id}`,
+              label: `${line.name} has nearly used its budget`,
+              detail: `${formatINRWhole(line.actualPaise)} of ${formatINRWhole(line.amountPaise)} spent this month.`,
+              page: "budgets",
+              tone: "warning"
+            }
+          : {
+              id: `budget-${line.id}`,
+              label: `${line.name} is on course to go over`,
+              detail: `${formatINRWhole(line.actualPaise)} of ${formatINRWhole(line.amountPaise)} spent, heading for ${formatINRWhole(
+                line.projectedPaise
+              )}.`,
+              page: "budgets",
+              tone: "warning"
+            }
     );
   }
 

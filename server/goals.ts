@@ -11,10 +11,11 @@ import {
   createGoalSchema,
   updateGoalSchema,
   type CreateGoalInput,
+  type GoalSource,
   type SavingsGoal,
   type UpdateGoalInput
 } from "../shared/engagement.ts";
-import { asRecords, currentUserId, db } from "./db.ts";
+import { asRecords, currentUserId, db, transaction } from "./db.ts";
 import { badRequest, listAccounts, listInvestments, notFound } from "./services.ts";
 
 type GoalRow = {
@@ -45,7 +46,7 @@ export async function listGoals(today = localIsoDate(new Date())): Promise<Savin
     await db
       .prepare(
         `SELECT id, name, target_paise, target_date, account_id, investment_id, saved_paise, created_at
-         FROM savings_goals WHERE user_id = ? ORDER BY created_at, id`
+         FROM savings_goals WHERE user_id = ? ORDER BY priority NULLS LAST, created_at, id`
       )
       .all(currentUserId())
   );
@@ -54,14 +55,14 @@ export async function listGoals(today = localIsoDate(new Date())): Promise<Savin
     rows.some((row) => row.account_id) ? listAccounts(true) : Promise.resolve([]),
     rows.some((row) => row.investment_id) ? listInvestments() : Promise.resolve([])
   ]);
-  return rows.map((row) => {
+  const goals = rows.map((row) => {
     const account = row.account_id ? accounts.find((item) => item.id === row.account_id) : undefined;
     const investment = row.investment_id ? investments.find((item) => item.id === row.investment_id) : undefined;
     const targetPaise = Number(row.target_paise);
     const savedPaise = Number(row.saved_paise);
     /* A link to something since deleted falls back to the typed amount rather than reading as
        zero: the goal is still the person's, and what they last typed is the best figure left. */
-    const source = account ? "account" : investment ? "investment" : "manual";
+    const source: GoalSource = account ? "account" : investment ? "investment" : "manual";
     const progressPaise = Math.max(
       0,
       account ? account.balancePaise : investment ? investment.currentValuePaise : savedPaise
@@ -91,6 +92,22 @@ export async function listGoals(today = localIsoDate(new Date())): Promise<Savin
       createdAt: row.created_at
     };
   });
+  /* Only what is still being saved for holds a place, so a goal reached hands its number to the next. */
+  return [
+    ...goals.filter((goal) => !goal.reached).map((goal, index) => ({ ...goal, priority: index + 1 })),
+    ...goals.filter((goal) => goal.reached).map((goal) => ({ ...goal, priority: null }))
+  ];
+}
+
+/** Puts a goal at the place asked for and moves the ones it displaces down by one. */
+async function placeGoal(id: string, priority: number) {
+  const others = (await listGoals()).filter((goal) => goal.id !== id).map((goal) => goal.id);
+  others.splice(priority - 1, 0, id);
+  for (const [index, goalId] of others.entries()) {
+    await db
+      .prepare("UPDATE savings_goals SET priority = ? WHERE id = ? AND user_id = ?")
+      .run(index + 1, goalId, currentUserId());
+  }
 }
 
 /** A goal can follow a bank account or a food card, never a card: a card's balance is a debt. */
@@ -116,21 +133,24 @@ export async function createGoal(input: CreateGoalInput): Promise<SavingsGoal> {
   const parsed = createGoalSchema.parse(input);
   await checkLinks(parsed.accountId, parsed.investmentId);
   const id = randomUUID();
-  await db
-    .prepare(
-      `INSERT INTO savings_goals (id, user_id, name, target_paise, target_date, account_id, investment_id, saved_paise)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      id,
-      currentUserId(),
-      parsed.name,
-      parsed.targetPaise,
-      parsed.targetDate ?? null,
-      parsed.accountId ?? null,
-      parsed.investmentId ?? null,
-      parsed.savedPaise ?? 0
-    );
+  await transaction(async () => {
+    await db
+      .prepare(
+        `INSERT INTO savings_goals (id, user_id, name, target_paise, target_date, account_id, investment_id, saved_paise)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        currentUserId(),
+        parsed.name,
+        parsed.targetPaise,
+        parsed.targetDate ?? null,
+        parsed.accountId ?? null,
+        parsed.investmentId ?? null,
+        parsed.savedPaise ?? 0
+      );
+    if (parsed.priority) await placeGoal(id, parsed.priority);
+  });
   return goalById(id);
 }
 
@@ -142,23 +162,26 @@ export async function updateGoal(id: string, input: UpdateGoalInput): Promise<Sa
   const investmentId =
     parsed.investmentId !== undefined ? parsed.investmentId : parsed.accountId ? null : current.investmentId;
   await checkLinks(accountId, investmentId);
-  await db
-    .prepare(
-      `UPDATE savings_goals
-       SET name = ?, target_paise = ?, target_date = ?, account_id = ?, investment_id = ?, saved_paise = ?,
-           updated_at = to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS')
-       WHERE id = ? AND user_id = ?`
-    )
-    .run(
-      parsed.name ?? current.name,
-      parsed.targetPaise ?? current.targetPaise,
-      parsed.targetDate !== undefined ? parsed.targetDate : current.targetDate,
-      accountId ?? null,
-      investmentId ?? null,
-      parsed.savedPaise ?? current.savedPaise,
-      id,
-      currentUserId()
-    );
+  await transaction(async () => {
+    await db
+      .prepare(
+        `UPDATE savings_goals
+         SET name = ?, target_paise = ?, target_date = ?, account_id = ?, investment_id = ?, saved_paise = ?,
+             updated_at = to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS')
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(
+        parsed.name ?? current.name,
+        parsed.targetPaise ?? current.targetPaise,
+        parsed.targetDate !== undefined ? parsed.targetDate : current.targetDate,
+        accountId ?? null,
+        investmentId ?? null,
+        parsed.savedPaise ?? current.savedPaise,
+        id,
+        currentUserId()
+      );
+    if (parsed.priority && parsed.priority !== current.priority) await placeGoal(id, parsed.priority);
+  });
   return goalById(id);
 }
 

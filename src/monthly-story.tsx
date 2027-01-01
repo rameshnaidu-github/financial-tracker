@@ -21,9 +21,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRight, X } from "./ui-icons";
-import { SELF_TRANSFER_SUBCATEGORY_ID } from "../shared/finance.ts";
 import { Api } from "./api";
-import { formatINRWhole, formatMonth, formatShortDate, todayISO } from "./format";
+import { dailyNet, formatINRWhole, formatMonth, formatShortDate, todayISO } from "./format";
 import { RupeeMark } from "./money-art";
 import type { BudgetPlan, Overview, Transaction, UpcomingPayments } from "./types";
 import type { YearInReview } from "../shared/engagement.ts";
@@ -114,20 +113,6 @@ function signed(paise: number) {
 function lastDay(month: string) {
   const days = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
   return `${month}-${String(days).padStart(2, "0")}`;
-}
-
-/** Money in less money out by the end of each day, for the line under the first slide. */
-function dailyNet(month: string, rows: Transaction[]) {
-  const days = Number(lastDay(month).slice(8, 10));
-  const byDay = new Array<number>(days).fill(0);
-  for (const row of rows) {
-    if (row.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID || row.kind === "transfer") continue;
-    const day = Number(row.date.slice(8, 10)) - 1;
-    if (day < 0 || day >= days) continue;
-    byDay[day] += row.direction === "inflow" ? row.amountPaise : -row.amountPaise;
-  }
-  let running = 0;
-  return byDay.map((value) => (running += value));
 }
 
 function NetLine({ points, positive }: { points: number[]; positive: boolean }) {

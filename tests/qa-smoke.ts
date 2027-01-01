@@ -33,11 +33,15 @@ import { WHATS_NEW } from "../src/whats-new.ts";
 import { matchStart, suggestMerchants } from "../src/merchant-suggest.ts";
 import { calculate, calculatorProblem, plainAmount } from "../src/calculator.ts";
 import { customFieldReminders, fieldSuggestions, fromDraftFields, newDraftField, toDraftFields } from "../src/custom-fields.ts";
-import { DEFAULT_CATEGORY_TYPES, customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
+import { COLOR_OPTIONS, DEFAULT_CATEGORY_TYPES, INSURANCE_KINDS, customFieldsSchema, parseStoredCustomFields } from "../shared/finance.ts";
+import { CATEGORY_ICONS, logoForName } from "../shared/category-icons.ts";
+import { CATEGORY_GLYPHS } from "../src/category-glyphs.ts";
 import { recordClip } from "../src/voice-record.ts";
 import { fitsTheCard, startFromDraft } from "../src/voice-start.ts";
 import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand } from "../shared/brands.ts";
 import { VOICE_MAX_BYTES, VOICE_PER_DAY, pauseDetector } from "../shared/voice.ts";
+import { shareOut } from "../shared/split-bill.ts";
+import { addPerson, askMessage, lastGroup, newSplit, peopleCount, readSplit, setPeopleCount, setWithMe, splitFromBill } from "../src/split-draft.ts";
 import type { Account, AutopaySubscription, InsurancePolicy, Loan, ReportType } from "../src/types.ts";
 
 const testDbPath = path.join(tmpdir(), `finance-tracker-qa-${Date.now()}.db`);
@@ -760,7 +764,7 @@ test("asks grams and shares for gold and stocks", async () => {
   await assertRejectsWithMessage("gold with no grams", async () =>
     await services.createInvestment({ type: "gold", name: `QA g ${suffix}`, investedPaise: 1_00, purity: "24k" }), "grams");
   await assertRejectsWithMessage("gold with no purity", async () =>
-    await services.createInvestment({ type: "gold", name: `QA g ${suffix}`, investedPaise: 1_00, shares: 2 }), "24K or 22K");
+    await services.createInvestment({ type: "gold", name: `QA g ${suffix}`, investedPaise: 1_00, shares: 2 }), "24K, 22K or 18K");
   await assertRejectsWithMessage("a stock with no shares", async () =>
     await services.createInvestment({ type: "stocks", name: `QA s ${suffix}`, investedPaise: 1_00, unitPricePaise: 1_00 }), "shares");
   await assertRejectsWithMessage("a stock with no price", async () =>
@@ -1039,6 +1043,10 @@ test("builds report cashflow from inflow SubTypes and outflow Types", async () =
     outflowParts.reduce((sum, part) => sum + part.amountPaise, 0) === 300_000,
     "Outflow total should include every outflow Type."
   );
+  // A balance adjustment corrects a figure; it is not money in or out on either side.
+  const corrected = [...reportTypes, { ...reportTypes[0], typeId: "type_adjustment", name: "Adjustment", behavior: "adjustment" as const }];
+  assert(cashflowPartsFromTypes(corrected, "out").every((part) => part.name !== "Adjustment"), "An adjustment is not an outflow.");
+  assert(cashflowPartsFromTypes(corrected, "in").length === inflowParts.length, "An adjustment is not an inflow.");
 });
 
 test("rejects credit-card account without credit limit", async () => {
@@ -1105,6 +1113,7 @@ test("the per-person export derives its tables from the database and carries no 
   assert(owned.length >= 18, `Only ${owned.length} owned tables were found; the inventory is not reading the catalogue.`);
   assert(owned.includes("transactions") && owned.includes("accounts"), "The obvious tables must be in it.");
   assert(!exported.includes("sessions"), "Session tokens are a credential, not financial history.");
+  assert(!exported.includes("password_resets"), "Nor is the record of a password reset link.");
   assert(exported.length === owned.length - Object.keys(exportModule.EXCLUDED).length, "Exported is owned minus the exclusions.");
 
   const complaints = await exportModule.inventoryComplaints();
@@ -1892,6 +1901,7 @@ test("Excel import creates missing accounts, food cards, Types, SubTypes, and ta
   assert(targetCard?.creditLimitPaise === 0, "Auto-created credit card should use ₹0 limit.");
   assert(createdType?.behavior === "expense", "Missing Type should be created with requested behavior.");
   assert(createdSubType?.name === "Office snacks", "Missing SubType should be created under the new Type.");
+  assert(createdType?.icon === "pizza" && createdSubType?.icon === "briefcase", `Each gets the logo its name suits: ${createdType?.icon}, ${createdSubType?.icon}`);
   assert(importedRows.length === 2, "Both auto-created rows should be inserted.");
   assert(
     result.warnings.some((warning) => warning.includes("credit limit ₹0")),
@@ -2075,7 +2085,7 @@ test("builds week-, month- and year-on-year trend reports per Type", async () =>
   const currentMonth = `${year}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
   await services.createTransaction({
-    date: `${year}-01-15`,
+    date: `${year}-01-01`,
     accountId: bank.id,
     method: "upi",
     merchant: "Trend groceries Jan",
@@ -2097,30 +2107,21 @@ test("builds week-, month- and year-on-year trend reports per Type", async () =>
     kind: "expense"
   });
 
-  const monthly = await services.getTrendReport(bank.id, await typeId("Expense"), "month");
-  assert(monthly.points.length === now.getMonth() + 1, "Month trend should span January through the current month.");
-  assert(monthly.points[0].amountPaise === 3_000_00, "January bucket should hold the January expense.");
-  assert(
-    monthly.points[monthly.points.length - 1].amountPaise === 2_000_00,
-    "The current month bucket should hold this month's expense."
-  );
-  assert(
-    monthly.points.slice(1, -1).every((point) => point.amountPaise === 0),
-    "Months without expenses should be zero."
-  );
+  const lineOf = (report: Awaited<ReturnType<typeof services.getTrendReport>>, name: string) =>
+    report.types.find((type) => type.name === name)?.amounts ?? report.periods.map(() => 0);
 
-  const yearly = await services.getTrendReport(bank.id, await typeId("Expense"), "year");
-  assert(yearly.points.length >= 1, "Year trend should include at least the current year.");
-  assert(
-    yearly.points[yearly.points.length - 1].amountPaise === 5_000_00,
-    "The current year bucket should total both expenses."
-  );
+  // In January the two expenses share the one month there is.
+  const january = now.getMonth() === 0;
+  const monthly = await services.getTrendReport(bank.id, "month", { year });
+  const spent = lineOf(monthly, "Expense");
+  assert(spent.length === now.getMonth() + 1, "This year should span January through the current month.");
+  assert(spent[0] === (january ? 5_000_00 : 3_000_00), "January should hold the January expense.");
+  assert(spent[spent.length - 1] === (january ? 5_000_00 : 2_000_00), "The current month should hold this month's expense.");
+  assert(spent.slice(1, -1).every((amount) => amount === 0), "Months without expenses should be zero.");
 
-  const income = await services.getTrendReport(bank.id, await typeId("Income"), "month");
-  assert(
-    income.points.every((point) => point.amountPaise === 0),
-    "Income trend for this account should be zero when only expenses exist."
-  );
+  const yearly = lineOf(await services.getTrendReport(bank.id, "year"), "Expense");
+  assert(yearly[yearly.length - 1] === 5_000_00, "The current year should total both expenses.");
+  assert(!monthly.types.some((type) => type.name === "Income"), "A Type with nothing recorded has no line.");
 
   // Week buckets are checked in a month that is wholly in the past, so the day the suite runs
   // cannot decide whether the 10th has happened yet.
@@ -2136,22 +2137,115 @@ test("builds week-, month- and year-on-year trend reports per Type", async () =>
     kind: "expense"
   });
 
-  const weekly = await services.getTrendReport(bank.id, await typeId("Expense"), "week", "2019-06");
-  assert(weekly.month === "2019-06", "Week trend should echo the selected month.");
-  assert(
-    weekly.points.length >= 4 && weekly.points.length <= 5,
-    "A month should split into 4–5 week buckets."
-  );
-  assert(
-    weekly.points[1].amountPaise === 2_000_00,
-    "The 8–14 week bucket should hold the 10th's expense."
-  );
-  assert(
-    weekly.points.reduce((sum, point) => sum + point.amountPaise, 0) === 2_000_00,
-    "Week buckets should only include the selected month's expense."
-  );
+  const weekly = await services.getTrendReport(bank.id, "week", { month: "2019-06" });
+  assert(weekly.periods.map((period) => period.label).join() === "1-7,8-14,15-21,22-28,29-30", "A month should split into weeks.");
+  assert(weekly.periods[1].title === "8 to 14 June 2019", `A week says which month it is in: ${weekly.periods[1].title}`);
+  assert(lineOf(weekly, "Expense").join() === "0,200000,0,0,0", "Only the second week holds the 10th's expense.");
+});
 
-  await assertRejects("unknown trend type", async () => await services.getTrendReport(undefined, "type_missing", "month"));
+test("last year can be seen month by month once it is over, and agrees with the report for it", async () => {
+  const thisYear = Number(currentIsoDateForTests().slice(0, 4));
+  const last = thisYear - 1;
+  await withScratchPerson("trend-last-year", async () => {
+    const bank = await services.createAccount({ name: "Everyday", type: "bank", startingBalancePaise: 5_00_000_00 });
+    const pay = (date: string, subcategory: string, rupees: number) =>
+      services.createTransaction({
+        date,
+        accountId: bank.id,
+        method: "upi",
+        merchant: "Shop",
+        typeId: "type_expense",
+        subcategoryId: subcategory,
+        amountPaise: rupees * 100,
+        direction: "outflow",
+        kind: "expense"
+      });
+    await pay(`${last}-02-10`, "sub_groceries", 3_000);
+    await pay(`${last}-02-11`, "sub_rent", 20_000);
+    await pay(`${last}-12-31`, "sub_groceries", 4_500);
+    await pay(`${last - 1}-12-31`, "sub_groceries", 999);
+    await services.createTransaction({
+      date: `${last}-02-01`,
+      accountId: bank.id,
+      method: "bank_transfer",
+      merchant: "Employer",
+      typeId: "type_income",
+      subcategoryId: "sub_salary",
+      amountPaise: 90_000_00,
+      direction: "inflow",
+      kind: "income"
+    });
+
+    const report = await services.getTrendReport(undefined, "month", { year: last });
+    assert(report.periods.length === 12, `All twelve months of a year that is over: ${report.periods.length}`);
+    assert(report.periods[0].title === `January ${last}` && report.periods[11].end === `${last}-12-31`, "January to December.");
+    assert(report.periods.every((period) => !period.partial), "None of them is still going on.");
+    assert(report.year === last && (await services.getBudgetTrendReport(undefined, "month", { year: last })).year === last, "Each says which year it is for.");
+    assert((await services.getTrendReport(undefined, "month")).year === null, "The last twelve months are no one year.");
+    const thisMonth = (await services.getTrendReport(undefined, "month")).periods[11];
+    assert(thisMonth.partial === currentIsoDateForTests() < thisMonth.end, "This month is, until its last day.");
+    assert(report.years.join() === [thisYear, last, last - 1].join(), `The years there are to choose from: ${report.years}`);
+
+    const expense = report.types.find((type) => type.id === "type_expense");
+    assert(expense?.amounts.join() === [0, 23_000_00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4_500_00].join(), `Each month on its own: ${expense?.amounts}`);
+    const groceries = expense?.subcategories.find((item) => item.id === "sub_groceries");
+    assert(groceries?.amounts[1] === 3_000_00 && groceries.amounts[11] === 4_500_00, "And each SubType, month by month.");
+
+    const whole = await services.getMonthlyReport(undefined, `${last}-01`, `${last}-01-01`, `${last}-12-31`);
+    for (const type of whole.types) {
+      const line = report.types.find((item) => item.id === type.typeId);
+      assert(line?.amounts.reduce((sum, amount) => sum + amount, 0) === type.amountPaise, `${type.name} adds up to the year's own figure.`);
+    }
+
+    const recent = await services.getTrendReport(undefined, "month");
+    assert(recent.periods.length === 12, "With no year asked for, the twelve months up to now.");
+    assert(recent.periods[11].start.slice(0, 7) === currentIsoDateForTests().slice(0, 7), "Ending with this one.");
+    const future = await services.getTrendReport(undefined, "month", { year: thisYear + 1 });
+    assert(future.periods[11].start === recent.periods[11].start, "A year still to come falls back to the same.");
+  });
+});
+
+test("Trends draws the biggest lines, keeps their colours, and gathers up the rest", async () => {
+  const trends = await import("../shared/trends.ts");
+  const periods = ["Jan", "Feb"].map((label, index) => ({ label, title: label, start: "", end: "", partial: index === 1 }));
+  const sub = (id: string, ...amounts: number[]) => ({ id, name: id, amounts });
+  const report = {
+    mode: "month" as const,
+    years: [],
+    periods,
+    types: [
+      { ...sub("type_expense", 700, 300), behavior: "expense", subcategories: [sub("a", 10, 0), sub("b", 90, 0), sub("c", 30, 0), sub("d", 0, 40), sub("e", 50, 0), sub("f", 60, 0), sub("g", 20, 5)] },
+      { ...sub("type_income", 1_500, 0), behavior: "income", subcategories: [] },
+      { ...sub("type_refund", 100, 0), behavior: "refund", subcategories: [] },
+      { ...sub("type_investment", 200, 100), behavior: "investment", subcategories: [] }
+    ]
+  };
+  const flow = trends.trendRows(report, trends.IN_AND_OUT);
+  assert(flow.map((row) => `${row.id} ${row.amounts}`).join("; ") === "inflow 1600,0; outflow 900,400; saved 700,-400", `In, out and what was left: ${JSON.stringify(flow)}`);
+  assert(trends.trendRows(report, trends.EVERY_TYPE)[0].id === "type_income", "Types come biggest first.");
+  assert(trends.trendRows(report, "type_gone").length === 0, "A Type with nothing in the period has no lines.");
+
+  const slots = new Map<string, number>();
+  const lines = trends.chartLines(trends.trendRows(report, "type_expense"), slots);
+  assert(lines.map((line) => line.id).join() === "b,f,e,d,c,other", `The five biggest, then the rest: ${lines.map((line) => line.id)}`);
+  assert(lines[5].name === "2 others" && lines[5].amounts.join() === "30,5" && lines[5].slot === null, "The rest are one line, in no colour.");
+  assert(new Set(lines.slice(0, 5).map((line) => line.slot)).size === 5, "No two lines share a colour.");
+
+  /* Another year: d and e are gone, and a newcomer leads. */
+  const next = trends.chartLines([sub("new", 500, 0), sub("c", 80, 0), sub("b", 70, 0), sub("f", 60, 0)], slots);
+  const before = new Map(lines.map((line) => [line.id, line.slot]));
+  assert(next.slice(1).every((line) => line.slot === before.get(line.id)), "A line that is still there keeps its colour.");
+  assert(new Set(next.map((line) => line.slot)).size === 4, "And the newcomer takes a free one.");
+  const types = trends.chartLines(trends.trendRows(report, trends.EVERY_TYPE), slots);
+  assert(types.find((line) => line.id === "type_income")?.slot === trends.chartLines(flow, slots)[0].slot, "Income is one colour in both views.");
+
+  assert(trends.axisTicks([500_00, 900_00])[0] === 0, "A chart starts at nought even when nothing on it is near it.");
+  assert(trends.axisTicks([0, 92_400_00]).join() === [0, 25_000_00, 50_000_00, 75_000_00, 100_000_00].join(), `Round figures: ${trends.axisTicks([0, 92_400_00])}`);
+  const below = trends.axisTicks([-4_000_00, 30_000_00]);
+  assert(below.includes(0) && below[0] <= -4_000_00 && below[below.length - 1] >= 30_000_00, `Zero and both ends: ${below}`);
+  assert(trends.axisTicks([0, 0]).every(Number.isFinite), "Nothing at all still has an axis.");
+  assert(trends.average([100, 10], periods) === 100, "The month still going on is left out of the average.");
+  assert(trends.average([100, 10], [periods[1], periods[1]]) === null, "With no month over yet there is no average.");
 });
 
 test("builds a budget-vs-actual trend for a SubType", async () => {
@@ -2178,30 +2272,115 @@ test("builds a budget-vs-actual trend for a SubType", async () => {
     kind: "expense"
   });
 
-  const monthTrend = await services.getBudgetTrendReport(bank.id, await grocSub, "month");
-  const curPoint = monthTrend.points[monthTrend.points.length - 1];
-  assert(curPoint.actualPaise === 7_000_00, "Current month actual should reflect the grocery spend.");
-  assert(curPoint.budgetPaise === 5_000_00, "Current month budget should reflect the set budget.");
-  assert(curPoint.actualPaise > (curPoint.budgetPaise ?? 0), "Over-budget months should be detectable.");
+  const lineOf = (report: Awaited<ReturnType<typeof services.getBudgetTrendReport>>) =>
+    report.budgets.find((line) => line.id === `subcategory:${grocSub}`)!;
+  const month = lineOf(await services.getBudgetTrendReport(bank.id, "month"));
+  assert(month.actual[11] === 7_000_00, "Current month actual should reflect the grocery spend.");
+  assert(month.budget[11] === 5_000_00, "Current month budget should reflect the set budget.");
 
-  const weekTrend = await services.getBudgetTrendReport(bank.id, await grocSub, "week", cur);
-  assert(weekTrend.month === cur, "Week budget trend should echo the selected month.");
-  const overWeek = weekTrend.points.find((point) => point.actualPaise === 7_000_00);
-  assert(overWeek, "The week holding the spend should appear.");
-  assert(
-    overWeek!.budgetPaise !== null && overWeek!.budgetPaise > 0,
-    "Weekly budget should be pro-rated from the monthly budget."
-  );
+  const week = lineOf(await services.getBudgetTrendReport(bank.id, "week", { month: cur }));
+  assert(week.actual[0] === 7_000_00 && week.budget[0] === 5_000_00, "The first week's spending is held against the whole month's budget.");
+});
 
-  const noBudget = await services.getBudgetTrendReport(bank.id, await subcategoryId("Expense", "Dining/Food"), "month");
-  assert(
-    noBudget.points.every((point) => point.budgetPaise === null),
-    "A SubType with no budget set should have null budget points."
-  );
+test("a month's weeks use its budget up, so rent paid in one of them is not over", async () => {
+  const month = `${Number(currentIsoDateForTests().slice(0, 4)) - 1}-06`;
+  const trends = await import("../shared/trends.ts");
+  await withScratchPerson("budget-weeks", async () => {
+    const bank = await services.createAccount({ name: "Everyday", type: "bank", startingBalancePaise: 5_00_000_00 });
+    for (const [day, subcategoryId, rupees] of [["02", "sub_rent", 20_000], ["03", "sub_groceries", 2_000], ["16", "sub_groceries", 3_500]] as const) {
+      await services.createTransaction({
+        date: `${month}-${day}`,
+        accountId: bank.id,
+        method: "upi",
+        merchant: "Shop",
+        typeId: "type_expense",
+        subcategoryId,
+        amountPaise: rupees * 100,
+        direction: "outflow",
+        kind: "expense"
+      });
+    }
+    for (const [scopeId, rupees] of [["sub_rent", 20_000], ["sub_groceries", 5_000]] as const) {
+      await services.createBudgetLine({ month, scopeType: "subcategory", scopeId, amountPaise: rupees * 100 });
+    }
+    const { budgets, periods } = await services.getBudgetTrendReport(undefined, "week", { month });
+    const [, groceries, rent] = budgets;
+    assert(periods.map((period) => period.label).join() === "7 Jun,14 Jun,21 Jun,28 Jun,30 Jun", `Each point is a day to have got to: ${periods.map((period) => period.label)}`);
+    assert(periods.every((period) => period.start === `${month}-01`), "Its transactions are all those since the 1st.");
+    assert(groceries.actual.join() === "200000,200000,550000,550000,550000", `Spending adds up through the month: ${groceries.actual}`);
+    assert(groceries.budget.every((budget) => budget === 5_000_00), "Against the whole month's budget.");
+    assert(trends.overBudget(rent, "week").paise === 0 && trends.budgetUsed(rent, "week") === trends.WHOLE_BUDGET, "All of the rent, and no more.");
+    assert(trends.overBudget(groceries, "week").paise === 500_00 && trends.overBudget(groceries, "week").of === 1, "Over by where the month ended, counted once.");
+    assert(trends.budgetUsed(groceries, "week", 0) === 40_00 && trends.budgetUsed(groceries, "week") === 110_00, "40% by the 7th, 110% in the end.");
+  });
+});
 
-  await assertRejects("non-budgetable SubType", async () =>
-    await services.getBudgetTrendReport(bank.id, await subcategoryId("Income", "Salary"), "month")
-  );
+test("each budget has a line of its own, and those past the most a chart can hold share one", async () => {
+  const trends = await import("../shared/trends.ts");
+  const line = (id: string, budget: Array<number | null>, actual: Array<number | null>) => ({ id, name: id, budget, actual });
+  const six = [line("all", [6], [6]), ...["a", "b", "c", "d", "e"].map((id) => line(id, [100], [100])), line("f", [100], [300])];
+  const each = trends.eachBudget(six, "month");
+  assert(each.map((item) => item.id).join("") === "fabcde", `Furthest over first, the total left out, one left over as itself: ${each.map((item) => item.id)}`);
+  const drawn = trends.chartLines(each.map((item) => ({ ...item, amounts: [trends.budgetUsed(item, "month", 0)] })), new Map());
+  assert(drawn[5].id === "e" && drawn[5].slot === null && drawn[5].amounts[0] === trends.WHOLE_BUDGET, "The sixth keeps its name, in grey.");
+
+  const seven = trends.eachBudget([...six, line("g", [null], [null]), line("h", [300], [200])], "month");
+  assert(seven.length === 6 && seven[5].name === "3 others", `Three gathered up: ${seven[5].name}`);
+  assert(seven[5].budget[0] === 400 && seven[5].actual[0] === 300, "Together they are their sums, without the one that had no budget.");
+  assert(trends.budgetUsed(seven[5], "month") === 75_00 && trends.budgetUsed(line("x", [null, 100], [null, 50]), "month", 0) === null, "A share of what was planned, and none where nothing was.");
+});
+
+test("budgets are set against the spending of the months that had one", async () => {
+  const last = Number(currentIsoDateForTests().slice(0, 4)) - 1;
+  const trends = await import("../shared/trends.ts");
+  await withScratchPerson("budget-last-year", async () => {
+    const bank = await services.createAccount({ name: "Everyday", type: "bank", startingBalancePaise: 5_00_000_00 });
+    for (const [month, subcategoryId, rupees] of [["03", "sub_groceries", 6_000], ["04", "sub_groceries", 4_000], ["04", "sub_rent", 21_000], ["05", "sub_groceries", 9_000]] as const) {
+      await services.createTransaction({
+        date: `${last}-${month}-10`,
+        accountId: bank.id,
+        method: "upi",
+        merchant: "Shop",
+        typeId: "type_expense",
+        subcategoryId,
+        amountPaise: rupees * 100,
+        direction: "outflow",
+        kind: "expense"
+      });
+    }
+    assert((await services.getBudgetTrendReport(undefined, "month", { year: last })).budgets.length === 0, "No budgets, no lines.");
+    const plan = (month: string, scopeId: string, rupees: number) =>
+      services.createBudgetLine({ month: `${last}-${month}`, scopeType: "subcategory", scopeId, amountPaise: rupees * 100 });
+    await plan("03", "sub_groceries", 5_000);
+    assert((await services.getBudgetTrendReport(undefined, "month", { year: last })).budgets.length === 1, "One budget needs no total beside it.");
+    await plan("04", "sub_groceries", 5_000);
+    await plan("04", "sub_rent", 20_000);
+
+    const { budgets } = await services.getBudgetTrendReport(undefined, "month", { year: last });
+    assert(budgets.map((line) => line.name).join() === "All budgets,Groceries,Rent", `Together first, then by name: ${budgets.map((line) => line.name)}`);
+    const [all, groceries] = budgets;
+    const marchToMay = (amounts: Array<number | null>) => amounts.slice(2, 5).map((amount) => (amount === null ? "-" : amount / 100)).join();
+    assert(marchToMay(groceries.budget) === "5000,5000,-" && marchToMay(groceries.actual) === "6000,4000,-", "A month with no budget has nothing to compare, so the totals still add up.");
+    assert(marchToMay(all.budget) === "5000,25000,-" && marchToMay(all.actual) === "6000,25000,-", "Together counts only what had a budget.");
+    const over = trends.overBudget(groceries, "month");
+    assert(over.periods === 1 && over.of === 2 && over.paise === 1_000_00, `Over in one month of two, by 1,000: ${JSON.stringify(over)}`);
+
+    const byYear = await services.getBudgetTrendReport(undefined, "year");
+    const year = byYear.periods.findIndex((period) => period.label === String(last));
+    const grocYear = byYear.budgets.find((line) => line.name === "Groceries")!;
+    assert(grocYear.budget[year] === 10_000_00 && grocYear.actual[year] === 10_000_00, "A year's budget is held against the months it covered, not May too.");
+
+    const [thisYear, thisMonth] = currentIsoDateForTests().split("-").map(Number);
+    for (const [ahead, rupees] of [[0, 20_000], [1, 30_000]] as const) {
+      const month = new Date(Date.UTC(thisYear, thisMonth - 1 + ahead, 1)).toISOString().slice(0, 7);
+      await services.createBudgetLine({ month, scopeType: "subcategory", scopeId: "sub_rent", amountPaise: rupees * 100 });
+    }
+    const rentYears = (await services.getBudgetTrendReport(undefined, "year")).budgets.find((line) => line.name === "Rent")!;
+    assert(rentYears.budget.at(-1) === 20_000_00, `A budget set ahead waits for its month: ${rentYears.budget}`);
+    await assertRejects("a budget on money coming in", () =>
+      services.createBudgetLine({ month: `${last}-04`, scopeType: "subcategory", scopeId: "sub_salary", amountPaise: 1_000_00 })
+    );
+  });
 });
 
 test("stores the card utilization alert threshold with validation", async () => {
@@ -4339,6 +4518,13 @@ test("field suggestions put your own first, and the bell reminds only of dates a
   assert(item?.label === "Visa expiry in 3 days" && item.page === "vacations" && item.tone === "danger", `The bell names it: ${JSON.stringify(item)}.`);
 });
 
+test("the bell's \"needs a category\" opens the transactions that need one", () => {
+  const item = attentionItems({
+    accounts: [], loans: [], subscriptions: [], uncategorizedCount: 2, cardAlertPercent: 30, today: "2026-12-05"
+  }).find((entry) => entry.id === "uncategorized");
+  assert(item?.page === "transactions" && item.filters?.status === "uncategorized", `Not the whole list: ${JSON.stringify(item)}.`);
+});
+
 test("books the iPhone's reminders on each bill's next real due date, past any cycle already paid", () => {
   const today = "2026-12-07";
   const card = (id: string, dueDay: number, lastPaymentOn: string | null, outstandingPaise = 500000) =>
@@ -5061,6 +5247,326 @@ test("editing a lent loan moves its ledger entry, and deleting it keeps the ledg
 });
 
 // ---------------------------------------------------------------------------
+// A bill split with people: all of it leaves the account, one share of it is spending, and the
+// rest is added to what each person owes in Loans.
+
+async function billFixture() {
+  const fixture = await lendingFixture();
+  const people = (...names: string[]) => names.map((name) => `${name} ${fixture.suffix}`);
+  const pay = (amountPaise: number, sharedWith: Array<{ name: string; amountPaise: number }>, more: Record<string, unknown> = {}) =>
+    services.createTransaction({
+      date: fixture.today, accountId: fixture.bank.id, method: "upi", merchant: `QA Party ${fixture.suffix}`,
+      typeId: "type_expense", subcategoryId: "sub_dining_food", amountPaise, direction: "outflow", kind: "expense", sharedWith, ...more
+    });
+  const owing = async (name: string) => (await services.listLentLoans()).filter((loan) => loan.name.toLowerCase() === name.toLowerCase());
+  return { ...fixture, people, pay, owing };
+}
+
+test("a bill shares out equally, keeps what was typed, and asks nobody for an odd paisa", () => {
+  const same = (got: unknown, want: unknown, what: string) => assert(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}`);
+  same(shareOut(5_000_00, [null, null, null, null, null]), { amounts: [1_000_00, 1_000_00, 1_000_00, 1_000_00, 1_000_00], leftPaise: 0 }, "5,000 between 5");
+  same(shareOut(1_000_00, [null, null, null]), { amounts: [333_34, 333_33, 333_33], leftPaise: 0 }, "The first takes the odd paisa");
+  same(shareOut(5_000_00, [null, 2_000_00, null, null]), { amounts: [1_000_00, 2_000_00, 1_000_00, 1_000_00], leftPaise: 0 }, "The rest share what a typed amount leaves");
+  same(shareOut(5_000_00, [1_000_00, 3_000_00]).leftPaise, 1_000_00, "Typed short");
+  same(shareOut(5_000_00, [null, 6_000_00]), { amounts: [0, 6_000_00], leftPaise: -1_000_00 }, "Typed past the bill");
+});
+
+test("the split form counts people, keeps names, and says what is wrong before it is saved", () => {
+  let split = setPeopleCount(newSplit(), 5);
+  assert(peopleCount(split) === 5 && split.people.length === 4, "Five with you is four names.");
+  for (const name of ["Ramesh", "Anita", " ramesh ", "Farhan", "Leela"]) split = addPerson(split, name);
+  assert(split.people.map((person) => person.name).join() === "Ramesh,Anita,Farhan,Leela", `Each name once, got ${split.people.map((person) => person.name)}.`);
+
+  const five = readSplit(split, 5_000_00);
+  assert(five.problem === null && five.minePaise === 1_000_00 && five.sharedWith.every((share) => share.amountPaise === 1_000_00), `1,000 each, got ${JSON.stringify(five)}.`);
+
+  const out = setWithMe(split, false);
+  assert(peopleCount(out) === 5 && out.people.length === 5, "Without you it is still five, so there is one more to name.");
+  assert(readSplit(out, 5_000_00).minePaise === 0, "And none of it is yours.");
+  assert(readSplit(out, 5_000_00).problem?.includes("Name everyone"), "A row without a name cannot be saved.");
+  assert(setWithMe(out, true).people.length === 4, "Back in, you take the row nobody was named on.");
+  const fiveNamed = addPerson(out, "Kiran");
+  assert(setWithMe(fiveNamed, true).people.length === 5, "But nobody already named is dropped for you.");
+
+  const amount = (name: string, typed: string) => ({
+    ...split, people: split.people.map((person) => (person.name === name ? { ...person, amount: typed } : person))
+  });
+  const more = readSplit(amount("Anita", "2,000"), 5_000_00);
+  assert(more.minePaise === 750_00 && more.peoplePaise.join() === "75000,200000,75000,75000", `The rest share 3,000, got ${JSON.stringify(more)}.`);
+  assert(readSplit(amount("Anita", "6000"), 5_000_00).problem?.includes("more than the bill"), "Too much is refused.");
+  assert(readSplit(amount("Anita", "0"), 5_000_00).problem?.includes("Give Anita an amount"), "So is a share of nothing.");
+  assert(readSplit({ withMe: true, mine: "100", people: [{ key: 1, name: "Ramesh", amount: "200" }] }, 1_000_00).problem?.includes("not given to anyone"), "And money nobody has.");
+  assert(readSplit({ ...split, people: split.people.map((person) => ({ ...person, name: "Ramesh" })) }, 5_000_00).problem?.includes("twice"), "And one person twice.");
+});
+
+test("a saved split opens as it was: equal shares stay open, typed ones stay typed", () => {
+  const equal = splitFromBill({ amountPaise: 1_000_00, sharedWith: [{ name: "Anita", amountPaise: 333_33 }, { name: "Ramesh", amountPaise: 333_33 }] })!;
+  assert(equal.withMe && equal.mine === "" && equal.people.every((person) => person.amount === ""), `Equal shares are left open, got ${JSON.stringify(equal)}.`);
+  assert(readSplit(equal, 1_500_00).minePaise === 500_00, "So a corrected amount is shared out again.");
+  const typed = splitFromBill({ amountPaise: 1_000_00, sharedWith: [{ name: "Anita", amountPaise: 700_00 }] })!;
+  assert(typed.mine === "300.00" && typed.people[0].amount === "700.00", `Uneven ones are kept, got ${JSON.stringify(typed)}.`);
+  const others = splitFromBill({ amountPaise: 1_000_00, sharedWith: [{ name: "Anita", amountPaise: 1_000_00 }] })!;
+  assert(!others.withMe, "A bill all owed by others was not shared by you.");
+  assert(splitFromBill({ amountPaise: 1_000_00, sharedWith: [] }) === null, "A bill that was not split is not.");
+});
+
+test("Ask says what is left and which bills it is for, and the last group can be picked again", async () => {
+  const { pay, people, owing, repay, suffix, today } = await billFixture();
+  const [ramesh, anita, leela] = people("Ramesh", "Anita", "Leela");
+  const earlier = new Date(Date.parse(today) - 9 * 86_400_000).toISOString().slice(0, 10);
+  await pay(900_00, [{ name: ramesh, amountPaise: 300_00 }, { name: leela, amountPaise: 300_00 }], { date: earlier, merchant: "QA Cab" });
+  await pay(2_000_00, [{ name: ramesh, amountPaise: 1_000_00 }, { name: anita, amountPaise: 500_00 }]);
+  await repay((await owing(ramesh))[0].id, 200_00);
+
+  const message = askMessage((await owing(ramesh))[0]);
+  const lines = message.split("\n");
+  assert(lines[0].includes(ramesh) && lines[0].includes("₹1,100"), `It opens with who and how much, got "${lines[0]}".`);
+  assert(lines.length === 4 && lines[1].includes("QA Cab") && lines[1].includes("₹100 (left of ₹300)"), `The older bill first, and only what is left of it, got "${lines[1]}".`);
+  assert(lines[2].includes(`QA Party ${suffix}`) && lines[2].includes("₹1,000 (₹2,000 between 3)"), `Then the newer one in full, got "${lines[2]}".`);
+
+  const mine = (await services.listLentLoans()).filter((loan) => loan.name.endsWith(suffix));
+  assert(lastGroup(mine).sort().join() === [anita, ramesh].sort().join(), `The last bill's people, got ${lastGroup(mine)}.`);
+  assert(lastGroup([]).length === 0, "Nobody, when no bill was split yet.");
+});
+
+test("5,000 split between five takes 5,000 from the bank, counts 1,000 as spending, and four people owe 1,000", async () => {
+  const { pay, people, owing, balance, report, suffix, bank } = await billFixture();
+  const friends = people("Ramesh", "Anita", "Farhan", "Leela");
+  const { transaction } = await pay(5_000_00, friends.map((name) => ({ name, amountPaise: 1_000_00 })));
+
+  assert(await balance() === 95_000_00, `The whole bill leaves the bank, balance ${await balance()}.`);
+  const month = await report();
+  assert(month.totalSpendingPaise === 1_000_00 && month.totalOutflowPaise === 1_000_00, `Only the owner's 1,000 is spending, got ${month.totalSpendingPaise} and ${month.totalOutflowPaise}.`);
+  const dining = month.categories.find((item) => item.subcategoryId === "sub_dining_food");
+  assert(dining?.amountPaise === 1_000_00, `Dining should say 1,000, got ${dining?.amountPaise}.`);
+
+  assert(transaction?.amountPaise === 5_000_00 && transaction.sharedWith.length === 4, "The ledger keeps the bill whole and says who shares it.");
+  assert(transaction.status === "categorized" && transaction.subcategoryId === "sub_dining_food", "It stays filed where it was put.");
+  for (const name of friends) {
+    const [loan, ...more] = await owing(name);
+    assert(loan?.owedPaise === 1_000_00 && !more.length, `${name} should owe 1,000, got ${JSON.stringify(loan)}.`);
+    const [entry] = loan.entries;
+    assert(
+      entry.kind === "bill" && entry.transactionId === transaction.id && entry.title === `QA Party ${suffix}` && entry.billPaise === 5_000_00 && entry.people === 5,
+      `The loan should say which bill it came from, got ${JSON.stringify(entry)}.`
+    );
+  }
+
+  const ledger = await services.summarizeTransactions({ accountId: bank.id });
+  const filtered = await services.summarizeTransactions({ accountId: bank.id, subcategoryId: "sub_dining_food" });
+  assert(ledger.outflowPaise === 1_000_00, `Money out is the owner's share, as in Reports, got ${ledger.outflowPaise}.`);
+  assert(filtered.outflowPaise === 1_000_00, `Under Dining it is what Reports says was spent there, got ${filtered.outflowPaise}.`);
+  const found = await services.listTransactions({ search: friends[0] });
+  assert(found.length === 1 && found[0].id === transaction.id, "Searching a friend's name finds the bills they share.");
+});
+
+test("a second bill with the same person adds to the same total, however the name is typed", async () => {
+  const { pay, people, owing } = await billFixture();
+  const [ramesh, anita] = people("Ramesh", "Anita");
+  await pay(5_000_00, [{ name: ramesh, amountPaise: 1_000_00 }, { name: anita, amountPaise: 1_000_00 }]);
+  await pay(900_00, [{ name: `  ${ramesh.toUpperCase().replace(" ", "   ")} `, amountPaise: 450_00 }]);
+
+  const loans = await owing(ramesh);
+  assert(loans.length === 1, `One person, one total, got ${loans.length}.`);
+  assert(loans[0].owedPaise === 1_450_00 && loans[0].entries.length === 2, `He should owe 1,450 from two bills, got ${JSON.stringify(loans[0])}.`);
+  assert((await owing(anita))[0].owedPaise === 1_000_00, "Nobody else's total moves.");
+});
+
+test("a share is added to money already lent to that person, and a new bill reopens a settled total", async () => {
+  const { pay, people, owing, repay, bank, today, report } = await billFixture();
+  const [ravi] = people("Ravi");
+  const loan = await services.createLentLoan({ name: ravi, amountPaise: 10_000_00, lentOn: today, accountId: bank.id });
+  await pay(2_000_00, [{ name: ravi, amountPaise: 1_000_00 }]);
+  let [now] = await owing(ravi);
+  assert(now.id === loan.id && now.owedPaise === 11_000_00 && now.directPaise === 10_000_00, `The share joins the loan, got ${JSON.stringify(now)}.`);
+
+  await repay(loan.id, 11_000_00);
+  [now] = await owing(ravi);
+  assert(now.owedPaise === 0 && now.entries.every((entry) => entry.leftPaise === 0), "All of it came back.");
+  assert((await report()).totalInflowPaise === 0, "Being paid back is not income.");
+
+  await pay(600_00, [{ name: ravi, amountPaise: 300_00 }]);
+  [now] = await owing(ravi);
+  assert(now.id === loan.id && now.owedPaise === 300_00, `He owes only the new bill, got ${now.owedPaise}.`);
+});
+
+test("a repayment comes off the oldest bill first", async () => {
+  const { pay, people, owing, repay, today } = await billFixture();
+  const [leela] = people("Leela");
+  const earlier = new Date(Date.parse(today) - 20 * 86_400_000).toISOString().slice(0, 10);
+  await pay(2_000_00, [{ name: leela, amountPaise: 1_000_00 }]);
+  await pay(1_600_00, [{ name: leela, amountPaise: 800_00 }], { date: earlier });
+  await repay((await owing(leela))[0].id, 900_00);
+  const bills = (await owing(leela))[0].entries.filter((entry) => entry.kind === "bill");
+  assert(bills[0].date === today && bills[0].leftPaise === 900_00, `900 of the newer bill is left, got ${JSON.stringify(bills[0])}.`);
+  assert(bills[1].date === earlier && bills[1].leftPaise === 0, `The older one is settled, got ${JSON.stringify(bills[1])}.`);
+});
+
+test("paying for others only, all of it is owed and none of it is spending", async () => {
+  const { pay, people, owing, report, balance } = await billFixture();
+  const [a, b] = people("Anita", "Farhan");
+  await pay(3_000_00, [{ name: a, amountPaise: 1_500_00 }, { name: b, amountPaise: 1_500_00 }]);
+  assert((await report()).totalSpendingPaise === 0, `Nothing was spent, got ${(await report()).totalSpendingPaise}.`);
+  assert(await balance() === 97_000_00, "It still left the bank.");
+  assert((await owing(a))[0].entries[0].people === 2, "The owner is not counted among the people.");
+});
+
+test("editing a split bill moves what each person owes, and deleting it takes their shares away", async () => {
+  const { pay, people, owing, report } = await billFixture();
+  const [ramesh, anita, leela] = people("Ramesh", "Anita", "Leela");
+  const { transaction } = await pay(3_000_00, [{ name: ramesh, amountPaise: 1_000_00 }, { name: anita, amountPaise: 1_000_00 }]);
+  const id = transaction!.id;
+
+  await services.updateTransaction(id, { note: "Birthday" });
+  assert((await owing(ramesh))[0].owedPaise === 1_000_00 && (await report()).totalSpendingPaise === 1_000_00, "A note changes nothing owed.");
+
+  await services.updateTransaction(id, {
+    amountPaise: 4_000_00,
+    sharedWith: [{ name: ramesh, amountPaise: 1_500_00 }, { name: leela, amountPaise: 500_00 }]
+  });
+  assert((await owing(ramesh))[0].owedPaise === 1_500_00, "His share went up.");
+  assert((await owing(leela))[0].owedPaise === 500_00, "She was added.");
+  assert(!(await owing(anita)).length, "Somebody taken off the only bill they were on leaves Loans.");
+  assert((await report()).totalSpendingPaise === 2_000_00, `The owner's share is what is left, got ${(await report()).totalSpendingPaise}.`);
+  await assertRejectsWithMessage("a bill smaller than its shares", () => services.updateTransaction(id, { amountPaise: 1_000_00 }), "more than the bill");
+
+  await services.updateTransaction(id, { sharedWith: [] });
+  assert((await report()).totalSpendingPaise === 4_000_00 && !(await owing(ramesh)).length, "No longer split, all of it is spending and nobody owes.");
+
+  await services.updateTransaction(id, { sharedWith: [{ name: ramesh, amountPaise: 2_000_00 }] });
+  await services.deleteTransaction(id);
+  assert(!(await owing(ramesh)).length, "With the bill gone he owes nothing for it.");
+});
+
+test("a share somebody has paid back can't be taken away from under the repayment", async () => {
+  const { pay, people, owing, repay, balance } = await billFixture();
+  const [ramesh] = people("Ramesh");
+  const { transaction } = await pay(2_000_00, [{ name: ramesh, amountPaise: 1_000_00 }]);
+  await repay((await owing(ramesh))[0].id, 700_00);
+
+  await assertRejectsWithMessage("delete a repaid bill", () => services.deleteTransaction(transaction!.id), "already paid back");
+  await assertRejectsWithMessage("stop splitting a repaid bill", () => services.updateTransaction(transaction!.id, { sharedWith: [] }), "already paid back");
+  await assertRejectsWithMessage("share below what came back", () => services.updateTransaction(transaction!.id, { sharedWith: [{ name: ramesh, amountPaise: 500_00 }] }), "already paid back");
+  assert((await owing(ramesh))[0].owedPaise === 300_00 && await balance() === 98_700_00, "Nothing moved when it was refused.");
+  await services.updateTransaction(transaction!.id, { sharedWith: [{ name: ramesh, amountPaise: 700_00 }] });
+  assert((await owing(ramesh))[0].owedPaise === 0, "Down to what came back is allowed.");
+});
+
+test("deleting or renaming a person leaves the bills they shared as they were", async () => {
+  const { pay, people, owing, report } = await billFixture();
+  const [ramesh, anita] = people("Ramesh", "Anita");
+  const { transaction } = await pay(3_000_00, [{ name: ramesh, amountPaise: 1_000_00 }, { name: anita, amountPaise: 1_000_00 }]);
+  await services.updateLentLoan((await owing(ramesh))[0].id, { name: `${ramesh} K` });
+  let bill = await services.getTransaction(transaction!.id);
+  assert(bill?.sharedWith.some((share) => share.name === `${ramesh} K`), `The bill says the new name, got ${JSON.stringify(bill?.sharedWith)}.`);
+
+  await services.deleteLentLoan((await owing(`${ramesh} K`))[0].id);
+  bill = await services.getTransaction(transaction!.id);
+  assert(bill?.sharedWith.length === 2 && (await report()).totalSpendingPaise === 1_000_00, "His share was never the owner's spending, and still is not.");
+  await services.updateTransaction(transaction!.id, { note: "After" });
+  assert(!(await owing(`${ramesh} K`)).length, "Editing the bill does not bring back a person who was deleted.");
+});
+
+test("two people on one bill can't be given the same name", async () => {
+  const { pay, people, owing } = await billFixture();
+  const [ramu, ramesh, leela] = people("Ramu", "Ramesh", "Leela");
+  const { transaction } = await pay(3_000_00, [{ name: ramu, amountPaise: 1_000_00 }, { name: ramesh, amountPaise: 1_000_00 }]);
+  const ramuCard = (await owing(ramu))[0].id;
+  const typed = `  ${ramesh.toUpperCase().replace(" ", "  ")} `;
+  await assertRejectsWithMessage("a name already on that bill", () => services.updateLentLoan(ramuCard, { name: typed }), "share a bill");
+  assert((await owing(ramu)).length === 1, "The name is left as it was.");
+
+  /* Still on the bill, though no longer in Loans. */
+  await services.deleteLentLoan((await owing(ramesh))[0].id);
+  await assertRejectsWithMessage("the name of somebody taken off Loans", () => services.updateLentLoan(ramuCard, { name: ramesh }), "share a bill");
+
+  await services.updateLentLoan(ramuCard, { name: ramu.toUpperCase() });
+  await services.updateLentLoan(ramuCard, { name: leela });
+  await services.updateTransaction(transaction!.id, { note: "Still editable" });
+  const saved = await services.getTransaction(transaction!.id);
+  assert(saved?.note === "Still editable" && saved.sharedWith.some((share) => share.name === leela), "Any other name is fine, and the bill can be edited.");
+});
+
+test("somebody taken off Loans is back once their share of a bill changes", async () => {
+  const { pay, people, owing } = await billFixture();
+  const [ravi, anita] = people("Ravi", "Anita");
+  const { transaction } = await pay(3_000_00, [{ name: ravi, amountPaise: 1_000_00 }, { name: anita, amountPaise: 500_00 }]);
+  await services.deleteLentLoan((await owing(ravi))[0].id);
+  await services.updateTransaction(transaction!.id, { sharedWith: [{ name: ravi, amountPaise: 1_000_00 }, { name: anita, amountPaise: 700_00 }] });
+  assert(!(await owing(ravi)).length, "Anita's share changing does not bring Ravi back.");
+
+  await services.updateTransaction(transaction!.id, { sharedWith: [{ name: ravi, amountPaise: 1_500_00 }, { name: anita, amountPaise: 700_00 }] });
+  const back = await owing(ravi);
+  assert(back.length === 1 && back[0].owedPaise === 1_500_00 && back[0].entries.length === 1, `His own does, with all of it: ${JSON.stringify(back)}`);
+  await services.updateTransaction(transaction!.id, { sharedWith: [{ name: anita, amountPaise: 700_00 }] });
+  assert(!(await owing(ravi)).length, "And off the bill, he owes nothing again.");
+});
+
+test("a split that does not add up, or names nobody, is refused", async () => {
+  const { pay, people, bank, today } = await billFixture();
+  const [ramesh] = people("Ramesh");
+  await assertRejectsWithMessage("shares past the bill", () => pay(1_000_00, [{ name: ramesh, amountPaise: 1_000_01 }]), "more than the bill");
+  await assertRejectsWithMessage("one person twice", () => pay(1_000_00, [{ name: ramesh, amountPaise: 100_00 }, { name: ramesh.toLowerCase(), amountPaise: 100_00 }]), "twice");
+  await assertRejectsWithMessage("no name", () => pay(1_000_00, [{ name: "  ", amountPaise: 100_00 }]), "two letters");
+  await assertRejects("a share of nothing", () => pay(1_000_00, [{ name: ramesh, amountPaise: 0 }]));
+  await assertRejectsWithMessage("income split", () => services.createTransaction({
+    date: today, accountId: bank.id, method: "upi", typeId: "type_income", subcategoryId: "sub_other_income",
+    amountPaise: 1_000_00, direction: "inflow", kind: "income", sharedWith: [{ name: ramesh, amountPaise: 500_00 }]
+  }), "Only an expense");
+  await assertRejectsWithMessage("SubTypes and people at once", () => pay(1_000_00, [{ name: ramesh, amountPaise: 500_00 }], {
+    subcategoryId: undefined, splits: [{ subcategoryId: "sub_dining_food", amountPaise: 600_00 }, { subcategoryId: "sub_groceries", amountPaise: 400_00 }]
+  }), "between SubTypes");
+
+  const refund = (linkedTransactionId: string) => services.createTransaction({
+    date: today, accountId: bank.id, method: "upi", typeId: "type_refund", amountPaise: 100_00, direction: "inflow", kind: "refund", linkedTransactionId
+  });
+  const split = await pay(1_000_00, [{ name: ramesh, amountPaise: 500_00 }]);
+  await assertRejectsWithMessage("refund of a split bill", () => refund(split.transaction!.id), "lower the amount");
+  const plain = await pay(1_000_00, []);
+  await refund(plain.transaction!.id);
+  await assertRejectsWithMessage("split after a refund", () => services.updateTransaction(plain.transaction!.id, { sharedWith: [{ name: ramesh, amountPaise: 500_00 }] }), "has a refund");
+});
+
+test("the printed list of every transaction says what was yours of a bill that was split", async () => {
+  const { getMonthlyStatement } = await import("../server/statement.ts");
+  await withScratchPerson("split-appendix", async () => {
+    const bank = await services.createAccount({ name: "Print Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    await scratchSpend(bank.id, "2026-04-02", "sub_groceries", 300, "Shop");
+    await services.createTransaction({
+      date: "2026-04-03", accountId: bank.id, method: "upi", merchant: "Dinner", typeId: "type_expense", subcategoryId: "sub_dining_food",
+      amountPaise: 5_000_00, direction: "outflow", kind: "expense", sharedWith: [{ name: "Ravi", amountPaise: 4_000_00 }]
+    });
+    const rows = (await getMonthlyStatement("2026-04", { today: "2026-05-20", appendix: true })).transactions ?? [];
+    assert(
+      JSON.stringify(rows.map((row) => [row.label, row.amountPaise, row.ownSharePaise])) ===
+        JSON.stringify([["Shop", 300_00, null], ["Dinner", 5_000_00, 1_000_00]]),
+      `The bill in full, and your part of it: ${JSON.stringify(rows)}`
+    );
+  });
+});
+
+test("a trip and a month's biggest payments count only the owner's share of a bill", async () => {
+  const { pay, people, suffix, today } = await billFixture();
+  const [ramesh] = people("Ramesh");
+  const trip = await services.createVacation({ name: `QA Split Trip ${suffix}`, startDate: today, endDate: today });
+  await pay(90_00_000_00, [{ name: ramesh, amountPaise: 60_00_000_00 }], { vacationId: trip.id });
+  const spent = (await services.listVacations()).find((item) => item.id === trip.id)!;
+  assert(spent.totalSpentPaise === 30_00_000_00, `The trip cost the owner 30 lakh, got ${spent.totalSpentPaise}.`);
+  assert(spent.breakdown.reduce((sum, item) => sum + item.amountPaise, 0) === 30_00_000_00, "And its breakdown adds up to the same.");
+  const { getMonthlyStatement } = await import("../server/statement.ts");
+  const statement = await getMonthlyStatement(today.slice(0, 7), { today });
+  const line = statement.spending.biggest.find((item) => item.label === `QA Party ${suffix}`);
+  assert(line?.amountPaise === 30_00_000_00, `The report's biggest payment is the owner's share, got ${line?.amountPaise}.`);
+
+  // Nobody else pays in crores here, so this bill is the year's biggest until it is taken out again.
+  const bill = await pay(9_000_00_00_000_00, [{ name: ramesh, amountPaise: 4_000_00_00_000_00 }]);
+  const { getYearInReview } = await import("../server/engagement.ts");
+  const year = await getYearInReview(today.slice(0, 4), today);
+  await services.deleteTransaction(bill.transaction!.id);
+  assert(year.biggest?.amountPaise === 5_000_00_00_000_00, `So is the year's, got ${year.biggest?.amountPaise}.`);
+});
+
+// ---------------------------------------------------------------------------
 // One person's money stays one person's. The application cannot create a second
 // user yet, so these plant one directly and then ask the app for their rows.
 // ---------------------------------------------------------------------------
@@ -5148,6 +5654,17 @@ async function plantSecondPerson() {
      VALUES (?, ?, ?, 'subcategory', ?, 1234500)`
   ).run(rows.budget, other, month, rows.subcategory));
 
+  rows.lentLoan = id();
+  (await db.prepare(
+    "INSERT INTO lent_loans (id, user_id, name, amount_paise, lent_on) VALUES (?, ?, 'Someone Else Friend', 0, ?)"
+  ).run(rows.lentLoan, other, today));
+
+  rows.billShare = id();
+  (await db.prepare(
+    `INSERT INTO bill_shares (id, user_id, transaction_id, lent_loan_id, name, amount_paise)
+     VALUES (?, ?, ?, ?, 'Someone Else Friend', 1234500)`
+  ).run(rows.billShare, other, rows.transaction, rows.lentLoan));
+
   (await db.prepare("INSERT INTO user_settings (user_id, key, value) VALUES (?, 'profile_name', 'Someone Else')").run(other));
 
   return { other, rows, month };
@@ -5191,6 +5708,7 @@ test("nothing in the app shows a second person's rows", async () => {
       ["profile", await services.getProfile()],
       ["accounts", await services.listAccounts(true)],
       ["loans", await services.listLoans(true)],
+      ["lent loans", await services.listLentLoans()],
       ["subscriptions", await services.listAutopaySubscriptions(true)],
       ["investments", await services.listInvestments()],
       ["vacations", await services.listVacations(true)],
@@ -5231,7 +5749,7 @@ test("nothing in the app changes a second person's rows", async () => {
     for (const table of [
       "accounts", "category_types", "subcategories", "entry_batches", "transactions",
       "transaction_splits", "loans", "loan_payments", "autopay_subscriptions", "investments",
-      "vacations", "budget_lines", "user_settings"
+      "vacations", "budget_lines", "user_settings", "lent_loans", "bill_shares"
     ]) {
       total += ((await dbModule.db
         .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`)
@@ -5242,13 +5760,15 @@ test("nothing in the app changes a second person's rows", async () => {
 
   try {
     const before = await countTheirs();
-    assert(before >= 13, `Only ${before} rows were planted, too few to be a real test.`);
+    assert(before >= 15, `Only ${before} rows were planted, too few to be a real test.`);
 
     const attempts: Array<[string, () => unknown]> = [
       ["rename their account", async () => await services.updateAccount(rows.account, { name: "taken" })],
       ["delete their account", async () => await services.deleteAccount(rows.account)],
       ["rename their loan", async () => await services.updateLoan(rows.loan, { name: "taken" })],
       ["archive their loan", async () => await services.archiveLoan(rows.loan)],
+      ["rename the friend who owes them", async () => await services.updateLentLoan(rows.lentLoan, { name: "taken" })],
+      ["delete the friend who owes them", async () => await services.deleteLentLoan(rows.lentLoan)],
       ["rename their subscription", async () => await services.updateAutopaySubscription(rows.subscription, { name: "taken" })],
       ["delete their subscription", async () => await services.deleteAutopaySubscription(rows.subscription)],
       ["rename their holding", async () => await services.updateInvestment(rows.investment, { name: "taken" })],
@@ -5319,7 +5839,7 @@ test("finance_app sees only its own person's rows on every table, the newer ones
       const theirs = async (table: string) =>
         Number(((await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).get(other)) as { n: number }).n);
       const counts: Record<string, number> = {};
-      for (const table of ["lent_loans", "insurance_policies", "budget_lines", "accounts"]) counts[table] = await theirs(table);
+      for (const table of ["lent_loans", "bill_shares", "insurance_policies", "budget_lines", "accounts"]) counts[table] = await theirs(table);
       counts.failures = Number(((await db.prepare("SELECT COUNT(*) AS n FROM sign_in_failures").get()) as { n: number }).n);
       counts.otherUser = Number(((await db.prepare("SELECT COUNT(*) AS n FROM users WHERE id = ?").get(other)) as { n: number }).n);
       // The positive control: with no policy at all these would also read zero, so the person's
@@ -5403,6 +5923,21 @@ test("nothing new can be attached to a second person's rows", async () => {
         monthlyEmiPaise: 10000
       })
     );
+  } finally {
+    await removeSecondPerson(other);
+  }
+});
+
+test("splitting a bill with a name a second person also has keeps the two apart", async () => {
+  const { other, rows } = await plantSecondPerson();
+  try {
+    const { pay, owing } = await billFixture();
+    const bill = await pay(1_000_00, [{ name: "Someone Else Friend", amountPaise: 400_00 }]);
+    const [mine, ...more] = await owing("Someone Else Friend");
+    assert(more.length === 0 && mine.id !== rows.lentLoan && mine.owedPaise === 400_00, `One friend of the owner's own, owing 400, got ${JSON.stringify([mine, ...more])}.`);
+    await services.deleteTransaction(bill.transaction!.id);
+    const theirs = (await dbModule.db.prepare("SELECT lent_loan_id, amount_paise FROM bill_shares WHERE user_id = ?").all(other)) as Array<{ lent_loan_id: string; amount_paise: number }>;
+    assert(theirs.length === 1 && theirs[0].lent_loan_id === rows.lentLoan && Number(theirs[0].amount_paise) === 1234500, "The other person's share is where it was.");
   } finally {
     await removeSecondPerson(other);
   }
@@ -5666,13 +6201,13 @@ test("a card payment that settled an EMI reads as one row with one total", async
     `The payment should say 5,000 of it went to EMIs, it says ${listed?.cardEmiPaise}.`
   );
 
-  // The totals read the same filters, so they must count the same rows: 25,000 of shopping plus
-  // the 30,000 bill, and not the 5,000 charge a second time.
+  // The totals read the same filters, so they must count the same rows. The 25,000 of shopping
+  // counted when it was bought, so of the 30,000 bill only the 5,000 instalment is new money out.
   const totals = await services.summarizeTransactions({ ...july, accountId: bank.id });
   assert(totals.count === 1, `The bank's July should hold one row, not ${totals.count}.`);
   assert(
-    totals.outflowPaise === 30_000_00,
-    `The bank's July outflow should be the payment alone, got ${totals.outflowPaise}.`
+    totals.outflowPaise === 5_000_00,
+    `The bank's July outflow should be the instalment in the bill, got ${totals.outflowPaise}.`
   );
   const cardTotals = await services.summarizeTransactions({ ...july, accountId: card.id });
   assert(
@@ -5939,6 +6474,14 @@ test("the month calendars place each day where the server would", async () => {
   assert(cal.loanCalendar([loan({ outstandingPaise: 0 })], "2026-03", "2026-03-20", [], "loan").size === 0, "A paid-off loan asks for nothing more.");
   const card = cal.loanCalendar([loan({ accountId: "c", accountName: "HDFC Millennia", emiDueDay: 31 })], "2026-04", "2026-05-02", [], "card-emi").get(30)?.[0];
   assert(card?.status === "done" && card.detail === "On the HDFC Millennia bill", "A card EMI's past day is billed to the card, on the 30th in April.");
+
+  /* A price that has changed since does not rewrite what was paid at the time. */
+  assert(cal.autopayCalendar([sub({ amountPaise: 799_00 })], "2026-03", "2026-04-02", paid).get(31)?.[0]?.amountPaise === 649_00, "A taken debit shows what was taken, not today's price.");
+  assert(cal.autopayCalendar([sub({ amountPaise: 799_00 })], "2026-04", "2026-04-02", paid).get(30)?.[0]?.amountPaise === 799_00, "A debit still to come shows today's price.");
+  assert(cal.loanCalendar([loan({ monthlyEmiPaise: 30_000_00 })], "2026-03", "2026-03-20", emiPaid, "loan").get(5)?.[0]?.amountPaise === 27_770_00, "A paid EMI shows what was paid.");
+  /* A card EMI is paid inside its card's bill, so the payment's amount is the whole bill's. */
+  const billPaid = [{ date: "2026-03-20", loanId: "l", subscriptionId: null, amountPaise: 40_000_00 }];
+  assert(cal.loanCalendar([loan({ accountId: "c", accountName: "HDFC Millennia" })], "2026-03", "2026-03-21", billPaid, "card-emi").get(5)?.[0]?.amountPaise === 27_770_00, "A card EMI shows its own instalment, not the bill.");
 
   /* The worst status wins a shared day; spending is shaded by rank. */
   assert(cal.dayStatus([{ status: "done" }, { status: "missing" }, { status: "due" }] as never) === "missing", "Missing outranks due and done.");
@@ -8392,6 +8935,21 @@ test("an import walks only rows that hold something, and skips what is already r
   assert(again.insertedCount === 0 && again.skippedDuplicateCount === 1, "The same row imported twice should be skipped as already recorded.");
 });
 
+test("an import refuses a date that is not on the calendar, and saves nothing", async () => {
+  const { workbook, sheet } = importSheet();
+  const bankName = `QA Odd Dates Bank ${Date.now().toString().slice(-6)}`;
+  for (const date of ["2026-07-14", "2026-13-45", "2026-02-30"]) {
+    sheet.addRow([date, bankName, "Bank account", "Food", "Expense", "Groceries", "UPI", "10", `dated ${date}`]);
+  }
+  const result = await services.importTransactionsWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));
+  assert(
+    JSON.stringify(result.errors.map((error) => error.row)) === "[3,4]",
+    `Rows 3 and 4 should be refused, got ${JSON.stringify(result.errors)}.`
+  );
+  assert(result.insertedCount === 0, `Nothing should be saved, saved ${result.insertedCount}.`);
+  assert(!(await services.listAccounts(true)).some((account) => account.name === bankName), "A refused import created an account.");
+});
+
 test("a failed inner transaction takes back only its own work, not the outer one's", async () => {
   const key = `qa_savepoint_${Date.now()}`;
   await dbModule.transaction(async () => {
@@ -8673,6 +9231,46 @@ test("the monthly report adds up, leaves transfers out and states what stood out
   }
 });
 
+test("the monthly report averages only the months since recording began, and says how many holdings it leaves off", async () => {
+  const { getMonthlyStatement } = await import("../server/statement.ts");
+  await withScratchPerson("report-start", async () => {
+    const bank = await services.createAccount({ name: "Start Bank", type: "bank", startingBalancePaise: 10_00_000_00 });
+    const rent = (month: string, amountPaise = 22_000_00) =>
+      services.createTransaction({
+        date: `${month}-03`, accountId: bank.id, method: "bank_transfer", merchant: "Landlord", typeId: "type_expense",
+        subcategoryId: "sub_rent", amountPaise, direction: "outflow", kind: "expense"
+      } as Parameters<typeof services.createTransaction>[0]);
+    await rent("2026-01");
+    await rent("2026-02");
+    await rent("2026-03");
+    await rent("2026-05", 30_000_00);
+    const report = (month: string) => getMonthlyStatement(month, { today: "2026-06-20" });
+
+    const march = await report("2026-03");
+    assert(march.glance.averageMonths === 2, `Two months came before March, averaged ${march.glance.averageMonths}.`);
+    assert(march.glance.averageOutflowPaise === 22_000_00, `The same rent each month averages to itself, got ${march.glance.averageOutflowPaise}.`);
+    assert(march.spending.categories[0]?.averagePaise === 22_000_00, `So does its SubType: ${JSON.stringify(march.spending.categories)}.`);
+    assert(!march.standouts.some((line) => /biggest change/.test(line.lead)), `The same rent is not a change: ${JSON.stringify(march.standouts)}.`);
+
+    /* A month with nothing in it, once recording has begun, still counts as one. */
+    const may = await report("2026-05");
+    assert(may.glance.averageMonths === 3 && may.glance.averageOutflowPaise === Math.round(44_000_00 / 3), `April counts as zero: ${JSON.stringify(may.glance)}.`);
+
+    const february = await report("2026-02");
+    assert(february.glance.averageMonths === 1 && february.glance.averageOutflowPaise === 22_000_00, `One month is its own average: ${JSON.stringify(february.glance)}.`);
+    const first = await report("2026-01");
+    assert(first.glance.averageMonths === 0 && first.glance.averageOutflowPaise === null, "The first month has nothing to compare with.");
+
+    for (let index = 1; index <= 8; index += 1) {
+      await services.createInvestment({
+        name: `Plot ${index}`, type: "land", investedPaise: index * 1_00_000_00, currentValuePaise: index * 1_00_000_00, investedOn: "2026-01-01"
+      } as Parameters<typeof services.createInvestment>[0]);
+    }
+    const { own } = await report("2026-05");
+    assert(own.holdings.length === 6 && own.holdingCount === 8, `Six of eight are listed: ${own.holdings.length} of ${own.holdingCount}.`);
+  });
+});
+
 test("an account and an AutoPay keep a chosen logo, and refuse one the app does not have", async () => {
   const suffix = Date.now().toString().slice(-5);
   const account = await services.createAccount({ name: `QA Logo ${suffix}`, type: "bank", startingBalancePaise: 0, logo: "kotak" });
@@ -8780,6 +9378,13 @@ test("the bell rings for a budget that is over or on course to go over", async (
     const heading = items.find((item) => item.label === "Shopping is on course to go over");
     assert(heading?.tone === "warning" && heading.detail.includes("₹9,500 of ₹10,000"), `The heading-over line: ${JSON.stringify(heading)}`);
     assert(items[0] === over, "Worst first: the overspend leads the list.");
+    /* In the first days of a month nothing is forecast, so it must not say where the line is heading. */
+    const early = attentionItems({ ...quietAttention, budget: (await engagement.getNudges("2026-04-02")).budget, today: "2026-04-02" });
+    const nearly = early.find((item) => item.label.startsWith("Shopping"));
+    assert(
+      nearly?.label === "Shopping has nearly used its budget" && !nearly.detail.includes("heading"),
+      `No forecast, no "on course": ${JSON.stringify(nearly)}`
+    );
 
     /* Next month nothing is over, and the bell is quiet about budgets. */
     const may = await engagement.getNudges("2026-05-20");
@@ -9980,6 +10585,495 @@ test("the browser may use the microphone on this site's own pages and nowhere el
   const policy = security.securityHeaders["permissions-policy"];
   assert(policy.includes("microphone=(self)"), `The page can ask for the microphone: ${policy}`);
   assert(policy.includes("camera=()") && policy.includes("geolocation=()"), `And nothing else is opened: ${policy}`);
+});
+
+/* ---------- goal priority, pausing, 18K gold, a net worth below zero ---------- */
+
+test("goals are ranked 1, 2, 3 with no number used twice or left out", async () => {
+  const goals = await import("../server/goals.ts");
+  await withScratchPerson("goal-priority", async () => {
+    const ranked = async () => (await goals.listGoals()).map((goal) => `${goal.priority ?? "-"} ${goal.name}`).join();
+    const trip = await goals.createGoal({ name: "Trip", targetPaise: 1_000_00 });
+    /* As a goal saved before there was a ranking: no place of its own, and older than the rest. */
+    await dbModule.db.prepare("UPDATE savings_goals SET created_at = '2026-01-01 09:00:00' WHERE id = ? AND user_id = ?").run(trip.id, dbModule.currentUserId());
+    const laptop = await goals.createGoal({ name: "Laptop", targetPaise: 1_000_00, savedPaise: 100_00 });
+    assert(trip.priority === 1 && laptop.priority === 2, `A goal nobody placed goes last: ${await ranked()}`);
+
+    const fund = await goals.createGoal({ name: "Fund", targetPaise: 1_000_00, priority: 1 });
+    assert(fund.priority === 1, "A new goal can go straight to the top.");
+    assert((await ranked()) === "1 Fund,2 Trip,3 Laptop", `And the rest move down one: ${await ranked()}`);
+
+    await goals.updateGoal(fund.id, { priority: 3 });
+    assert((await ranked()) === "1 Trip,2 Laptop,3 Fund", `Moved down, the rest close up: ${await ranked()}`);
+    await goals.updateGoal(laptop.id, { priority: 1 });
+    assert((await ranked()) === "1 Laptop,2 Trip,3 Fund", `Moved up: ${await ranked()}`);
+    await goals.updateGoal(fund.id, { name: "Rainy day" });
+    assert((await ranked()) === "1 Laptop,2 Trip,3 Rainy day", `Another edit leaves the places alone: ${await ranked()}`);
+    await goals.updateGoal(trip.id, { priority: 50 });
+    assert((await ranked()) === "1 Laptop,2 Rainy day,3 Trip", `A number past the end is the last place: ${await ranked()}`);
+
+    await goals.updateGoal(laptop.id, { savedPaise: 1_000_00 });
+    assert((await ranked()) === "1 Rainy day,2 Trip,- Laptop", `A goal reached hands its number on: ${await ranked()}`);
+    await goals.deleteGoal(fund.id);
+    assert((await ranked()) === "1 Trip,- Laptop", `So does one removed: ${await ranked()}`);
+    await assertRejects("a priority of nought", () => goals.createGoal({ name: "Boat", targetPaise: 1_000_00, priority: 0 }));
+  });
+});
+
+test("a paused AutoPay takes nothing, and starting again never makes up what was skipped", async () => {
+  const statementModule = await import("../server/statement.ts");
+  await withScratchPerson("autopay-pause", async () => {
+    const db = dbModule.db;
+    const bank = await services.createAccount({ name: "Pause Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    const stream = await services.createAutopaySubscription({
+      name: "Pause Stream", amountPaise: 500_00, startDate: "2021-01-05", endDate: "2035-01-05", cadence: "monthly"
+    });
+    /* Given its bank back in January 2021, so the months below are ones it would have taken. */
+    await db.prepare("UPDATE autopay_subscriptions SET account_id = ?, debited_through = '2021-01-01' WHERE id = ? AND user_id = ?").run(bank.id, stream.id, dbModule.currentUserId());
+    const taken = async () => (await services.listTransactions({ accountId: bank.id })).map((row) => row.date).sort().join();
+    await services.catchUpAutopayDebits("2021-01-10");
+    assert((await taken()) === "2021-01-05", `January is taken as usual: ${await taken()}`);
+
+    const pauseInDb = (from: string | null, until: string | null) =>
+      db.prepare("UPDATE autopay_subscriptions SET paused_from = ?, paused_until = ? WHERE id = ? AND user_id = ?").run(from, until, stream.id, dbModule.currentUserId());
+    const due = async (today: string) => (await services.getUpcomingPayments(14, today)).items.find((item) => item.id === stream.id)?.dueDate;
+
+    /* Paused with no day to start again. */
+    await pauseInDb("2021-01-20", null);
+    await services.catchUpAutopayDebits("2021-03-10");
+    assert((await taken()) === "2021-01-05", `Nothing leaves while it is paused: ${await taken()}`);
+    assert((await due("2021-03-01")) === undefined, "A paused AutoPay is not an upcoming payment.");
+
+    /* Starting again on 1 April: February and March stay skipped, April and May are taken. */
+    await pauseInDb("2021-01-20", "2021-04-01");
+    assert((await due("2021-02-27")) === undefined, "A day inside the pause is not upcoming.");
+    assert((await due("2021-03-28")) === "2021-04-05", `The first one after it is: ${await due("2021-03-28")}`);
+    const names = async (month: string, today: string) =>
+      (await statementModule.getMonthlyStatement(month, { today })).upcoming?.items.map((item) => `${item.name} ${item.date}`).join() ?? "";
+    assert(!(await names("2021-01", "2021-01-25")).includes("Pause Stream"), "The monthly report does not expect a skipped debit.");
+    assert((await names("2021-03", "2021-03-25")).includes("Pause Stream 2021-04-05"), `But expects the next real one: ${await names("2021-03", "2021-03-25")}`);
+    await services.catchUpAutopayDebits("2021-05-10");
+    assert((await taken()) === "2021-01-05,2021-04-05,2021-05-05", `Skipped months are never made up: ${await taken()}`);
+  });
+});
+
+test("pausing and resuming an AutoPay from the page", async () => {
+  await withScratchPerson("autopay-resume", async () => {
+    const today = currentIsoDateForTests();
+    const bank = await services.createAccount({ name: "Resume Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    const made = await services.createAutopaySubscription({
+      name: "Resume Stream", amountPaise: 500_00, startDate: today, endDate: addYearsForTests(today, 3), cadence: "monthly", accountId: bank.id
+    });
+    assert(made.pausedFrom === null && made.pausedUntil === null, "A new AutoPay is not paused.");
+
+    const nextYear = addYearsForTests(today, 1);
+    const paused = await services.updateAutopaySubscription(made.id, { pause: { until: nextYear } });
+    assert(paused.pausedFrom === today && paused.pausedUntil === nextYear, `Paused from today until the day given: ${JSON.stringify(paused)}`);
+    const renamed = await services.updateAutopaySubscription(made.id, { name: "Resume Music" });
+    assert(renamed.pausedFrom === today && renamed.pausedUntil === nextYear, "Editing something else leaves the pause alone.");
+    await assertRejectsWithMessage("starting again today", () => services.updateAutopaySubscription(made.id, { pause: { until: today } }), "after today");
+
+    /* Paused a year ago, resumed today, then paused and resumed again the same day: the skipped
+       year must not come back, whichever pause is the last one remembered. */
+    const count = async () => (await services.listTransactions({ accountId: bank.id })).length;
+    const before = await count();
+    await dbModule.db
+      .prepare("UPDATE autopay_subscriptions SET start_date = ?, debited_through = ?, paused_from = ?, paused_until = NULL WHERE id = ? AND user_id = ?")
+      .run(addYearsForTests(today, -1), addYearsForTests(today, -1), addYearsForTests(today, -1), made.id, dbModule.currentUserId());
+    const resumed = await services.updateAutopaySubscription(made.id, { pause: null });
+    assert(resumed.pausedFrom === addYearsForTests(today, -1) && resumed.pausedUntil === today, `The pause is remembered, so its days still read as skipped: ${JSON.stringify([resumed.pausedFrom, resumed.pausedUntil])}`);
+    assert((await count()) === before, "A year of skipped payments is not taken at once.");
+    await services.updateAutopaySubscription(made.id, { pause: { until: null } });
+    const again = await services.updateAutopaySubscription(made.id, { pause: null });
+    await services.catchUpAutopayDebits();
+    assert(again.pausedUntil === today && (await count()) === before, `Nor after a second pause: ${await count()} against ${before}`);
+    assert(JSON.stringify(await services.updateAutopaySubscription(made.id, { pause: null })) === JSON.stringify(again), "Resuming one that is not paused changes nothing.");
+  });
+});
+
+test("a payment owed before a pause stays owed, and every pause keeps the days it skipped", async () => {
+  await withScratchPerson("pause-owed", async () => {
+    const { autopayCalendar } = await import("../src/calendar.ts");
+    const me = dbModule.currentUserId();
+    const bank = await services.createAccount({ name: "Owed Bank", type: "bank", startingBalancePaise: 100_00 });
+    const stream = await services.createAutopaySubscription({
+      name: "Owed Stream", amountPaise: 500_00, startDate: "2021-01-05", endDate: "2035-01-05", cadence: "monthly"
+    });
+    const fund = await services.createInvestment({
+      type: "mutual_funds", name: "Owed Fund", investedPaise: 1_000_00, currentValuePaise: 1_000_00, purchaseDate: "2021-01-05"
+    });
+    await dbModule.db
+      .prepare("UPDATE autopay_subscriptions SET account_id = ?, debited_through = '2021-01-01', paused_from = '2021-01-10', paused_until = '2021-03-01' WHERE id = ? AND user_id = ?")
+      .run(bank.id, stream.id, me);
+    await dbModule.db
+      .prepare(`UPDATE investments SET sip_amount_paise = 30000, sip_day = 6, sip_account_id = ?, sip_through = '2021-01-01', sip_paused_from = '2021-01-10', sip_paused_until = '2021-03-01' WHERE id = ? AND user_id = ?`)
+      .run(bank.id, fund.id, me);
+    const run = async (today: string) => (await services.catchUpAutopayDebits(today), await services.catchUpSipInstalments(today));
+    const taken = async () => (await services.listTransactions({ accountId: bank.id })).filter((row) => row.direction === "outflow").map((row) => row.date).sort().join();
+    const owed = async (today: string) =>
+      (await services.getUpcomingPayments(14, today)).items.filter((item) => item.notCoveredBy).map((item) => item.dueDate).sort().join();
+
+    await run("2021-02-10");
+    assert((await taken()) === "" && (await owed("2021-02-10")) === "2021-01-05,2021-01-06", `Short of money before the pause, both are still owed during it: ${await owed("2021-02-10")}`);
+    await scratchIncome(bank.id, "2021-02-15", 50_000);
+    await run("2021-02-20");
+    assert((await taken()) === "2021-01-05,2021-01-06", `They go out once the bank can cover them: ${await taken()}`);
+    await run("2021-03-10");
+    assert((await taken()) === "2021-01-05,2021-01-06,2021-03-05,2021-03-06", `And only February, inside the pause, is skipped: ${await taken()}`);
+
+    /* Paused again today: the first pause is still known, by the engine and by the calendar. */
+    await dbModule.db.prepare("UPDATE autopay_subscriptions SET debited_through = '2021-01-05' WHERE id = ? AND user_id = ?").run(stream.id, me);
+    await dbModule.db.prepare("UPDATE investments SET sip_through = '2021-01-06' WHERE id = ? AND user_id = ?").run(fund.id, me);
+    const again = await services.updateAutopaySubscription(stream.id, { pause: { until: null } });
+    await services.updateInvestment(fund.id, { pause: { until: null } });
+    await run("2021-03-10");
+    assert(!(await taken()).includes("2021-02"), `A second pause does not bring February back: ${await taken()}`);
+    const february = autopayCalendar([again as never], "2021-02", currentIsoDateForTests(), []);
+    assert(february.size === 0, "Nor does the calendar say February was missed.");
+  });
+});
+
+test("a paused SIP skips its instalments and starts again on its own", async () => {
+  await withScratchPerson("sip-pause", async () => {
+    const today = currentIsoDateForTests();
+    const bank = await services.createAccount({ name: "SIP Pause Bank", type: "bank", startingBalancePaise: 50_000_00 });
+    const fund = await services.createInvestment({
+      type: "mutual_funds", name: "Pause Fund", investedPaise: 1_000_00, currentValuePaise: 1_000_00, purchaseDate: "2021-01-05"
+    });
+    const inDb = (set: string) => dbModule.db.prepare(`UPDATE investments SET ${set} WHERE id = ? AND user_id = ?`).run(fund.id, dbModule.currentUserId());
+    await inDb(`sip_amount_paise = 50000, sip_day = 5, sip_account_id = '${bank.id}', sip_through = '2021-01-31', sip_paused_from = '2021-02-01', sip_paused_until = '2021-04-01'`);
+    const taken = async () => (await services.listTransactions({ accountId: bank.id })).map((row) => row.date).sort().join();
+    const due = async (on: string) => (await services.getUpcomingPayments(14, on)).items.find((item) => item.id === fund.id);
+    await services.catchUpSipInstalments("2021-03-10");
+    assert((await taken()) === "", `Nothing leaves while it is paused: ${await taken()}`);
+    await dbModule.db.prepare("UPDATE accounts SET starting_balance_paise = 0 WHERE id = ? AND user_id = ?").run(bank.id, dbModule.currentUserId());
+    assert((await due("2021-03-10")) === undefined, "A skipped instalment is not held against an empty bank.");
+    await dbModule.db.prepare("UPDATE accounts SET starting_balance_paise = 5000000 WHERE id = ? AND user_id = ?").run(bank.id, dbModule.currentUserId());
+    const statementModule = await import("../server/statement.ts");
+    const expected = async (month: string, on: string) => (await statementModule.getMonthlyStatement(month, { today: on })).upcoming?.items.filter((item) => item.name === "Pause Fund").map((item) => item.date).join();
+    assert((await expected("2021-01", "2021-01-25")) === "", "The monthly report does not expect a skipped instalment.");
+    assert((await expected("2021-03", "2021-03-25")) === "2021-04-05", `But expects the next real one: ${await expected("2021-03", "2021-03-25")}`);
+    await services.catchUpSipInstalments("2021-05-10");
+    assert((await taken()) === "2021-04-05,2021-05-05", `It starts again by itself and makes nothing up: ${await taken()}`);
+
+    const paused = await services.updateInvestment(fund.id, { pause: { until: null } });
+    assert(paused.sipPausedFrom === today && paused.sipPausedUntil === null && paused.nextSipDate === null, `Paused until resumed, with no next date: ${JSON.stringify([paused.sipPausedFrom, paused.nextSipDate])}`);
+    assert(paused.sipAmountPaise === 500_00 && paused.sipDay === 5, "The SIP itself is kept.");
+    const later = addYearsForTests(today, 1);
+    const dated = await services.updateInvestment(fund.id, { pause: { until: later } });
+    assert(dated.sipPausedUntil === later && (dated.nextSipDate ?? "") >= later, `With a day to start again, the next date is after it: ${dated.nextSipDate}`);
+    const resumed = await services.updateInvestment(fund.id, { pause: null });
+    assert(resumed.nextSipDate !== null && resumed.nextSipDate < later, "Resumed, its next date is the ordinary one.");
+
+    await services.updateInvestment(fund.id, { pause: { until: null } });
+    const lumpsum = await services.updateInvestment(fund.id, { type: "mutual_funds", sipAmountPaise: null, sipDay: null, sipAccountId: null });
+    assert(lumpsum.sipPausedFrom === null, "A fund with no SIP has no pause either.");
+    await assertRejectsWithMessage("pausing a fund with no SIP", () => services.updateInvestment(fund.id, { pause: { until: null } }), "no SIP");
+  });
+});
+
+test("the calendar, the bell and the phone leave a paused AutoPay out until it starts again", async () => {
+  const cal = await import("../src/calendar.ts");
+  const sub = (over: Partial<AutopaySubscription>) => ({
+    id: "p", name: "Stream", amountPaise: 649_00, startDate: "2026-01-10", endDate: "2030-01-01", cadence: "monthly", paymentCount: 1,
+    status: "active", accountId: "bank", accountName: "SBI", lastPaidOn: null, isArchived: false, logo: null,
+    pausedFrom: "2026-03-01", pausedUntil: "2026-05-01", ...over
+  }) as AutopaySubscription;
+  const cells = (month: string, today: string, payments: Parameters<typeof cal.autopayCalendar>[3] = []) => cal.autopayCalendar([sub({})], month, today, payments).size;
+  assert(cells("2026-02", "2026-03-15") === 1 && cells("2026-05", "2026-03-15") === 1, "The months either side of the pause still show their debit.");
+  assert(cells("2026-03", "2026-06-15") === 0 && cells("2026-04", "2026-06-15") === 0, "A skipped day is not shown as missed.");
+  assert(cells("2026-03", "2026-06-15", [{ date: "2026-03-10", loanId: null, subscriptionId: "p", amountPaise: 649_00 }]) === 1, "One paid by hand anyway still shows.");
+
+  const bell = (today: string, over: Partial<AutopaySubscription> = {}) =>
+    attentionItems({ accounts: [], loans: [], subscriptions: [sub(over)], uncategorizedCount: 0, cardAlertPercent: 30, today }).filter((item) => item.id === "autopay-p").length;
+  assert(bell("2026-04-08") === 0 && bell("2026-05-08") === 1, "The bell is quiet until the first debit after the pause.");
+  assert(bell("2026-05-08", { pausedUntil: null }) === 0, "With no day to start again it stays quiet.");
+
+  const phone = (over: Partial<AutopaySubscription> = {}) =>
+    phoneReminders({ accounts: [], loans: [], policies: [], remindable: [], subscriptions: [sub(over)], today: "2026-04-15" }).map((item) => item.dueDate).join();
+  assert(phone() === "2026-05-10" && phone({ pausedUntil: null }) === "", `The phone is reminded of the next real one: ${phone()}`);
+});
+
+test("18K gold is valued at a price of its own", async () => {
+  await withScratchPerson("gold-18k", async () => {
+    await services.updateInvestmentPrices({ gold: { "24k": 8_000_00, "22k": 7_300_00, "18k": 6_000_00 } });
+    const ring = await services.createInvestment({ type: "gold", name: "Diamond ring", investedPaise: 20_000_00, shares: 4, purity: "18k" });
+    assert(ring.purity === "18k" && ring.currentValuePaise === 24_000_00, `4 g of 18K at 6,000: ${ring.currentValuePaise}`);
+    const after = await services.updateInvestmentPrices({ gold: { "18k": 6_500_00 } });
+    assert(after.investments.find((item) => item.id === ring.id)?.currentValuePaise === 26_000_00, "A new 18K price revalues it.");
+    assert(after.goldPrices["18k"]?.pricePaise === 6_500_00 && after.goldPrices["22k"]?.pricePaise === 7_300_00, "And moves no other purity.");
+  });
+});
+
+test("a chart that goes below zero stays inside its box, with zero between the two", async () => {
+  const { trendScale } = await import("../src/trend-scale.ts");
+  const { compactINR } = await import("../src/format.ts");
+  const height = 300;
+  const mixed = [-1_90_000_00, -80_000_00, 60_000_00];
+  const y = trendScale(mixed, height);
+  assert(mixed.every((amount) => y(amount) >= 0 && y(amount) <= height), `Every point is in the box: ${mixed.map(y)}`);
+  assert(y(60_000_00) === 0 && y(-1_90_000_00) === height, "The highest touches the top and the lowest the bottom.");
+  assert(y(0) > y(60_000_00) && y(0) < y(-80_000_00), "Zero sits between what was owned and what was owed.");
+
+  const up = trendScale([10_00, 40_00], height);
+  assert(up(0) === height && up(40_00) === 0 && up(10_00) === 225, "With nothing below zero the chart stands on zero, as before.");
+  const down = trendScale([-10_00, -40_00], height);
+  assert(Math.round(down(0)) === 0 && down(-40_00) === height, "With nothing above zero it hangs from it.");
+  assert(trendScale([0, 0], height)(0) === height, "All zeros sit on the floor rather than dividing by nothing.");
+
+  assert(compactINR(-1_90_000_00) === "-₹1.9L" && compactINR(-2_500_00) === "-₹2.5k", `Below zero is shortened too: ${compactINR(-1_90_000_00)}`);
+  assert(compactINR(1_90_000_00) === "₹1.9L" && compactINR(0) === "₹0", "Above zero reads as before.");
+});
+
+test("every logo has a drawing of its own, and everything the app ships wears one", () => {
+  const ids: string[] = CATEGORY_ICONS.map((item) => item.id);
+  const different = (values: string[]) => new Set(values).size === values.length;
+  assert(Object.keys(CATEGORY_GLYPHS).join() === ids.join(), "Run scripts/generate-category-glyphs.mjs: the drawings do not match the list.");
+  const drawings = Object.values(CATEGORY_GLYPHS);
+  assert(drawings.every((path) => /^M[\d.]/.test(path) && path.length > 60), "No drawing is empty.");
+  assert(different(ids) && different(drawings) && different(CATEGORY_ICONS.map((item) => item.label)), "No logo is in the picker twice.");
+  const colors: readonly string[] = COLOR_OPTIONS;
+  assert(CATEGORY_ICONS.every((item) => colors.includes(item.color)), "Each arrives in a colour the picker can show as chosen.");
+
+  /* "Interest" was stored with a picture that did not exist, and showed a question mark. */
+  const sets = {
+    Types: DEFAULT_CATEGORY_TYPES,
+    ...Object.fromEntries(DEFAULT_CATEGORY_TYPES.map((type) => [type.name, type.subcategories])),
+    Investments: INVESTMENT_TYPES,
+    Insurance: INSURANCE_KINDS
+  } as Record<string, ReadonlyArray<{ icon: string }>>;
+  for (const [name, items] of Object.entries(sets)) {
+    const icons = items.map((item) => item.icon);
+    assert(icons.every((icon) => ids.includes(icon)), `${name}: no drawing for ${icons.filter((icon) => !ids.includes(icon)).join()}`);
+    assert(different(icons), `${name}: two share a picture: ${icons.join()}`);
+  }
+});
+
+test("a name finds the logo that suits it, and an unknown name finds none", () => {
+  const found = (name: string) => logoForName(name)?.icon ?? null;
+  const expected: Array<[string, string | null]> = [
+    ["Petrol", "fuel"], ["PETROL (bike)", "fuel"], ["Pet food", "paw"], ["Dog food", "paw"], ["House rent", "key"], ["House help", "broom"],
+    ["Milk & eggs", "carrot"], ["Mobile recharge", "phone"], ["School fees", "graduation-cap"], ["Cricket kit", "cricket"],
+    ["Sundries", null], ["", null], ["12345", null],
+    /* Whole words only: a part of one is some other word. */
+    ["Barber", "scissors"], ["Carpet", null], ["Steak", null]
+  ];
+  const wrong = expected.filter(([name, icon]) => found(name) !== icon).map(([name, icon]) => `${name}: ${found(name)}, not ${icon}`);
+  assert(wrong.length === 0, wrong.join("; "));
+});
+
+test("the new logos arrive once, and leave alone what somebody picked", async () => {
+  await withScratchPerson("logos", async () => {
+    const me = dbModule.currentUserId();
+    const all = async () => (await services.listCategoryTypes()).flatMap((type) => [type, ...type.subcategories]);
+    const worn = async (...ids: string[]) => {
+      const now = new Map((await all()).map((item) => [item.id, `${item.icon} ${item.color}`]));
+      return ids.map((id) => now.get(id)).join(", ");
+    };
+    const shipped = await all();
+    assert(shipped.every((item) => CATEGORY_ICONS.some((logo) => logo.id === item.icon)), "A new account starts with them.");
+
+    /* An account as it stood before: the defaults in their old pictures, and five SubTypes and a Type of its own. */
+    const own = async (name: string, icon: string, color: string) =>
+      (await services.createSubcategory({ typeId: "type_expense", name, icon, color } as never)).id;
+    const petrol = await own("Petrol", "shopping-basket", "#16a34a");
+    const petFood = await own("Pet food", "shopping-basket", "#2563eb");
+    const houseHelp = await own("House help", "coffee", "#7c3aed");
+    const sundries = await own("Sundries", "shopping-basket", "#16a34a");
+    const fuelCard = await own("Petrol card", "credit-card", "#16a34a");
+    const silver = (await services.createSubcategory({ typeId: "type_investment", name: "Gold coins", icon: "trending-up", color: "#16a34a" } as never)).id;
+    const gym = await own("Gym", "receipt", "#16a34a");
+    const school = (await services.createCategoryType({ name: "School", behavior: "expense", icon: "shopping-basket", color: "#16a34a" } as never)).id;
+    const put = (table: string, id: string, icon: string) => dbModule.db.prepare(`UPDATE ${table} SET icon = ? WHERE id = ? AND user_id = ?`).run(icon, id, me);
+    await put("category_types", "type_expense", "shopping-basket");
+    await put("category_types", "type_investment", "trending-up");
+    await put("subcategories", "sub_groceries", "shopping-basket");
+    await put("subcategories", "sub_interest", "percent-sign");
+    const saved = (await dbModule.db
+      .prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = 'seeded_default_taxonomy_ids'")
+      .get(me)) as { value: string };
+    const before = (JSON.parse(saved.value) as string[]).filter((id) => !id.startsWith("logos-"));
+    assert(before.length === JSON.parse(saved.value).length - 1, "A new account is marked as having them.");
+    await dbModule.db.prepare("UPDATE user_settings SET value = ? WHERE user_id = ? AND key = 'seeded_default_taxonomy_ids'").run(JSON.stringify(before), me);
+
+    await dbModule.seedPerson(me);
+    const defaults = (items: typeof shipped) => items.filter((item) => item.isSystem).map((item) => `${item.id} ${item.icon} ${item.color}`).sort().join();
+    assert(defaults(await all()) === defaults(shipped), "Every default has the logo a new account has.");
+    assert((await worn(petrol, school)) === "fuel #dc2626, graduation-cap #65a30d", `Its name chooses where nobody did: ${await worn(petrol, school)}`);
+    assert((await worn(petFood)) === "paw #2563eb", `A colour that was picked stays: ${await worn(petFood)}`);
+    assert((await worn(houseHelp)) === "coffee #7c3aed", `So does a picture, whatever the name suits: ${await worn(houseHelp)}`);
+    assert((await worn(sundries)) === "shopping-basket #16a34a", `A name that suits none changes nothing: ${await worn(sundries)}`);
+    assert((await worn(gym)) === "receipt #16a34a", `A picture the old form had to be asked for was picked: ${await worn(gym)}`);
+    assert((await worn(fuelCard)) === "credit-card #16a34a", `Even one that some other Type starts with: ${await worn(fuelCard)}`);
+    assert(!(await worn(silver))?.startsWith("trending-up"), `But not its own Type's, which it was given: ${await worn(silver)}`);
+
+    await services.updateSubcategoryLogo("sub_groceries", { icon: "gift", color: "#dc2626" });
+    await services.updateSubcategoryLogo(petrol, { icon: "shopping-basket", color: "#16a34a" });
+    await dbModule.seedPerson(me);
+    assert((await worn("sub_groceries", petrol)) === "gift #dc2626, shopping-basket #16a34a", `The next start puts nothing back: ${await worn("sub_groceries", petrol)}`);
+  });
+});
+
+test("changing a logo changes that one alone, and only to one there is", async () => {
+  const auth = await import("../server/auth.ts");
+  const { app, ready } = await import("../server/index.ts");
+  await ready;
+  const groceries = async () => {
+    const sub = (await services.listCategoryTypes()).flatMap((type) => type.subcategories).find((item) => item.id === "sub_groceries");
+    return sub && `${sub.name} ${sub.icon} ${sub.color}`;
+  };
+  const ownersBefore = await groceries();
+  await withScratchPerson("logo-route", async () => {
+    const { token } = await auth.startSession(dbModule.currentUserId());
+    const patch = (url: string, payload: object, cookie = `ft_session=${encodeURIComponent(token)}`) =>
+      app.inject({ method: "PATCH", url, payload, headers: { cookie } });
+    const everything = async () => (await services.listCategoryTypes()).flatMap(({ subcategories, ...type }) => [type, ...subcategories]).map((item) => JSON.stringify(item));
+    const before = await everything();
+
+    const sub = await patch("/api/subcategories/sub_groceries", { icon: "star", color: "#0f766e", name: "Renamed", isLocked: true });
+    assert(sub.statusCode === 200 && JSON.parse(sub.body).icon === "star", `A SubType: ${sub.statusCode} ${sub.body}`);
+    /* A Type that cannot be deleted can still be given another logo. */
+    const type = await patch("/api/category-types/type_card_payment", { icon: "wallet", color: "#2563eb" });
+    assert(type.statusCode === 200 && JSON.parse(type.body).icon === "wallet", `A Type: ${type.statusCode} ${type.body}`);
+    assert((await groceries()) === "Groceries star #0f766e", `Its name is not for changing here: ${await groceries()}`);
+    const changed = (await everything()).filter((item, index) => item !== before[index]).map((item) => JSON.parse(item).id);
+    assert(changed.sort().join() === "sub_groceries,type_card_payment", `Nothing else moved: ${changed.join()}`);
+
+    for (const [what, url, body, status] of [
+      ["a picture there is not", "/api/subcategories/sub_groceries", { icon: "unicorn", color: "#dc2626" }, 400],
+      ["a colour there is not", "/api/subcategories/sub_groceries", { icon: "gift", color: "red;background:url(x)" }, 400],
+      ["half a logo", "/api/category-types/type_expense", { icon: "gift" }, 400],
+      ["a SubType there is not", "/api/subcategories/nope", { icon: "gift", color: "#dc2626" }, 404],
+      ["a Type there is not", "/api/category-types/sub_groceries", { icon: "gift", color: "#dc2626" }, 404]
+    ] as const) {
+      const answer = await patch(url, body);
+      assert(answer.statusCode === status, `${what}: ${answer.statusCode}, not ${status}`);
+    }
+    const stranger = await patch("/api/subcategories/sub_groceries", { icon: "key", color: "#dc2626" }, "");
+    assert(stranger.statusCode === 401, `Nobody signed in: ${stranger.statusCode}`);
+    assert((await groceries()) === "Groceries star #0f766e", "And none of those changed it.");
+  });
+  assert((await groceries()) === ownersBefore, `The same SubType in another account keeps its own logo: ${await groceries()}`);
+});
+
+test("what a form refuses is explained in words anybody would use", async () => {
+  const { createAccountSchema, createLoanSchema, createTransactionSchema, createVacationSchema, updateSettingsSchema } = await import("../shared/finance.ts");
+  const { createGoalSchema } = await import("../shared/engagement.ts");
+  const { refusalMessage } = await import("../src/api.ts");
+  const told = (schema: { safeParse: (value: unknown) => { success: boolean; error?: { issues: Array<{ path: PropertyKey[]; message: string }> } } }, value: unknown) =>
+    refusalMessage({
+      error: "Validation error",
+      details: schema.safeParse(value).error?.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }))
+    });
+  const account = { name: "Savings", type: "bank", startingBalancePaise: 0 };
+  const payment = { date: "2027-01-01", accountId: "a", method: "upi", typeId: "t", amountPaise: 100, direction: "outflow", kind: "expense" };
+  const loan = { name: "Car", subcategoryId: "s", principalAmountPaise: 10, startingOutstandingPaise: 5, startMonth: "2027-01", annualInterestRateBps: 1, tenureMonths: 12, monthlyEmiPaise: 1 };
+  const cases: Array<[string, string]> = [
+    [told(createTransactionSchema, { ...payment, amountPaise: 0 }), "Amount: Enter a figure above zero."],
+    [told(createTransactionSchema, { ...payment, amountPaise: 1e20 }), "Amount: That figure is too large."],
+    [told(createTransactionSchema, { ...payment, date: "" }), "Date: Enter a valid calendar date."],
+    [told(createTransactionSchema, { ...payment, method: "barter" }), "Method: Choose one from the list."],
+    [told(createAccountSchema, { ...account, name: "A" }), "Name: Use at least 2 characters."],
+    [told(createAccountSchema, { ...account, name: "x".repeat(200) }), "Name: Keep this to 80 characters or fewer."],
+    [told(createAccountSchema, { ...account, startingBalancePaise: -1 }), "Starting balance: This cannot be below zero."],
+    [told(createAccountSchema, { ...account, startingBalancePaise: undefined }), "Starting balance: Fill this in."],
+    [told(createVacationSchema, { name: "" }), "Name: Fill this in."],
+    [told(createLoanSchema, { ...loan, tenureMonths: 5000 }), "Tenure months: This cannot be above 600."],
+    [told(createLoanSchema, { ...loan, annualInterestRateBps: 900_000 }), "Annual interest rate: That figure is too large."],
+    [told(updateSettingsSchema, { cardUtilizationAlertPercent: 0 }), "Card utilization alert percent: This cannot be below 1."],
+    // A field that already has words of its own keeps them.
+    [told(createGoalSchema, { name: "A", targetPaise: 1 }), "Name: Give the goal a name."]
+  ];
+  for (const [got, wanted] of cases) assert(got === wanted, `Wanted "${wanted}", got "${got}".`);
+});
+
+test("a day's heading in the list comes to what the tiles and the calendar say it did", async () => {
+  const { groupTransactionsByDay, countedInLedger } = await import("../src/format.ts");
+  await withScratchPerson("day-heading", async () => {
+    const date = "2026-11-12";
+    const from = await services.createAccount({ name: "Everyday", type: "bank", startingBalancePaise: 50_000_00 });
+    const to = await services.createAccount({ name: "Saver", type: "bank", startingBalancePaise: 0 });
+    const spend = { date, accountId: from.id, method: "upi", typeId: "type_expense", subcategoryId: "sub_dining_food", direction: "outflow", kind: "expense" } as const;
+    await services.createTransaction({ ...spend, merchant: "Cafe", amountPaise: 320_00 });
+    await services.createTransaction({ ...spend, merchant: "Dinner", amountPaise: 3_000_00, sharedWith: [{ name: "Ravi", amountPaise: 2_000_00 }] });
+    await services.createTransaction({
+      date, accountId: from.id, method: "bank_transfer", typeId: "type_transfer", subcategoryId: SELF_TRANSFER_SUBCATEGORY_ID,
+      amountPaise: 10_000_00, direction: "outflow", kind: "transfer", transferAccountId: to.id
+    });
+    for (const [what, filter, wanted] of [
+      ["everything", {}, -1_320_00],
+      ["one SubType, where a split bill counts only the owner's share", { subcategoryId: "sub_dining_food" }, -1_320_00]
+    ] as const) {
+      const rows = await services.listTransactions({ from: date, to: date, ...filter });
+      const [heading] = groupTransactionsByDay(rows, countedInLedger("subcategoryId" in filter));
+      const [cell] = await services.summarizeTransactionsByDay({ from: date, to: date, ...filter });
+      assert(heading.netPaise === wanted, `The heading over ${what} should be ${wanted}, got ${heading.netPaise}.`);
+      assert(cell.inflowPaise - cell.outflowPaise === wanted, `And the calendar agrees: ${JSON.stringify(cell)}`);
+    }
+  });
+});
+
+test("Money out and Money in on Transactions are what Reports says, and a card purchase is counted once", async () => {
+  const { dailyNet, groupTransactionsByDay, countedInLedger } = await import("../src/format.ts");
+  await withScratchPerson("counted-once", async () => {
+    const month = "2026-11";
+    const range = { from: `${month}-01`, to: `${month}-30` };
+    const bank = await services.createAccount({ name: "Bank", type: "bank", startingBalancePaise: 2_00_000_00 });
+    const card = await services.createAccount({ name: "Card", type: "credit_card", startingBalancePaise: 0, creditLimitPaise: 1_00_000_00 });
+    const emi = await services.createLoan({
+      name: "Phone", subcategoryId: await subcategoryId("Loan", "Vehicle"), accountId: card.id, principalAmountPaise: 12_000_00,
+      startingOutstandingPaise: 12_000_00, startMonth: "2026-10", annualInterestRateBps: 0, tenureMonths: 12, monthlyEmiPaise: 1_000_00
+    });
+    const expense = { method: "upi", typeId: "type_expense", direction: "outflow", kind: "expense" } as const;
+    await services.createTransaction({
+      date: `${month}-01`, accountId: bank.id, method: "bank_transfer", typeId: "type_income",
+      subcategoryId: await subcategoryId("Income", "Salary"), amountPaise: 90_000_00, direction: "inflow", kind: "income"
+    });
+    await services.createTransaction({ ...expense, date: `${month}-02`, accountId: card.id, method: "credit_card", subcategoryId: "sub_groceries", amountPaise: 4_000_00 });
+    const compare = async (what: string, outflowPaise: number, inflowPaise: number) => {
+      const report = await services.getMonthlyReport(undefined, month);
+      const totals = await services.summarizeTransactions(range);
+      const days = await services.summarizeTransactionsByDay(range);
+      const rows = await services.listTransactions(range);
+      const headings = groupTransactionsByDay(rows, countedInLedger(false)).reduce((sum, day) => sum + day.netPaise, 0);
+      const net = outflowPaise * -1 + inflowPaise;
+      assert(totals.outflowPaise === outflowPaise && totals.inflowPaise === inflowPaise, `${what}: wanted ${outflowPaise} out and ${inflowPaise} in, got ${JSON.stringify(totals)}.`);
+      assert(report.totalOutflowPaise === outflowPaise && report.totalInflowPaise === inflowPaise, `${what}: Reports says ${report.totalOutflowPaise} out and ${report.totalInflowPaise} in.`);
+      assert(days.reduce((sum, day) => sum + day.inflowPaise - day.outflowPaise, 0) === net, `${what}: the calendar's days come to ${net}.`);
+      assert(headings === net, `${what}: the day headings come to ${net}, got ${headings}.`);
+      assert(dailyNet(month, rows).at(-1) === net, `${what}: the month's story ends on ${net}, got ${dailyNet(month, rows).at(-1)}.`);
+    };
+    await compare("A purchase on the card", 4_000_00, 90_000_00);
+
+    /* 5,000 to the card: 4,000 for the groceries above, and 1,000 that settles the phone's instalment. */
+    await services.createTransaction({
+      date: `${month}-10`, accountId: bank.id, method: "bank_transfer", typeId: "type_card_payment", amountPaise: 5_000_00,
+      direction: "outflow", kind: "card_payment", transferAccountId: card.id, cardEmiPayments: [{ loanId: emi.id, amountPaise: 1_000_00 }]
+    });
+    await compare("Paying that card's bill adds only the instalment in it", 5_000_00, 90_000_00);
+
+    /* A friend's share is theirs, and so is what you lend and get back. */
+    await services.createTransaction({ ...expense, date: `${month}-12`, accountId: bank.id, subcategoryId: "sub_dining_food", amountPaise: 3_000_00, sharedWith: [{ name: "Ravi", amountPaise: 2_000_00 }] });
+    const loan = await services.createLentLoan({ name: "Meena", amountPaise: 7_000_00, lentOn: `${month}-13`, accountId: bank.id });
+    await services.createTransaction({
+      date: `${month}-14`, accountId: bank.id, method: "upi", typeId: "type_loan", subcategoryId: "sub_loan_repaid",
+      amountPaise: 2_500_00, direction: "inflow", kind: "transfer", lentLoanId: loan.id
+    });
+    await compare("Lending and a split bill", 6_000_00, 90_000_00);
+
+    await services.createTransaction({
+      date: `${month}-15`, accountId: bank.id, method: "bank_transfer", typeId: "type_adjustment", subcategoryId: "sub_adjustment_balance",
+      amountPaise: 800_00, direction: "outflow", kind: "adjustment"
+    });
+    await compare("A balance correction", 6_000_00, 90_000_00);
+
+    /* Asked for by name, the bills paid are still added up. */
+    const bills = await services.summarizeTransactions({ ...range, typeId: "type_card_payment" });
+    assert(bills.count === 1 && bills.outflowPaise === 5_000_00, `Under Credit Card Payment it is what was paid to the card, got ${JSON.stringify(bills)}.`);
+    const [heading] = groupTransactionsByDay(await services.listTransactions({ ...range, typeId: "type_card_payment" }), countedInLedger(true));
+    assert(heading.netPaise === -5_000_00, `And its heading agrees, got ${heading.netPaise}.`);
+    assert((await services.summarizeTransactions(range)).count === 7, "Every one of them is still a row.");
+  });
 });
 
 await dbModule.asOwner(async () => {

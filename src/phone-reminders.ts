@@ -9,7 +9,7 @@
  * Kept apart from the components, like attention.ts, so the QA suite can check it under Node's
  * own type stripping, which refuses .tsx.
  */
-import { debitsInMonth } from "../shared/finance.ts";
+import { debitsInMonth, pausedOn } from "../shared/finance.ts";
 import type { RemindableRecord } from "./custom-fields.ts";
 import type { Account, AutopaySubscription, InsurancePolicy, Loan } from "./types.ts";
 import type { Page } from "./navigation.ts";
@@ -29,7 +29,7 @@ function isoDate(year: number, monthIndex: number, day: number) {
   return new Date(Date.UTC(year, monthIndex, Math.min(day, last))).toISOString().slice(0, 10);
 }
 
-function addDays(iso: string, days: number) {
+export function addDays(iso: string, days: number) {
   const date = new Date(`${iso}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
@@ -99,8 +99,13 @@ export function phoneReminders({
   for (const subscription of subscriptions) {
     if (subscription.isArchived || subscription.status !== "active") continue;
     const day = Number(subscription.startDate.slice(8, 10));
-    const due = nextDueDate(day, today, subscription.lastPaidOn, (month) =>
-      debitsInMonth(subscription.startDate, month, subscription.cadence)
+    const due = nextDueDate(
+      day,
+      today,
+      subscription.lastPaidOn,
+      (month) =>
+        debitsInMonth(subscription.startDate, month, subscription.cadence) &&
+        !pausedOn(`${month}-${subscription.startDate.slice(8, 10)}`, subscription)
     );
     if (due && (!subscription.endDate || due <= subscription.endDate)) {
       add({ id: `autopay-${subscription.id}`, what: `${subscription.name} autopay`, dueDate: due, page: "subscriptions" });

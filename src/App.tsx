@@ -27,13 +27,16 @@ import {
   Microphone,
   Moon,
   MoreVertical,
+  Pause,
   Pencil,
+  Play,
   PiggyBank,
   Plane,
   Plus,
   RotateCcw,
   Scale,
   Search,
+  Send,
   SlidersHorizontal,
   Sun,
   Tags,
@@ -62,6 +65,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MerchantField } from "./merchant-field";
+import { SplitWithPeople } from "./split-bill";
+import { askMessage, readSplit, splitFromBill, type SplitDraft } from "./split-draft";
+import { trendScale } from "./trend-scale";
 import { VoiceHeard, VoiceRecorder, VoiceReview } from "./voice-entry";
 import { fitsTheCard, startFromDraft, type EntryStart } from "./voice-start";
 import type { VoiceDraft } from "../shared/voice";
@@ -74,6 +80,7 @@ import { AccountMark, BrandChoicesProvider, BrandMark, BrandPicker, LoanMark, Me
 import { guessBrand, resolveBrand } from "../shared/brands";
 import {
   MONTH_CHOICES,
+  compactINR,
   currentMonth,
   formatINR,
   formatINRWhole,
@@ -83,6 +90,7 @@ import {
   methodLabel,
   formatDayHeading,
   groupHoldingsByPeriod,
+  countedInLedger,
   groupTransactionsByDay,
   formatShortDate,
   ordinalDay,
@@ -105,7 +113,7 @@ import {
   splitLoansByStanding,
   formatMonthShort,
 } from "./format";
-import { IconGlyph } from "./icons";
+import { CategoryLogo, LogoPicker, LogoSelect, startingLogo } from "./icons";
 import { WHATS_NEW, hasUnreadNews, newestNewsDate, type NewsEntry } from "./whats-new";
 import { NewsList } from "./whats-new-view";
 import { adjustmentDirection, adjustmentShiftPaise, savedDirection, savedKind } from "./adjustment";
@@ -114,8 +122,10 @@ import { leaveOnUnmount, markArrival, prefersReducedMotion, useCountUp, useExitR
 import { MonthlyStory, StoryMark, useMonthlyStory } from "./monthly-story";
 import { MonthlyReportPrint, defaultReportMonth, monthLabel, reportMonthOptions } from "./monthly-report";
 import type { MonthlyStatement } from "../shared/statement.ts";
+import { ownSharePaise } from "../shared/split-bill.ts";
 import type { Milestone, Nudges, RepeatingPayment, SavingsGoal } from "../shared/engagement.ts";
-import { INFLOW_BEHAVIORS } from "./report-cashflow";
+import { cashflowPartsFromTypes } from "./report-cashflow";
+import { BudgetReport, TrendsReport } from "./report-trends";
 import { CARD_FACES, CardEngraving, MonthSeal, RupeeMark, noteColor } from "./money-art";
 import { Disti } from "./disti";
 import type {
@@ -148,16 +158,11 @@ import type {
   TaxonomyBehavior,
   Transaction,
   TransactionKind,
-  TrendMode,
-  TrendPoint,
-  TrendReport,
-  BudgetTrendReport,
-  BudgetTrendPoint,
   UserProfile,
   WealthSummary,
 } from "./types";
 import { attentionItems, cardUsagePercent, type AttentionItem } from "./attention.ts";
-import { phoneReminders } from "./phone-reminders.ts";
+import { addDays, phoneReminders } from "./phone-reminders.ts";
 import { TopbarCalculator } from "./topbar-calculator";
 import { CustomFieldsEditor, CustomFieldsView } from "./custom-fields-editor";
 import { fromDraftFields, toDraftFields, type DraftField, type RemindableRecord } from "./custom-fields.ts";
@@ -173,9 +178,10 @@ import {
   PAYMENT_CADENCES,
   cadenceLabel,
   cadenceMonths,
+  pausedOn,
   INSURANCE_KINDS,
   INSURANCE_REMINDER_DEFAULT_DAYS,
-  insuranceKindIcon,
+  insuranceKindLogo,
   insuranceKindLabel,
   insuranceReminderDaysFromSettings,
   policyExpiry,
@@ -199,10 +205,8 @@ import {
   type HoldingGrouping,
   calculateEmiPaise,
   cardEmiSettlementPaise,
-  ICON_OPTIONS,
   builtInInvestmentType,
   holdingIsOfKind,
-  COLOR_OPTIONS,
   PAGE_HINT_PAGES,
   type PageHintPage,
   type CustomField
@@ -409,7 +413,7 @@ export function AttentionMenu({
   onRecord
 }: {
   items: AttentionItem[];
-  onGo: (page: Page) => void;
+  onGo: (page: Page, filters?: Record<string, string>) => void;
   /** For an item that asks for an entry rather than a page: the quiet-week nudge. */
   onRecord?: () => void;
 }) {
@@ -511,7 +515,7 @@ export function AttentionMenu({
                     onClick={() => {
                       setOpen(false);
                       if (item.action === "record" && onRecord) onRecord();
-                      else onGo(item.page);
+                      else onGo(item.page, item.filters);
                     }}
                   >
                     <strong>{item.label}</strong>
@@ -870,51 +874,6 @@ function pageFromPath(pathname: string): Page {
   return match?.[0] ?? legacyPagePaths[pathname] ?? "overview";
 }
 
-const iconOptions = [
-  "shopping-basket",
-  "utensils",
-  "ticket",
-  "film",
-  "car",
-  "receipt",
-  "shopping-bag",
-  "heart-pulse",
-  "plane",
-  "wallet",
-  "credit-card",
-  "arrow-down-circle",
-  "arrow-left-right",
-  "rotate-ccw",
-  "circle-question",
-  "home",
-  "book-open",
-  "coffee",
-  "gift",
-  "briefcase",
-  "landmark",
-  "trending-up",
-  "calendar-clock"
-];
-
-const colorOptions = [
-  "#16a34a",
-  "#f97316",
-  "#7c3aed",
-  "#dc2626",
-  "#2563eb",
-  "#0f766e",
-  "#db2777",
-  "#10b981",
-  "#0891b2",
-  "#059669",
-  "#4f46e5",
-  "#d97706",
-  "#ea580c",
-  "#64748b",
-  "#0284c7",
-  "#be123c"
-];
-
 const UNDO_WINDOW_MS = 8000;
 const INITIAL_TRANSACTION_LIMIT = 12;
 const TRANSACTION_PAGE_SIZE = 10;
@@ -1190,12 +1149,16 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  /* Transactions reads its filters as it opens, so one asked for while it is already open has to
+     open it again. */
+  const [filteredVisit, setFilteredVisit] = useState(0);
   const navigate = useCallback((page: Page, filters?: Record<string, string | undefined>) => {
     // Optional filters travel in the URL so a page can open pre-filtered (e.g. drill-down).
     const params = new URLSearchParams();
     Object.entries(filters ?? {}).forEach(([key, value]) => {
       if (value) params.set(key, value);
     });
+    if (params.size > 0) setFilteredVisit((visit) => visit + 1);
     const target = params.toString() ? `${pagePaths[page]}?${params}` : pagePaths[page];
     if (`${window.location.pathname}${window.location.search}` !== target) {
       window.history.pushState({}, "", target);
@@ -1358,7 +1321,7 @@ export default function App() {
   const insurancePolicies = bootstrap?.insurancePolicies ?? [];
   const lentLoans = bootstrap?.lentLoans ?? [];
   const investments = bootstrap?.investments ?? [];
-  const goldPrices: GoldPrices = bootstrap?.goldPrices ?? { "24k": null, "22k": null };
+  const goldPrices: GoldPrices = bootstrap?.goldPrices ?? { "24k": null, "22k": null, "18k": null };
   const vacations = bootstrap?.vacations ?? [];
   const categoryTypes = bootstrap?.categoryTypes ?? [];
   const categories = flattenSubcategories(categoryTypes);
@@ -1521,7 +1484,7 @@ export default function App() {
         setBootstrap((current) => (current ? { ...current, settings } : current));
         showNotice(
           next
-            ? "Simple mode on. Five sections, everywhere. Turn it off here to get the rest back."
+            ? `Simple mode on. ${SIMPLE_MODE_PAGES.length} sections, everywhere. Turn it off here to get the rest back.`
             : "Simple mode off. Every section is back."
         );
       } catch (err) {
@@ -1629,6 +1592,7 @@ export default function App() {
   const showAccountFilter =
     activePage !== "accounts" &&
     activePage !== "budgets" &&
+    activePage !== "goals" &&
     activePage !== "loans" &&
     activePage !== "cardEmis" &&
     activePage !== "investments" &&
@@ -1836,6 +1800,7 @@ export default function App() {
       case "transactions":
         return (
         <TransactionsPage
+                      key={filteredVisit}
                       selectedAccountId={selectedAccountId}
                       accounts={activeAccounts}
                       loans={loans.filter((loan) => !loan.isArchived)}
@@ -1851,6 +1816,7 @@ export default function App() {
                       requestConfirm={requestConfirm}
                       onAccountSelect={setSelectedAccountId}
                       recordNonce={recordNonce}
+                      onRecordOpened={() => setRecordNonce(0)}
                       onSpeak={canSpeak ? openVoice : undefined}
                       defaultAccountId={bootstrap?.settings?.default_account_id ?? ""}
                     />
@@ -1868,6 +1834,7 @@ export default function App() {
         return (
         <BudgetPlannerPage
                       refreshKey={refreshKey}
+                      refresh={refresh}
                       showNotice={showNotice}
                       requestConfirm={requestConfirm}
                     />
@@ -2078,7 +2045,7 @@ export default function App() {
       </aside>
 
       <main className="main-shell" id="main-content" tabIndex={-1}>
-        <header className="topbar">
+        <header className="topbar" ref={measureTopbar}>
           {/* Phones only: the sidebar and its mark are hidden there, so the story needs a door. */}
           <StoryMark story={story} className="topbar-mark" />
           <div className="topbar-title" id={PAGE_TITLE_SLOT}>
@@ -2129,7 +2096,7 @@ export default function App() {
               </button>
             )}
 
-            <AttentionMenu items={attention} onGo={(page) => navigate(page)} onRecord={requestRecord} />
+            <AttentionMenu items={attention} onGo={navigate} onRecord={requestRecord} />
 
             <TopbarCalculator />
 
@@ -2254,7 +2221,6 @@ function SetupPage({
           <RupeeMark />
           <div>
             <strong>Financial Tracker</strong>
-            <span>Local SQLite database</span>
           </div>
         </div>
         <h1>Start with your first account.</h1>
@@ -2395,6 +2361,15 @@ function OverviewPage({
     return <EmptyState text={loadError || "Could not load the overview."} />;
   }
 
+  /* Each kind of account says what can be spent from it: a credit card its limit left, a food
+     card its own balance, which is never part of the cash. */
+  const lead =
+    selectedAccount?.type === "credit_card"
+      ? { label: "Available card limit", paise: selectedAccount.availableLimitPaise ?? 0 }
+      : selectedAccount?.type === "food_card"
+        ? { label: "Food card balance", paise: overview.summary.foodCardCashPaise }
+        : { label: "Available cash", paise: overview.summary.availableCashPaise };
+
   // Drill from a spending figure into the transactions that make it up, for this month.
   function showMonthTransactions(subcategoryId: string | undefined) {
     if (!overview || !subcategoryId) return;
@@ -2469,28 +2444,14 @@ function OverviewPage({
         <MonthSeal days={monthDays.days} today={monthDays.today} />
         <div className="summary-grid overview-summary">
           <SummaryCard
-            label={selectedAccount?.type === "credit_card" ? "Available card limit" : "Available cash"}
-            value={
-              selectedAccount?.type === "credit_card"
-                ? formatINRWhole(selectedAccount.availableLimitPaise ?? 0)
-                : formatINRWhole(overview.summary.availableCashPaise)
-            }
-            countPaise={
-              selectedAccount?.type === "credit_card"
-                ? selectedAccount.availableLimitPaise ?? 0
-                : overview.summary.availableCashPaise
-            }
+            label={lead.label}
+            value={formatINRWhole(lead.paise)}
+            countPaise={lead.paise}
             icon={<WalletCards />}
             /* An overdrawn account states itself as flatly as a healthy one otherwise -- and a
                negative "Available cash" is either a real overdraft or an opening balance that
                needs correcting. Either way it is not a neutral fact. */
-            tone={
-              (selectedAccount?.type === "credit_card"
-                ? (selectedAccount.availableLimitPaise ?? 0)
-                : overview.summary.availableCashPaise) < 0
-                ? "warning"
-                : "neutral"
-            }
+            tone={lead.paise < 0 ? "warning" : "neutral"}
             /* The food-card note is gone at the owner's request. It read "plus Rs2,200 on food
                cards, which only buy food" and was there so the figure above it did not overstate
                what can actually be spent. That money is still on Accounts, under the food card
@@ -2616,7 +2577,7 @@ function OverviewPage({
               wealth={wealth}
               investedPaise={overview.summary.investedPaise}
               overdrawn={Boolean(selectedAccount) && overview.summary.availableCashPaise <= 0}
-              runwayApplies={selectedAccount?.type !== "credit_card"}
+              runwayApplies={!selectedAccount || selectedAccount.type === "bank"}
             />
           ) : wealthError ? (
             <PanelError title="Couldn't load your cashflow" reason={wealthError} onRetry={() => setWealthRetry((n) => n + 1)} />
@@ -2726,17 +2687,18 @@ function MilestoneCard({ milestone, onSee, onSeen }: { milestone: Milestone; onS
   );
 }
 
-/** Overview's look at the goals: the three nearest to done that are not done, then any reached. */
+/** Overview's look at the goals: the first three, which arrive by priority with reached ones last. */
 function GoalsGlance({ goals, onOpen }: { goals: SavingsGoal[]; onOpen: () => void }) {
-  const shown = [...goals]
-    .sort((a, b) => Number(a.reached) - Number(b.reached) || b.percent - a.percent)
-    .slice(0, 3);
+  const shown = goals.slice(0, 3);
   return (
     <div className="goals-glance">
       {shown.map((goal) => (
         <button type="button" key={goal.id} className="goals-glance-row" onClick={onOpen}>
           <span className="goals-glance-head">
-            <strong>{goal.name}</strong>
+            <strong>
+              {goal.priority !== null && `${goal.priority}. `}
+              {goal.name}
+            </strong>
             <span>
               {formatINRWhole(goal.progressPaise)} of {formatINRWhole(goal.targetPaise)}
             </span>
@@ -2777,6 +2739,34 @@ function usePhoneWidth(query = "(max-width: 1120px)"): boolean {
        different breakpoint would be watched at whichever one happened to mount first. */
   }, [query]);
   return isPhone;
+}
+
+/** The most of the screen the frozen top bar may take: about a seventh of a phone. */
+const FROZEN_TOPBAR_MAX = 120;
+
+/**
+ * Tells the stylesheet how much of the top bar stays when the page scrolls.
+ *
+ * On a laptop it is one row and all of it stays. On a phone it wraps to as many as four, so the
+ * first rows scroll away and only the last ones that fit stay: the page's own buttons and the
+ * account filter, which are what somebody halfway down a list would go back up for. What sticks or
+ * scrolls into view below the bar has to clear it, so the height left is published too.
+ */
+function measureTopbar(node: HTMLElement | null) {
+  if (!node) return;
+  const observer = new ResizeObserver(() => {
+    const top = node.getBoundingClientRect().top + parseFloat(getComputedStyle(node).paddingTop);
+    const rows = [...node.querySelectorAll(".topbar-title, .topbar-person, .topbar-page-actions > *, .account-filter")]
+      .map((item) => item.getBoundingClientRect())
+      .filter((box) => box.height > 0)
+      .map((box) => Math.max(0, Math.round(box.top - top)))
+      .sort((a, b) => a - b);
+    const hidden = rows.find((row) => node.offsetHeight - row <= FROZEN_TOPBAR_MAX) ?? rows.at(-1) ?? 0;
+    document.documentElement.style.setProperty("--topbar-top", `${-hidden}px`);
+    document.documentElement.style.setProperty("--topbar-h", `${node.offsetHeight - hidden}px`);
+  });
+  for (const part of [node, ...node.children]) observer.observe(part);
+  return () => observer.disconnect();
 }
 
 function OverviewBand({
@@ -2864,7 +2854,7 @@ function NetWorthPanel({ wealth }: { wealth: WealthSummary }) {
         </div>
       </div>
       {points.length >= 2 ? (
-        <TrendChart points={points} variant="line" color="var(--thread)" />
+        <TrendChart points={points} />
       ) : (
         <p className="helper-text net-worth-hint">
           A month-by-month net-worth chart builds here as you keep using the app.
@@ -2884,7 +2874,7 @@ function CashflowPanel({
   investedPaise: number;
   /** Filtered to an account with no spendable balance, so there is no runway rather than no data. */
   overdrawn?: boolean;
-  /** False when the filter is a credit card: a runway measures cash, and a card holds none. */
+  /** False when the filter is a credit or food card: a runway measures cash, and a card holds none. */
   runwayApplies?: boolean;
 }) {
   const { cashflow, runwayMonths } = wealth;
@@ -3263,6 +3253,7 @@ function TransactionEntryForm({
     purity: "" as GoldPurity | "",
     ...start
   });
+  const [split, setSplit] = useState<SplitDraft | null>(null);
 
   useEffect(() => {
     /* Said, but not clearly enough to tell which account: left to be chosen. Filling in the first
@@ -3373,6 +3364,8 @@ function TransactionEntryForm({
   const isSelfTransferSelected = form.subcategoryId === SELF_TRANSFER_SUBCATEGORY_ID;
   const lending = lendingMovement(form.subcategoryId);
   const isExpenseSelected = selectedBehavior === "expense";
+  /* An instalment is the owner's own debt, whoever the thing was bought for. */
+  const canSplit = isExpenseSelected && !isExpenseEmiSelected;
   const selfTransferTargets = selfTransferTargetAccounts(accounts, form.accountId);
   // The EMIs running on the card this payment is for. A card EMI is never paid on its own: the
   // bank charges the month's installment to the card, so the bill settles it along with the
@@ -3398,7 +3391,9 @@ function TransactionEntryForm({
       if (makesHolding && !form.newHolding.trim()) {
         throw new Error("Name the new holding, so the Investments page can show it.");
       }
-      if (asksPurity && !form.purity) throw new Error("Choose whether this gold is 24K or 22K.");
+      if (asksPurity && !form.purity) throw new Error("Choose whether this gold is 24K, 22K or 18K.");
+      const shares = canSplit && split ? readSplit(split, paymentAmountPaise) : null;
+      if (shares?.problem) throw new Error(shares.problem);
       const units = unitType ? readUnits(form.units, unitType) : undefined;
       let subcategoryId = form.subcategoryId;
       if (subcategoryId === NEW_SUBTYPE && selectedType) {
@@ -3410,12 +3405,10 @@ function TransactionEntryForm({
         if (existing) {
           subcategoryId = existing.id;
         } else {
-          /* It takes its Type's icon and colour, so it reads as one of that Type's own. */
           const created = await Api.createSubcategory({
             typeId: selectedType.id,
             name,
-            icon: (ICON_OPTIONS as readonly string[]).includes(selectedType.icon) ? selectedType.icon : ICON_OPTIONS[0],
-            color: (COLOR_OPTIONS as readonly string[]).includes(selectedType.color) ? selectedType.color : COLOR_OPTIONS[0]
+            ...startingLogo(name, selectedType)
           });
           subcategoryId = created.id;
           createdSubType = true;
@@ -3452,6 +3445,7 @@ function TransactionEntryForm({
           : undefined,
         investmentQuantity: units,
         vacationId: behavior === "expense" ? form.vacationId || undefined : undefined,
+        sharedWith: shares?.sharedWith,
         cardEmiPayments:
           behavior === "card_payment" && settleCardEmis && cardEmiAllocations.length
             ? cardEmiAllocations
@@ -3463,7 +3457,9 @@ function TransactionEntryForm({
       showNotice(
         result.duplicateCandidates.length
           ? "Transaction saved. Possible duplicate found."
-          : "Transaction added."
+          : shares
+            ? `Transaction added. ${formatINR(shares.sharedWith.reduce((sum, share) => sum + share.amountPaise, 0))} is owed to you, in Loans.`
+            : "Transaction added."
       );
       onDone();
     } catch (err) {
@@ -3517,30 +3513,32 @@ function TransactionEntryForm({
       </label>
       <label>
         Type
-        <select
-          value={form.typeId}
-          onChange={(event) =>
-            setForm({
-              ...form,
-              typeId: event.target.value,
-              subcategoryId: "",
-              transferAccountId: accounts.find((account) => account.type === "credit_card")?.id ?? "",
-              loanId: "",
-              loanPaymentType: "emi"
-            })
-          }
-          required
-        >
-          {/* No Adjustment here: a correction needs a sign, and the account's own Adjust balance
-              field asks for one. Picked here it could only ever be guessed. */}
-          {categoryTypes
-            .filter((type) => type.behavior !== "adjustment")
-            .map((type) => (
-              <option key={type.id} value={type.id}>
-                {type.name}
-              </option>
-            ))}
-        </select>
+        <LogoSelect logo={selectedType}>
+          <select
+            value={form.typeId}
+            onChange={(event) =>
+              setForm({
+                ...form,
+                typeId: event.target.value,
+                subcategoryId: "",
+                transferAccountId: accounts.find((account) => account.type === "credit_card")?.id ?? "",
+                loanId: "",
+                loanPaymentType: "emi"
+              })
+            }
+            required
+          >
+            {/* No Adjustment here: a correction needs a sign, and the account's own Adjust balance
+                field asks for one. Picked here it could only ever be guessed. */}
+            {categoryTypes
+              .filter((type) => type.behavior !== "adjustment")
+              .map((type) => (
+                <option key={type.id} value={type.id}>
+                  {type.name}
+                </option>
+              ))}
+          </select>
+        </LogoSelect>
       </label>
       <label>
         Method
@@ -3592,32 +3590,34 @@ function TransactionEntryForm({
             ))}
           </select>
         ) : (
-          <select
-            value={form.subcategoryId}
-            onChange={(event) =>
-              setForm({
-                ...form,
-                subcategoryId: event.target.value,
-                transferAccountId: "",
-                loanId: "",
-                subscriptionId: "",
-                investmentId: ""
-              })
-            }
-            /* Money put into an investment has to land in a holding, and the SubType is what says
-               which kind of holding -- so for an investment it cannot be left for later. */
-            required={isInvestmentSelected}
-          >
-            <option value="" disabled={isInvestmentSelected}>
-              {isInvestmentSelected ? "Choose SubType" : "Decide later"}
-            </option>
-            {availableSubcategories.map((subcategory) => (
-              <option key={subcategory.id} value={subcategory.id}>
-                {subcategory.name}
+          <LogoSelect logo={selectedSubcategory}>
+            <select
+              value={form.subcategoryId}
+              onChange={(event) =>
+                setForm({
+                  ...form,
+                  subcategoryId: event.target.value,
+                  transferAccountId: "",
+                  loanId: "",
+                  subscriptionId: "",
+                  investmentId: ""
+                })
+              }
+              /* Money put into an investment has to land in a holding, and the SubType is what says
+                 which kind of holding -- so for an investment it cannot be left for later. */
+              required={isInvestmentSelected}
+            >
+              <option value="" disabled={isInvestmentSelected}>
+                {isInvestmentSelected ? "Choose SubType" : "Decide later"}
               </option>
-            ))}
-            {selectedType && <option value={NEW_SUBTYPE}>+ Add new…</option>}
-          </select>
+              {availableSubcategories.map((subcategory) => (
+                <option key={subcategory.id} value={subcategory.id}>
+                  {subcategory.name}
+                </option>
+              ))}
+              {selectedType && <option value={NEW_SUBTYPE}>+ Add new…</option>}
+            </select>
+          </LogoSelect>
         )}
       </label>
       {form.subcategoryId === NEW_SUBTYPE && selectedBehavior !== "card_payment" && (
@@ -3895,6 +3895,7 @@ function TransactionEntryForm({
           required
         />
       </label>
+      {canSplit && <SplitWithPeople split={split} onChange={setSplit} amount={form.amount} lentLoans={lentLoans} />}
       <div className="entry-form-actions">
         <button type="button" className="secondary-action" onClick={onCancel} disabled={saving}>
           Cancel
@@ -3928,6 +3929,8 @@ type TransactionEditDraft = {
   units: string;
   vacationId: string;
   lentLoanId: string;
+  /** Who owes what of this bill. Null when it is not split. */
+  split: SplitDraft | null;
   /** For a card payment: how much of it settled EMI installments running on that card. */
   cardEmiPaise: number;
 };
@@ -3948,6 +3951,7 @@ function TransactionsPage({
   requestConfirm,
   onAccountSelect,
   recordNonce,
+  onRecordOpened,
   onSpeak,
   defaultAccountId
 }: {
@@ -3968,6 +3972,7 @@ function TransactionsPage({
   onAccountSelect: (accountId: string) => void;
   /** Bumped by the Record button in the phone bar; each bump opens the form. */
   recordNonce: number;
+  onRecordOpened: () => void;
   /** Opens the microphone. Absent where the site has no way to hear. */
   onSpeak?: () => void;
   /** The account the owner chose on the Accounts page for new transactions. Blank for none. */
@@ -3997,11 +4002,13 @@ function TransactionsPage({
   }, [week.weekEnd, week.weekStart]);
   // A drill-down (e.g. clicking "Groceries" in Reports) opens this page pre-filtered via the URL.
   const [initialFilters] = useState(() => new URLSearchParams(window.location.search));
-  /* Record, pressed in the phone bar. The first render carries nonce 0 and opens nothing; every
-     bump after that is a press, including one made while already on this page. */
+  /* Record, pressed in the phone bar, including while already on this page. Opening the form uses
+     the press up: kept, it opened the form again on every later visit to this page. */
   useEffect(() => {
-    if (recordNonce > 0) setAdding(true);
-  }, [recordNonce]);
+    if (recordNonce === 0) return;
+    setAdding(true);
+    onRecordOpened();
+  }, [recordNonce, onRecordOpened]);
   const [search, setSearch] = useState(() => initialFilters.get("search") ?? "");
   const [typeId, setTypeId] = useState(() => initialFilters.get("typeId") ?? "");
   const [subcategoryId, setSubcategoryId] = useState(() => initialFilters.get("subcategoryId") ?? "");
@@ -4255,7 +4262,8 @@ function TransactionsPage({
         subscriptionId: transaction.subscriptionId ?? undefined,
         investmentId: transaction.investmentId ?? undefined,
         investmentQuantity: transaction.investmentQuantity ?? undefined,
-        vacationId: transaction.vacationId ?? undefined
+        vacationId: transaction.vacationId ?? undefined,
+        sharedWith: transaction.sharedWith.length ? transaction.sharedWith : undefined
       });
       await loadPage();
       await refresh();
@@ -4297,31 +4305,30 @@ function TransactionsPage({
   // Rows waiting to be deleted are hidden immediately, and taken out of the totals too.
   const visibleTransactions = transactions.filter((transaction) => !pendingDeleteIds.includes(transaction.id));
   const hiddenRows = transactions.filter((transaction) => pendingDeleteIds.includes(transaction.id));
-  /* Self transfers are rows but never money in or out, so hiding one takes nothing from those. */
-  const hiddenMoney = hiddenRows.filter((transaction) => transaction.subcategoryId !== SELF_TRANSFER_SUBCATEGORY_ID);
+  const counted = countedInLedger(Boolean(typeId || subcategoryId));
   const shownTotals = transactionTotals
     ? {
         count: transactionTotals.count - hiddenRows.length,
         outflowPaise:
           transactionTotals.outflowPaise -
-          hiddenMoney.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + row.amountPaise, 0),
+          hiddenRows.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + counted(row), 0),
         inflowPaise:
           transactionTotals.inflowPaise -
-          hiddenMoney.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + row.amountPaise, 0)
+          hiddenRows.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + counted(row), 0)
       }
     : null;
   // The same for the tiles, counting only the hidden rows that fall inside the tiles' dates.
-  const hiddenTileMoney = hiddenMoney.filter(
+  const hiddenTileMoney = hiddenRows.filter(
     (row) => (!tileRange.from || row.date >= tileRange.from) && (!tileRange.to || row.date <= tileRange.to)
   );
   const shownTileTotals = tileTotals
     ? {
         outflowPaise:
           tileTotals.outflowPaise -
-          hiddenTileMoney.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + row.amountPaise, 0),
+          hiddenTileMoney.filter((row) => row.direction === "outflow").reduce((sum, row) => sum + counted(row), 0),
         inflowPaise:
           tileTotals.inflowPaise -
-          hiddenTileMoney.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + row.amountPaise, 0)
+          hiddenTileMoney.filter((row) => row.direction === "inflow").reduce((sum, row) => sum + counted(row), 0)
       }
     : null;
   const exportParams = new URLSearchParams(
@@ -4416,6 +4423,11 @@ function TransactionsPage({
           ? readUnits(editDraft.units, unitType)
           : null
         : undefined;
+      const shares =
+        behavior === "expense" && editDraft.split && editDraft.subcategoryId !== EXPENSE_EMI_SUBCATEGORY_ID
+          ? readSplit(editDraft.split, amountPaise)
+          : null;
+      if (shares?.problem) throw new Error(shares.problem);
       await Api.updateTransaction(editDraft.id, {
         date: editDraft.date,
         accountId: editDraft.accountId,
@@ -4439,7 +4451,8 @@ function TransactionsPage({
           editDraft.subcategoryId === AUTOPAY_SUBCATEGORY_ID ? editDraft.subscriptionId : "",
         investmentId: behavior === "investment" ? editDraft.investmentId : "",
         investmentQuantity,
-        vacationId: behavior === "expense" ? editDraft.vacationId : ""
+        vacationId: behavior === "expense" ? editDraft.vacationId : "",
+        sharedWith: shares?.sharedWith ?? []
       });
       setEditDraft(null);
       await loadPage();
@@ -4753,8 +4766,7 @@ function TransactionsPage({
         {!inCalendar && hasMoreTransactions && <small>More history available</small>}
         {/*
           * Export sits with the line that says what is being shown, because that is exactly what
-          * it writes out. It is hidden at phone width: a spreadsheet is opened at a desk, which
-          * is the same reasoning already applied to Import on this page.
+          * it writes out.
           */}
         <a
           className="secondary-action ledger-export"
@@ -4972,7 +4984,7 @@ function TransactionsPage({
             <EmptyState text="No transactions yet. Add one, or import a statement." art={transactionsArt} />
           )
         ) : (
-          groupTransactionsByDay(visibleTransactions).map((day) => (
+          groupTransactionsByDay(visibleTransactions, counted).map((day) => (
             <section className="ledger-day" key={day.date}>
               {/* One heading a day, carrying what the rows below it add up to. The rows no
                   longer each repeat the date. */}
@@ -4982,7 +4994,7 @@ function TransactionsPage({
                   {day.items.length} {day.items.length === 1 ? "transaction" : "transactions"}
                 </span>
                 <strong className={`ledger-day-net ${day.netPaise < 0 ? "amount-out" : "amount-in"}`}>
-                  {signedAmount(Math.abs(day.netPaise), day.netPaise < 0 ? "outflow" : "inflow")}
+                  {day.netPaise ? signedAmount(Math.abs(day.netPaise), day.netPaise < 0 ? "outflow" : "inflow") : formatINR(0)}
                 </strong>
               </h3>
               {day.items.map((transaction) => {
@@ -5318,7 +5330,11 @@ function LedgerRow({
         </strong>
         {/* The date is on the day's heading above; repeating it on every row said the same
             thing a dozen times down a page. What is left is how the money moved. */}
-        <span>{methodLabel(transaction.method)}</span>
+        <span title={transaction.sharedWith.map((share) => `${share.name} ${formatINR(share.amountPaise)}`).join(", ") || undefined}>
+          {methodLabel(transaction.method)}
+          {transaction.sharedWith.length > 0 &&
+            ` · split with ${transaction.sharedWith.length === 1 ? transaction.sharedWith[0].name : `${transaction.sharedWith.length} people`}`}
+        </span>
       </div>
       <strong className={`transaction-amount-cell ${transaction.direction === "inflow" ? "amount-in" : "amount-out"}`}>
         {signedAmount(transaction.amountPaise, transaction.direction)}
@@ -5328,6 +5344,9 @@ function LedgerRow({
               ? "Fully refunded"
               : `${formatINR(transaction.refundedPaise)} refunded`}
           </small>
+        )}
+        {transaction.sharedWith.length > 0 && (
+          <small className="refunded-note">Your share {formatINR(ownSharePaise(transaction))}</small>
         )}
       </strong>
       </div>
@@ -5347,18 +5366,16 @@ function LedgerRow({
         />
         <TransactionTag
           tone="subtype"
-          icon={<IconGlyph name={subTypeCategory.icon} size={13} />}
+          icon={<CategoryLogo icon={subTypeCategory.icon} color={subTypeCategory.color} size={28} />}
           label={subTypeCategory.name}
           title={`${typeCategory.name}: ${subTypeCategory.name}`}
-          color={subTypeCategory.color}
         />
         {cardEmiNote(transaction) && (
           <TransactionTag
             tone="subtype"
-            icon={<IconGlyph name="receipt" size={13} />}
+            icon={<CategoryLogo icon="emi" color="#7c3aed" size={28} />}
             label={cardEmiNote(transaction)!}
             title={`This payment settled ${cardEmiNote(transaction)} running on that card.`}
-            color="#7c3aed"
           />
         )}
       </div>
@@ -5546,29 +5563,31 @@ function TransactionEditRow({
         </label>
         <label>
           Type
-          <select
-            value={draft.typeId}
-            onChange={(event) => {
-              onChange({
-                ...draft,
-                typeId: event.target.value,
-                subcategoryId: "",
-                transferAccountId: cardAccounts[0]?.id ?? "",
-                loanId: "",
-                loanPaymentType: "emi",
-                subscriptionId: "",
-                investmentId: "",
-                vacationId: ""
-              });
-            }}
-          >
-            <option value="">No Type</option>
-            {categoryTypes.map((type) => (
-              <option key={type.id} value={type.id}>
-                {type.name}
-              </option>
-            ))}
-          </select>
+          <LogoSelect logo={selectedType}>
+            <select
+              value={draft.typeId}
+              onChange={(event) => {
+                onChange({
+                  ...draft,
+                  typeId: event.target.value,
+                  subcategoryId: "",
+                  transferAccountId: cardAccounts[0]?.id ?? "",
+                  loanId: "",
+                  loanPaymentType: "emi",
+                  subscriptionId: "",
+                  investmentId: "",
+                  vacationId: ""
+                });
+              }}
+            >
+              <option value="">No Type</option>
+              {categoryTypes.map((type) => (
+                <option key={type.id} value={type.id}>
+                  {type.name}
+                </option>
+              ))}
+            </select>
+          </LogoSelect>
         </label>
         <label>
           Method
@@ -5615,27 +5634,29 @@ function TransactionEditRow({
               ))}
             </select>
           ) : (
-            <select
-              value={draft.subcategoryId}
-              onChange={(event) =>
-                onChange({
-                  ...draft,
-                  subcategoryId: event.target.value,
-                  transferAccountId: "",
-                  loanId: "",
-                  subscriptionId: "",
-                  investmentId: ""
-                })
-              }
-              disabled={!selectedType}
-            >
-              <option value="">Decide later</option>
-              {availableSubcategories.map((subcategory) => (
-                <option key={subcategory.id} value={subcategory.id}>
-                  {subcategory.name}
-                </option>
-              ))}
-            </select>
+            <LogoSelect logo={availableSubcategories.find((item) => item.id === draft.subcategoryId)}>
+              <select
+                value={draft.subcategoryId}
+                onChange={(event) =>
+                  onChange({
+                    ...draft,
+                    subcategoryId: event.target.value,
+                    transferAccountId: "",
+                    loanId: "",
+                    subscriptionId: "",
+                    investmentId: ""
+                  })
+                }
+                disabled={!selectedType}
+              >
+                <option value="">Decide later</option>
+                {availableSubcategories.map((subcategory) => (
+                  <option key={subcategory.id} value={subcategory.id}>
+                    {subcategory.name}
+                  </option>
+                ))}
+              </select>
+            </LogoSelect>
           )}
         </label>
         {behavior === "card_payment" && draft.cardEmiPaise > 0 && (
@@ -5779,6 +5800,15 @@ function TransactionEditRow({
             placeholder="₹0"
           />
         </label>
+        {isExpenseSelected && draft.subcategoryId !== EXPENSE_EMI_SUBCATEGORY_ID && (
+          <SplitWithPeople
+            split={draft.split}
+            onChange={(split) => onChange({ ...draft, split })}
+            amount={draft.amount}
+            lentLoans={lentLoans}
+            transactionId={draft.id}
+          />
+        )}
       </div>
       <div className="transaction-edit-actions">
         <button className="secondary-action danger-action" onClick={onDelete}>
@@ -5857,7 +5887,8 @@ function ImportTransactionsModal({
       const result = await Api.importTransactions(file, batchId);
       if (result.errors.length > 0) {
         setErrors(result.errors);
-        setMessage("Fix the rows below and upload again. No transactions were imported.");
+        setFile(null);
+        setMessage("No transactions were imported. Fix the rows below, then choose the file again.");
         return;
       }
       await onImported(result.insertedCount, {
@@ -5876,17 +5907,8 @@ function ImportTransactionsModal({
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" ref={leaveOnUnmount}>
-      <form className="import-modal" onSubmit={submit} role="dialog" aria-modal="true">
-        <div className="modal-title-row">
-          <div>
-            <h2>Import transactions</h2>
-          </div>
-          <button type="button" className="icon-button" onClick={onClose} title="Close">
-            X
-          </button>
-        </div>
-
+    <FormDialog title="Import transactions" onClose={onClose}>
+      <form className="import-form" onSubmit={submit}>
         <a className="secondary-action import-template-link" href={Api.importTemplateUrl()}>
           <Download size={17} />
           Download sample Excel template
@@ -5898,11 +5920,19 @@ function ImportTransactionsModal({
           <input
             type="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            // Emptied first, or picking the same file again once it is corrected would not count as a change.
+            onClick={(event) => {
+              event.currentTarget.value = "";
+            }}
+            onChange={(event) => {
+              setFile(event.target.files?.[0] ?? null);
+              setErrors([]);
+              setMessage("");
+            }}
           />
         </label>
 
-        {message && <p className={errors.length > 0 ? "form-error" : "helper-text"}>{message}</p>}
+        {message && <p className="form-error">{message}</p>}
         {errors.length > 0 && (
           <div className="import-errors">
             {errors.slice(0, 8).map((error) => (
@@ -5925,7 +5955,7 @@ function ImportTransactionsModal({
           </button>
         </div>
       </form>
-    </div>
+    </FormDialog>
   );
 }
 
@@ -5948,90 +5978,6 @@ function ReportsPage({
   const [reportRetryKey, setReportRetryKey] = useState(0);
   const [selectedTypeId, setSelectedTypeId] = useState("");
   const rangeIsValid = from <= to;
-  const trendTypes = categoryTypes.filter((type) => type.behavior !== "card_payment");
-  const [trendMode, setTrendMode] = useState<TrendMode>("month");
-  const [trendMonth, setTrendMonth] = useState(initialMonth);
-  const [trendStyle, setTrendStyle] = useState<"bar" | "line">("bar");
-  const trendMonthOptions = useMemo(() => recentMonthOptions(initialMonth, 12), [initialMonth]);
-  const [trendTypeId, setTrendTypeId] = useState(
-    () => trendTypes.find((type) => type.behavior === "expense")?.id ?? trendTypes[0]?.id ?? ""
-  );
-  const [trend, setTrend] = useState<TrendReport | null>(null);
-  const [trendError, setTrendError] = useState("");
-
-  const budgetSubcategories = useMemo(
-    () =>
-      categoryTypes
-        .filter((type) => type.behavior === "expense")
-        .flatMap((type) =>
-          type.subcategories.map((subcategory) => ({
-            id: subcategory.id,
-            label: subcategory.name
-          }))
-        ),
-    [categoryTypes]
-  );
-  const [budgetMode, setBudgetMode] = useState<TrendMode>("month");
-  const [budgetMonth, setBudgetMonth] = useState(initialMonth);
-  const [budgetStyle, setBudgetStyle] = useState<"bar" | "line">("bar");
-  const [budgetSubId, setBudgetSubId] = useState(
-    () =>
-      budgetSubcategories.find((item) => /grocer/i.test(item.label))?.id ??
-      budgetSubcategories[0]?.id ??
-      ""
-  );
-  const [budgetTrend, setBudgetTrend] = useState<BudgetTrendReport | null>(null);
-  const [budgetTrendError, setBudgetTrendError] = useState("");
-
-  useEffect(() => {
-    if (trendTypeId && trendTypes.some((type) => type.id === trendTypeId)) return;
-    setTrendTypeId(trendTypes[0]?.id ?? "");
-  }, [trendTypes, trendTypeId]);
-
-  useEffect(() => {
-    if (budgetSubId && budgetSubcategories.some((item) => item.id === budgetSubId)) return;
-    setBudgetSubId(budgetSubcategories[0]?.id ?? "");
-  }, [budgetSubcategories, budgetSubId]);
-
-  useEffect(() => {
-    if (!budgetSubId) {
-      setBudgetTrend(null);
-      return;
-    }
-    let active = true;
-    setBudgetTrend(null);
-    setBudgetTrendError("");
-    Api.budgetTrend(budgetSubId, budgetMode, selectedAccountId || undefined, budgetMonth)
-      .then((next) => {
-        if (active) setBudgetTrend(next);
-      })
-      .catch((error: unknown) => {
-        if (active) setBudgetTrendError(error instanceof Error ? error.message : "Could not load the budget trend.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [budgetSubId, budgetMode, budgetMonth, selectedAccountId, refreshKey]);
-
-  useEffect(() => {
-    if (!trendTypeId) {
-      setTrend(null);
-      return;
-    }
-    let active = true;
-    setTrend(null);
-    setTrendError("");
-    Api.trendReport(trendTypeId, trendMode, selectedAccountId || undefined, trendMonth)
-      .then((next) => {
-        if (active) setTrend(next);
-      })
-      .catch((error: unknown) => {
-        if (active) setTrendError(error instanceof Error ? error.message : "Could not load the trend.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [trendTypeId, trendMode, trendMonth, selectedAccountId, refreshKey]);
 
   useEffect(() => {
     if (!rangeIsValid) {
@@ -6069,11 +6015,6 @@ function ReportsPage({
   }, [report, selectedTypeId]);
 
   const selectedType = report?.types.find((type) => type.typeId === selectedTypeId) ?? report?.types[0];
-  const trendModeLabels: Record<TrendMode, string> = {
-    week: "Week on week",
-    month: "Month on month",
-    year: "Year on year"
-  };
 
   return (
     <div className="page-grid">
@@ -6132,338 +6073,27 @@ function ReportsPage({
         )}
       </Panel>
 
-      <div className="report-panel-pair">
+      {/* Full width each, one over the other: twelve months of several lines need the room, and side
+          by side each had half of it. */}
       <Panel title="Trends">
-        <div className="trend-controls">
-          <label className="control-field toolbar-control trend-mode-control">
-            <span className="control-label">Period</span>
-            <select value={trendMode} onChange={(event) => setTrendMode(event.target.value as TrendMode)}>
-              {(["week", "month", "year"] as TrendMode[]).map((mode) => (
-                <option key={mode} value={mode}>
-                  {trendModeLabels[mode]}
-                </option>
-              ))}
-            </select>
-          </label>
-          {trendMode === "week" && (
-            <label className="control-field toolbar-control trend-month-control">
-              <span className="control-label">Month</span>
-              <select value={trendMonth} onChange={(event) => setTrendMonth(event.target.value)}>
-                {trendMonthOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="control-field toolbar-control trend-style-control">
-            <span className="control-label">Chart</span>
-            <select value={trendStyle} onChange={(event) => setTrendStyle(event.target.value as "bar" | "line")}>
-              <option value="bar">Bar</option>
-              <option value="line">Line</option>
-            </select>
-          </label>
-          <label className="control-field toolbar-control trend-type-control">
-            <span className="control-label">Type</span>
-            <select value={trendTypeId} onChange={(event) => setTrendTypeId(event.target.value)}>
-              {trendTypes.map((type) => (
-                <option key={type.id} value={type.id}>
-                  {type.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {trendError ? (
-          <EmptyState text={trendError} />
-        ) : !trendTypeId ? (
-          <EmptyState text="Add a Type in Categories to see trends." />
-        ) : !trend ? (
-          <PanelLoader label="Loading trend" />
-        ) : trend.points.every((point) => point.amountPaise === 0) ? (
-          <EmptyState
-            text={
-              trendMode === "week"
-                ? `No ${trend.typeName} recorded in ${formatMonth(trendMonth)}.`
-                : `No ${trend.typeName} recorded ${trendMode === "month" ? "this year" : "yet"}.`
-            }
-          />
-        ) : (
-          <>
-            <p className="helper-text trend-caption">
-              {trend.typeName} ·{" "}
-              {trendMode === "week"
-                ? `${formatMonth(trendMonth)}, by week`
-                : trendMode === "month"
-                  ? `${new Date().getFullYear()}, January to date`
-                  : "by year"}
-            </p>
-            {/* Budget vs actual carries a legend here; this holds the same row open so the
-                two charts start on the same line. */}
-            <div className="trend-legend-slot" aria-hidden="true" />
-            <TrendChart points={trend.points} variant={trendStyle} color="var(--thread)" />
-          </>
-        )}
-      </Panel>
-
-      <Panel title="Budget vs actual">
-        <div className="trend-controls">
-          <label className="control-field toolbar-control trend-mode-control">
-            <span className="control-label">Period</span>
-            <select value={budgetMode} onChange={(event) => setBudgetMode(event.target.value as TrendMode)}>
-              {(["week", "month", "year"] as TrendMode[]).map((mode) => (
-                <option key={mode} value={mode}>
-                  {trendModeLabels[mode]}
-                </option>
-              ))}
-            </select>
-          </label>
-          {budgetMode === "week" && (
-            <label className="control-field toolbar-control trend-month-control">
-              <span className="control-label">Month</span>
-              <select value={budgetMonth} onChange={(event) => setBudgetMonth(event.target.value)}>
-                {trendMonthOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="control-field toolbar-control trend-style-control">
-            <span className="control-label">Chart</span>
-            <select value={budgetStyle} onChange={(event) => setBudgetStyle(event.target.value as "bar" | "line")}>
-              <option value="bar">Bar</option>
-              <option value="line">Line</option>
-            </select>
-          </label>
-          <label className="control-field toolbar-control trend-type-control">
-            <span className="control-label">SubType</span>
-            <select value={budgetSubId} onChange={(event) => setBudgetSubId(event.target.value)}>
-              {budgetSubcategories.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {budgetTrendError ? (
-          <EmptyState text={budgetTrendError} />
-        ) : budgetSubcategories.length === 0 ? (
-          <EmptyState text="Add a budgetable SubType in Categories to compare against budgets." />
-        ) : !budgetSubId ? (
-          <EmptyState text="Choose a SubType to compare against its budget." />
-        ) : !budgetTrend ? (
-          <PanelLoader label="Loading budget trend" />
-        ) : budgetTrend.points.every((point) => point.actualPaise === 0 && (point.budgetPaise ?? 0) === 0) ? (
-          <EmptyState
-            text={
-              budgetMode === "week"
-                ? `No ${budgetTrend.name} activity or budget in ${formatMonth(budgetMonth)}.`
-                : `No ${budgetTrend.name} activity or budget recorded yet.`
-            }
-          />
-        ) : (
-          <>
-            <p className="helper-text trend-caption">
-              {budgetTrend.name} ·{" "}
-              {budgetMode === "week"
-                ? `${formatMonth(budgetMonth)}, by week`
-                : budgetMode === "month"
-                  ? `${new Date().getFullYear()}, January to date`
-                  : "by year"}
-            </p>
-            <BudgetTrendLegend />
-            <BudgetTrendChart points={budgetTrend.points} variant={budgetStyle} />
-          </>
-        )}
-      </Panel>
-      </div>
-    </div>
-  );
-}
-
-function BudgetTrendLegend() {
-  return (
-    <div className="budget-trend-legend">
-      <span className="budget-trend-legend-item">
-        <span className="budget-trend-swatch within" />
-        Within budget
-      </span>
-      <span className="budget-trend-legend-item">
-        <span className="budget-trend-swatch over" />
-        Over budget
-      </span>
-      <span className="budget-trend-legend-item">
-        <span className="budget-trend-swatch budget-line" />
-        Budget
-      </span>
-    </div>
-  );
-}
-
-function BudgetTrendChart({
-  points,
-  variant
-}: {
-  points: BudgetTrendPoint[];
-  variant: "bar" | "line";
-}) {
-  // Uniform: green when within budget, red when over. No per-subtype colours.
-  const withinColor = "var(--bar-quiet)";
-  const overColor = "var(--negative)";
-  const width = 760;
-  const height = 360;
-  const pad = { top: 30, right: 14, bottom: 32, left: 52 };
-  const innerWidth = width - pad.left - pad.right;
-  const innerHeight = height - pad.top - pad.bottom;
-  const max = Math.max(
-    ...points.map((point) => point.actualPaise),
-    ...points.map((point) => point.budgetPaise ?? 0),
-    1
-  );
-  const step = innerWidth / points.length;
-  const baseline = pad.top + innerHeight;
-  const yFor = (value: number) => baseline - (value / max) * innerHeight;
-  // Distinct budget levels, shown as amber value ticks on the Y axis.
-  const budgetLevels = [...new Set(points.map((point) => point.budgetPaise).filter((value): value is number => value !== null && value > 0))];
-
-  const centers = points.map((point, index) => {
-    const over = point.budgetPaise !== null && point.actualPaise > point.budgetPaise;
-    return {
-      ...point,
-      over,
-      x: pad.left + step * index + step / 2,
-      y: yFor(point.actualPaise),
-      budgetY: point.budgetPaise === null ? null : yFor(point.budgetPaise)
-    };
-  });
-
-  // Budget threshold as a continuous stepped line spanning the whole timeline: a flat
-  // dashed line while the budget is stable, stepping up/down at the boundary wherever
-  // the monthly budget changes. Runs break around periods with no budget set.
-  const budgetPaths: string[] = [];
-  let run: Array<[number, number]> = [];
-  const flushRun = () => {
-    if (run.length) budgetPaths.push(run.map(([x, y]) => `${x},${y}`).join(" "));
-    run = [];
-  };
-  centers.forEach((point, index) => {
-    if (point.budgetY === null) {
-      flushRun();
-      return;
-    }
-    const left = pad.left + step * index;
-    const right = pad.left + step * (index + 1);
-    if (run.length === 0) {
-      run.push([left, point.budgetY]);
-    } else if (run[run.length - 1][1] !== point.budgetY) {
-      run.push([left, point.budgetY]); // vertical step at the period boundary
-    }
-    run.push([right, point.budgetY]);
-  });
-  flushRun();
-
-  return (
-    <svg className="trend-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Budget versus actual chart">
-      {[0.25, 0.5, 0.75].map((fraction) => (
-        <line
-          key={fraction}
-          className="trend-gridline"
-          x1={pad.left}
-          x2={width - pad.right}
-          y1={baseline - innerHeight * fraction}
-          y2={baseline - innerHeight * fraction}
+        <TrendsReport
+          accountId={selectedAccountId}
+          categoryTypes={categoryTypes}
+          refreshKey={refreshKey}
+          onOpen={(filters) => onNavigate("transactions", filters)}
         />
-      ))}
-      <line className="trend-axis" x1={pad.left} x2={width - pad.right} y1={baseline} y2={baseline} />
-
-      <text className="trend-axis-zero" x={pad.left - 7} y={baseline + 4} textAnchor="end">
-        ₹0
-      </text>
-      {budgetLevels.map((value) => (
-        <g key={`y-budget-${value}`}>
-          <line className="budget-axis-tick" x1={pad.left - 4} x2={pad.left} y1={yFor(value)} y2={yFor(value)} />
-          <text className="budget-axis-label" x={pad.left - 7} y={yFor(value) + 4} textAnchor="end">
-            {compactINR(value)}
-          </text>
-        </g>
-      ))}
-
-      {variant === "bar" ? (
-        centers.map((point, index) => {
-          const barWidth = Math.min(step * 0.55, 52);
-          const barHeight = Math.max(baseline - point.y, point.actualPaise > 0 ? 2 : 0);
-          return (
-            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
-              <title>{`${point.label}: ${formatINR(point.actualPaise)}${
-                point.budgetPaise !== null ? ` of ${formatINR(point.budgetPaise)} budget` : ""
-              }`}</title>
-              <rect
-                x={point.x - barWidth / 2}
-                y={baseline - barHeight}
-                width={barWidth}
-                height={barHeight}
-                rx={3}
-                fill={point.over ? overColor : withinColor}
-              />
-            </g>
-          );
-        })
-      ) : (
-        <>
-          <polyline
-            className="trend-line"
-            pathLength={1}
-            stroke={withinColor}
-            points={centers.map((point) => `${point.x},${point.y}`).join(" ")}
-          />
-          {centers.map((point, index) => (
-            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
-              <title>{`${point.label}: ${formatINR(point.actualPaise)}${
-                point.budgetPaise !== null ? ` of ${formatINR(point.budgetPaise)} budget` : ""
-              }`}</title>
-              <circle cx={point.x} cy={point.y} r={4.5} fill={point.over ? overColor : withinColor} />
-            </g>
-          ))}
-        </>
-      )}
-
-      {budgetPaths.map((pointList, index) => (
-        <polyline key={`budget-${index}`} className="budget-threshold-line" points={pointList} />
-      ))}
-
-      {centers.map((point) => (
-        <g key={`labels-${point.label}`}>
-          {point.actualPaise > 0 && (
-            <text
-              className={`trend-value ${point.over ? "over" : ""}`}
-              x={point.x}
-              y={point.y - 9}
-              textAnchor="middle"
-            >
-              {compactINR(point.actualPaise)}
-            </text>
-          )}
-          <text className="trend-label" x={point.x} y={height - 10} textAnchor="middle">
-            {point.label}
-          </text>
-        </g>
-      ))}
-    </svg>
+      </Panel>
+      <Panel title="Budget vs actual">
+        <BudgetReport
+          accountId={selectedAccountId}
+          categoryTypes={categoryTypes}
+          refreshKey={refreshKey}
+          onOpen={(filters) => onNavigate("transactions", filters)}
+          onPlan={() => onNavigate("budgets")}
+        />
+      </Panel>
+    </div>
   );
-}
-
-function compactINR(paise: number) {
-  const rupees = paise / 100;
-  if (rupees >= 10000000) return `₹${(rupees / 10000000).toFixed(1).replace(/\.0$/, "")}Cr`;
-  if (rupees >= 100000) return `₹${(rupees / 100000).toFixed(1).replace(/\.0$/, "")}L`;
-  if (rupees >= 1000) return `₹${(rupees / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-  return `₹${Math.round(rupees)}`;
 }
 
 function boundedPercent(value: number, total: number) {
@@ -6471,33 +6101,31 @@ function boundedPercent(value: number, total: number) {
   return Math.round((value / total) * 100);
 }
 
-function TrendChart({
-  points,
-  variant,
-  color
-}: {
-  points: TrendPoint[];
-  variant: "bar" | "line";
-  color: string;
-}) {
+function TrendChart({ points }: { points: Array<{ label: string; amountPaise: number }> }) {
   const width = 760;
   const height = 360;
-  const pad = { top: 30, right: 14, bottom: 32, left: 14 };
+  const amounts = points.map((point) => point.amountPaise);
+  const belowZero = amounts.some((amount) => amount < 0);
+  /* A figure below zero is written under its point, so the lowest needs a line of room above the
+     month names. */
+  const pad = { top: 30, right: 14, bottom: belowZero ? 72 : 32, left: 14 };
   const innerWidth = width - pad.left - pad.right;
   const innerHeight = height - pad.top - pad.bottom;
-  const max = Math.max(...points.map((point) => point.amountPaise), 1);
+  const scale = trendScale(amounts, innerHeight);
   const step = innerWidth / points.length;
   const baseline = pad.top + innerHeight;
+  const zero = pad.top + scale(0);
 
   const centers = points.map((point, index) => ({
     ...point,
     x: pad.left + step * index + step / 2,
-    y: baseline - (point.amountPaise / max) * innerHeight
+    y: pad.top + scale(point.amountPaise)
   }));
 
   return (
     <svg className="trend-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Trend chart">
-      {[0.25, 0.5, 0.75].map((fraction) => (
+      {/* Only the zero line once something is below it: a faint quarter line beside it reads as a second zero. */}
+      {(belowZero ? [] : [0.25, 0.5, 0.75]).map((fraction) => (
         <line
           key={fraction}
           className="trend-gridline"
@@ -6507,58 +6135,36 @@ function TrendChart({
           y2={baseline - innerHeight * fraction}
         />
       ))}
-      <line className="trend-axis" x1={pad.left} x2={width - pad.right} y1={baseline} y2={baseline} />
-
-      {variant === "bar" ? (
-        centers.map((point, index) => {
-          const barWidth = Math.min(step * 0.55, 52);
-          const barHeight = Math.max(baseline - point.y, point.amountPaise > 0 ? 2 : 0);
-          /*
-           * One accent, on the month being spent in now.
-           *
-           * Every bar was the accent -- counted, twenty-two of them in one shade across two
-           * charts -- and an accent on everything marks nothing. The month you are in is the
-           * one you can still do something about, so it keeps the colour and the rest step
-           * back to a neutral. The shape still carries the comparison; the colour now carries
-           * where you are in it.
-           */
-          const isLatest = index === centers.length - 1;
-          return (
-            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
-              <title>{`${point.label}: ${formatINR(point.amountPaise)}`}</title>
-              <rect
-                x={point.x - barWidth / 2}
-                y={baseline - barHeight}
-                width={barWidth}
-                height={barHeight}
-                rx={3}
-                className={isLatest ? "trend-bar is-latest" : "trend-bar"}
-                fill={isLatest ? color : undefined}
-              />
-            </g>
-          );
-        })
-      ) : (
-        <>
-          <polyline
-            className="trend-line"
-            pathLength={1}
-            stroke={color}
-            points={centers.map((point) => `${point.x},${point.y}`).join(" ")}
-          />
-          {centers.map((point, index) => (
-            <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
-              <title>{`${point.label}: ${formatINR(point.amountPaise)}`}</title>
-              <circle cx={point.x} cy={point.y} r={4.5} fill={color} />
-            </g>
-          ))}
-        </>
+      <line className="trend-axis" x1={pad.left} x2={width - pad.right} y1={zero} y2={zero} />
+      {belowZero && (
+        <text className="trend-axis-zero" x={pad.left} y={zero - 6}>
+          ₹0
+        </text>
       )}
+
+      <polyline
+        className="trend-line"
+        pathLength={1}
+        stroke="var(--thread)"
+        points={centers.map((point) => `${point.x},${point.y}`).join(" ")}
+      />
+      {centers.map((point, index) => (
+        <g key={point.label} className="chart-mark" style={{ "--i": index } as React.CSSProperties}>
+          <title>{`${point.label}: ${formatINR(point.amountPaise)}`}</title>
+          <circle cx={point.x} cy={point.y} r={4.5} fill="var(--thread)" />
+        </g>
+      ))}
 
       {centers.map((point) => (
         <g key={`labels-${point.label}`}>
-          {point.amountPaise > 0 && (
-            <text className="trend-value" x={point.x} y={point.y - 9} textAnchor="middle">
+          {point.amountPaise !== 0 && (
+            <text
+              className={point.amountPaise < 0 ? "trend-value over" : "trend-value"}
+              x={point.x}
+              y={point.amountPaise < 0 ? point.y + 9 : point.y - 9}
+              dy={point.amountPaise < 0 ? "0.8em" : undefined}
+              textAnchor="middle"
+            >
               {compactINR(point.amountPaise)}
             </text>
           )}
@@ -6994,8 +6600,12 @@ export function budgetTileNotes(plan: BudgetPlan) {
         : `${plan.elapsedPercent}% of the month`,
     left: daysLeft === 0 ? "the month is done" : daysLeft === 1 ? "for 1 day" : `for ${daysLeft} days`,
     perDay:
-      plan.totals.remainingPaise <= 0
+      plan.totals.amountPaise === 0
+        ? "no budget yet"
+        : plan.totals.remainingPaise < 0
         ? "already past the plan"
+        : plan.totals.remainingPaise === 0
+        ? "nothing left to spend"
         : daysLeft === 0
           ? "the month is done"
           : "to land on plan"
@@ -7187,10 +6797,13 @@ export function BudgetPlanBody({
 
 function BudgetPlannerPage({
   refreshKey,
+  refresh,
   showNotice,
   requestConfirm
 }: {
   refreshKey: number;
+  /** Reads the whole app again, this plan with it: the bell warns about budgets too. */
+  refresh: () => Promise<void>;
   showNotice: (message: string) => void;
   requestConfirm: (request: ConfirmRequest) => void;
 }) {
@@ -7259,7 +6872,7 @@ function BudgetPlannerPage({
       await Api.createBudgetLine({ month, scopeType: scope.scopeType, scopeId: scope.scopeId, amountPaise });
       setAmount("");
       setAdding(false);
-      await loadPlan();
+      await refresh();
       showNotice("Budget added.");
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "Could not add budget.");
@@ -7275,7 +6888,7 @@ function BudgetPlannerPage({
     setSaving(true);
     try {
       const result = await Api.copyPreviousBudget(month);
-      await loadPlan();
+      await refresh();
       showNotice(
         result.copiedCount === 0
           ? `${formatMonth(result.fromMonth)} has nothing left to copy.`
@@ -7299,7 +6912,7 @@ function BudgetPlannerPage({
       await Api.updateBudgetLine(line.id, { amountPaise });
       setEditingId("");
       setEditAmount("");
-      await loadPlan();
+      await refresh();
       showNotice("Budget updated.");
     } catch (err) {
       showNotice(err instanceof Error ? err.message : "Could not update budget.");
@@ -7326,7 +6939,7 @@ function BudgetPlannerPage({
       onConfirm: async () => {
         try {
           await Api.deleteBudgetLine(line.id);
-          await loadPlan();
+          await refresh();
           showNotice("Budget removed.");
         } catch (err) {
           showNotice(err instanceof Error ? err.message : "Could not remove budget.");
@@ -7459,7 +7072,7 @@ export function BudgetLineCard({
     <article className={`budget-card ${line.status}`}>
       <div className="budget-card-head">
         <span className="budget-card-icon">
-          <IconGlyph name={line.icon} size={19} />
+          <CategoryLogo icon={line.icon} color={line.color} size={36} />
         </span>
         <div className="budget-card-name">
           <strong title={line.name}>{budgetCardName(line)}</strong>
@@ -8104,6 +7717,19 @@ function AccountsPage({
   );
 }
 
+/** Cards kept out of the way until asked for: the heading says how many, and opens them. */
+function FoldedGroup({ title, detail, children }: { title: string; detail: string; children: React.ReactNode }) {
+  return (
+    <details className="overview-band-fold">
+      <summary>
+        <h2>{title}</h2>
+        <span>{detail}</span>
+      </summary>
+      <div className="budget-grid accounts-grid">{children}</div>
+    </details>
+  );
+}
+
 function LoansPage({
   loans,
   lentLoans = [],
@@ -8131,6 +7757,7 @@ function LoansPage({
   const [adding, setAdding] = useState(false);
   const [lending, setLending] = useState(false);
   const [editingLent, setEditingLent] = useState<LentLoan | null>(null);
+  const [repaying, setRepaying] = useState<LentLoan | null>(null);
   /* A missed instalment picked on the calendar, being recorded. */
   const [recordingEmi, setRecordingEmi] = useState<{ loan: Loan; date: string } | null>(null);
   /*
@@ -8153,7 +7780,9 @@ function LoansPage({
   function removeLent(loan: LentLoan) {
     requestConfirm({
       message: `Delete ${loan.name}?`,
-      detail: `The lending and every repayment stay in your ledger as they are. Only this record of what ${loan.name} owes goes. This cannot be undone.`,
+      detail: loan.entries.some((entry) => entry.kind === "bill")
+        ? `Every bill and repayment stays in your ledger, and your spending stays your own share. Only this record of what ${loan.name} owes goes. This cannot be undone.`
+        : `The lending and every repayment stay in your ledger as they are. Only this record of what ${loan.name} owes goes. This cannot be undone.`,
       confirmLabel: "Delete",
       tone: "danger",
       onConfirm: async () => {
@@ -8168,6 +7797,24 @@ function LoansPage({
       }
     });
   }
+
+  /* UPI no longer lets one person send another a request for money, so what goes is a message: the
+     phone's own share sheet where there is one, and a copy to paste where there is not. */
+  async function askFor(loan: LentLoan) {
+    const text = askMessage(loan);
+    try {
+      if (navigator.share) {
+        await navigator.share({ text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        showNotice(`Message copied. Paste it to ${loan.name}.`);
+      }
+    } catch (err) {
+      /* Closing the share sheet without choosing anybody is not a failure. */
+      if (!(err instanceof DOMException && err.name === "AbortError")) showNotice("Could not open or copy the message.");
+    }
+  }
+
   const activeOutstanding = activeLoans.reduce((sum, loan) => sum + loan.outstandingPaise, 0);
   const monthlyEmiTotal = activeLoans.reduce((sum, loan) => sum + loan.monthlyEmiPaise, 0);
   /* Interest paid is history, so it counts what every loan cost, closed ones included. The two
@@ -8215,12 +7862,8 @@ function LoansPage({
     }))
     .sort((a, b) => b.amountPaise - a.amountPaise);
 
-  /* Active and Closed, each heading present only where something sits under it -- the same rule
-     the accounts page follows for banks and cards. */
-  const loanGroups = [
-    { key: "active", title: `Active ${noun}s`, loans: activeLoans },
-    { key: "closed", title: `Closed ${noun}s`, loans: closedLoans }
-  ].filter((group) => group.loans.length > 0);
+  const loanCards = (group: Loan[]) =>
+    group.map((loan) => <LoanCard key={loan.id} loan={loan} onEdit={setEditingLoan} onDelete={remove} />);
 
   return (
     <div className="page-grid loans-page">
@@ -8271,36 +7914,38 @@ function LoansPage({
           bought, so the two readings of this page look identical. */}
       <div className="accounts-split">
         <div className="accounts-split-main">
-          {loanGroups.map((group) => (
-            <section className="account-group" key={group.key}>
-              <h2 className="account-group-title">{group.title}</h2>
-              <div className="budget-grid accounts-grid">
-                {group.loans.map((loan) => (
-                  <LoanCard
-                    key={loan.id}
-                    loan={loan}
-                    onEdit={setEditingLoan}
-                    onDelete={remove}
-                  />
-                ))}
-              </div>
+          {/* Each heading is present only where something sits under it, as on the accounts page. */}
+          {activeLoans.length > 0 && (
+            <section className="account-group">
+              <h2 className="account-group-title">Active {noun}s</h2>
+              <div className="budget-grid accounts-grid">{loanCards(activeLoans)}</div>
             </section>
-          ))}
-          {loanGroups.length === 0 && (
+          )}
+          {loans.length === 0 && (
             <EmptyState text={`No ${noun}s yet. Add one to start tracking.`} art={isCardEmi ? cardEmisArt : loansArt} />
           )}
 
           {!isCardEmi && lentLoans.length > 0 && (
-            <section className="account-group">
-              <h2 className="account-group-title">
-                Lent out{owedToYou > 0 ? ` · ${formatINRWhole(owedToYou)} owed to you` : ""}
-              </h2>
-              <div className="budget-grid accounts-grid">
-                {lentLoans.map((loan) => (
-                  <LentLoanCard key={loan.id} loan={loan} onEdit={setEditingLent} onDelete={removeLent} />
-                ))}
-              </div>
-            </section>
+            <FoldedGroup
+              title="Lent out"
+              detail={`${lentLoans.length}${owedToYou > 0 ? ` · ${formatINRWhole(owedToYou)} owed to you` : ""}`}
+            >
+              {lentLoans.map((loan) => (
+                <LentLoanCard
+                  key={loan.id}
+                  loan={loan}
+                  onEdit={setEditingLent}
+                  onDelete={removeLent}
+                  onRepaid={setRepaying}
+                  onAsk={(person) => void askFor(person)}
+                />
+              ))}
+            </FoldedGroup>
+          )}
+          {closedLoans.length > 0 && (
+            <FoldedGroup title={`Closed ${noun}s`} detail={String(closedLoans.length)}>
+              {loanCards(closedLoans)}
+            </FoldedGroup>
           )}
         </div>
 
@@ -8365,6 +8010,21 @@ function LoansPage({
             onCancel={() => setLending(false)}
             onSaved={async (message) => {
               setLending(false);
+              await refresh();
+              showNotice(message);
+            }}
+          />
+        </FormDialog>
+      )}
+
+      {repaying && (
+        <FormDialog title={`Repayment from ${repaying.name}`} onClose={() => setRepaying(null)}>
+          <RecordRepaymentForm
+            loan={repaying}
+            bankAccounts={bankAccounts}
+            onCancel={() => setRepaying(null)}
+            onSaved={async (message) => {
+              setRepaying(null);
               await refresh();
               showNotice(message);
             }}
@@ -8530,8 +8190,8 @@ function LoanForm({
     <form className="stack-form loan-form" onSubmit={submit}>
       <div className="form-pair form-pair-tight">
       <label>
-        Loan name
-        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="HDFC home loan" required />
+        {isCardEmi ? "EMI name" : "Loan name"}
+        <input value={name} onChange={(event) => setName(event.target.value)} placeholder={isCardEmi ? "Phone on HDFC card" : "HDFC home loan"} required />
       </label>
       <label>
         Type of loan
@@ -8664,35 +8324,52 @@ function LoanForm({
         )}
         <button className="primary-action" disabled={saving}>
           <Plus size={18} />
-          {saving ? "Saving..." : loan ? "Save loan" : "Add loan"}
+          {saving ? "Saving..." : `${loan ? "Save" : "Add"} ${isCardEmi ? "EMI" : "loan"}`}
         </button>
       </div>
     </form>
   );
 }
 
-/** Money lent to someone: what is still owed, and how much of it has come back. */
+/** How many lines a person's card shows before the rest are asked for. */
+const LENT_LINES_SHOWN = 4;
+
+/** What someone owes: how much has come back, and the lending and shared bills it is made of. */
 function LentLoanCard({
   loan,
   onEdit,
-  onDelete
+  onDelete,
+  onRepaid,
+  onAsk
 }: {
   loan: LentLoan;
   onEdit: (loan: LentLoan) => void;
   onDelete: (loan: LentLoan) => void;
+  onRepaid: (loan: LentLoan) => void;
+  onAsk: (loan: LentLoan) => void;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const repaid = loan.owedPaise <= 0;
   const percent = loan.amountPaise > 0 ? Math.min((loan.repaidPaise / loan.amountPaise) * 100, 100) : 0;
+  const bills = loan.entries.filter((entry) => entry.kind === "bill").length;
+  const lines = showAll ? loan.entries : loan.entries.slice(0, LENT_LINES_SHOWN);
   return (
     <article className="loan-card">
       <div className="loan-card-header">
         <div className="loan-title">
           <span className="loan-icon">
-            <IconGlyph name="arrow-left-right" size={18} />
+            <CategoryLogo icon="lent" color="#ea580c" size={32} />
           </span>
           <div>
             <strong>{loan.name}</strong>
-            <span>Lent {formatDateWithYear(loan.lentOn)}</span>
+            <span>
+              {[
+                loan.directPaise > 0 || !bills ? `Lent ${formatDateWithYear(loan.lentOn)}` : "",
+                bills ? `${bills} split ${bills === 1 ? "bill" : "bills"}` : ""
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
           </div>
         </div>
         <div className="loan-header-actions">
@@ -8714,7 +8391,58 @@ function LentLoanCard({
         </div>
       </div>
 
-      <div className="loan-actions">
+      {/* A single lending says all of this above already. */}
+      {loan.entries.length > 1 || bills > 0 ? (
+        <div className="lent-lines">
+          <ul>
+            {lines.map((entry, index) => (
+              <li key={`${entry.kind}-${entry.transactionId ?? index}`}>
+                <div>
+                  <strong>{entry.kind === "repaid" ? "Paid you back" : entry.kind === "lent" ? "Money lent" : entry.title ?? "Bill"}</strong>
+                  <small>
+                    {formatDateWithYear(entry.date)}
+                    {entry.kind === "bill" && ` · ${formatINR(entry.billPaise ?? 0)} between ${entry.people}`}
+                  </small>
+                </div>
+                <div>
+                  <strong className={entry.kind === "repaid" ? "amount-in" : undefined}>
+                    {entry.kind === "repaid" ? "+" : ""}
+                    {formatINR(entry.amountPaise)}
+                  </strong>
+                  {entry.kind !== "repaid" && (
+                    <small>
+                      {entry.leftPaise === 0
+                        ? "Settled"
+                        : entry.leftPaise < entry.amountPaise
+                          ? `${formatINR(entry.leftPaise)} left`
+                          : "Owed"}
+                    </small>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {loan.entries.length > LENT_LINES_SHOWN && (
+            <button type="button" className="text-action" onClick={() => setShowAll(!showAll)}>
+              {showAll ? "Show fewer" : `Show all ${loan.entries.length}`}
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      <div className="loan-actions lent-actions">
+        {!repaid && (
+          <>
+            <button className="secondary-action" onClick={() => onRepaid(loan)}>
+              <Plus size={16} />
+              Repayment
+            </button>
+            <button className="secondary-action" onClick={() => onAsk(loan)} aria-label={`Ask ${loan.name} for it`}>
+              <Send size={16} />
+              Ask
+            </button>
+          </>
+        )}
         <button className="secondary-action" onClick={() => onEdit(loan)}>
           <Pencil size={16} />
           Edit
@@ -8745,12 +8473,14 @@ function LentLoanForm({
   onCancel?: () => void;
 }) {
   const [name, setName] = useState(loan?.name ?? "");
-  const [amount, setAmount] = useState(loan ? amountInputFromPaise(loan.amountPaise) : "");
+  const [amount, setAmount] = useState(loan ? amountInputFromPaise(loan.directPaise) : "");
   const [lentOn, setLentOn] = useState(loan?.lentOn ?? todayISO());
   const [accountId, setAccountId] = useState(bankAccounts[0]?.id ?? "");
   const [alreadyRecorded, setAlreadyRecorded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  /* Somebody who only owes shares of bills has no lending to correct: each bill holds its own. */
+  const onlyBills = loan?.directPaise === 0;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -8759,7 +8489,7 @@ function LentLoanForm({
     try {
       const payload = { name, amountPaise: parseAmountToPaise(amount), lentOn };
       if (loan) {
-        await Api.updateLentLoan(loan.id, payload);
+        await Api.updateLentLoan(loan.id, onlyBills ? { name } : payload);
         await onSaved("Lent loan updated.");
       } else {
         await Api.createLentLoan({ ...payload, accountId, alreadyRecorded });
@@ -8778,14 +8508,18 @@ function LentLoanForm({
         Lent to
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Ravi" required />
       </label>
-      <label>
-        Amount
-        <input value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="₹0" inputMode="decimal" required />
-      </label>
-      <label>
-        Lent on
-        <input type="date" min={EARLIEST_DATE} max={todayISO()} value={lentOn} onChange={(event) => setLentOn(event.target.value)} required />
-      </label>
+      {!onlyBills && (
+        <>
+          <label>
+            Amount
+            <input value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="₹0" inputMode="decimal" required />
+          </label>
+          <label>
+            Lent on
+            <input type="date" min={EARLIEST_DATE} max={todayISO()} value={lentOn} onChange={(event) => setLentOn(event.target.value)} required />
+          </label>
+        </>
+      )}
       {!loan && (
         <>
           <label>
@@ -8810,7 +8544,9 @@ function LentLoanForm({
           </small>
         </>
       )}
-      {loan && <small className="field-hint">Record repayments in Record, under Loan, Loan repaid.</small>}
+      {loan?.entries.some((entry) => entry.kind === "bill") && (
+        <small className="field-hint">To change a share, edit its bill in Transactions. Searching {loan.name} there finds every one.</small>
+      )}
       {error && <p className="form-error">{error}</p>}
       <div className="entry-form-actions">
         <button type="submit" className="primary-action" disabled={saving}>
@@ -8821,6 +8557,89 @@ function LentLoanForm({
             Cancel
           </button>
         )}
+      </div>
+    </form>
+  );
+}
+
+/**
+ * Money somebody gave back, from their card on Loans. The same row Record would make under Loan,
+ * Loan repaid, with who it is from already known.
+ */
+function RecordRepaymentForm({
+  loan,
+  bankAccounts,
+  onSaved,
+  onCancel
+}: {
+  loan: LentLoan;
+  bankAccounts: Account[];
+  onSaved: (message: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [amount, setAmount] = useState(amountInputFromPaise(loan.owedPaise));
+  const [paidOn, setPaidOn] = useState(todayISO());
+  const [accountId, setAccountId] = useState(bankAccounts[0]?.id ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const amountPaise = parseAmountToPaise(amount);
+      await Api.createTransaction({
+        date: paidOn,
+        accountId,
+        method: "upi",
+        merchant: loan.name,
+        typeId: "type_loan",
+        subcategoryId: LOAN_REPAID_SUBCATEGORY_ID,
+        amountPaise,
+        direction: "inflow",
+        kind: "transfer",
+        lentLoanId: loan.id
+      });
+      const left = loan.owedPaise - amountPaise;
+      await onSaved(left > 0 ? `${formatINR(amountPaise)} recorded. ${loan.name} owes ${formatINR(left)} more.` : `${loan.name} is all settled up.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record the repayment.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="stack-form loan-form" onSubmit={submit}>
+      <label>
+        Amount
+        <input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" required />
+      </label>
+      <label>
+        Paid back on
+        <input type="date" min={EARLIEST_DATE} max={todayISO()} value={paidOn} onChange={(event) => setPaidOn(event.target.value)} required />
+      </label>
+      <label>
+        Into account
+        <select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
+          {bankAccounts.length === 0 && <option value="">Add a bank account first</option>}
+          {bankAccounts.map((account) => (
+            <option key={account.id} value={account.id}>
+              {account.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <small className="field-hint">Saved as Loan, Loan repaid. It does not count as income.</small>
+      {error && <p className="form-error">{error}</p>}
+      <div className="entry-form-actions">
+        <button type="submit" className="primary-action" disabled={saving || !accountId}>
+          {saving ? "Saving..." : "Record"}
+        </button>
+        <button type="button" className="secondary-action" onClick={onCancel}>
+          Cancel
+        </button>
       </div>
     </form>
   );
@@ -8934,7 +8753,7 @@ function LoanCard({
       <div className="loan-card-header">
         <div className="loan-title">
           <span className="loan-icon brand-slot">
-            <LoanMark loan={loan} size={32} fallback={<IconGlyph name={loan.subcategoryIcon} size={18} />} />
+            <LoanMark loan={loan} size={32} fallback={<CategoryLogo icon={loan.subcategoryIcon} color={loan.subcategoryColor} size={32} />} />
           </span>
           <div>
             <strong>{loan.name}</strong>
@@ -9060,7 +8879,7 @@ function InvestmentsPage({
   requestConfirm
 }: {
   investments: Investment[];
-  /** The household's price for a gram of 24K and of 22K gold. */
+  /** The household's price for a gram of 24K, 22K and 18K gold. */
   goldPrices: GoldPrices;
   /** Where the kinds of investment come from: the SubTypes under the Investment Type. */
   categoryTypes: CategoryType[];
@@ -9080,6 +8899,7 @@ function InvestmentsPage({
     .filter((subcategory) => !builtInInvestmentType(subcategory));
   const [editing, setEditing] = useState<Investment | null>(null);
   const [adding, setAdding] = useState(false);
+  const [pausing, setPausing] = useState<Investment | null>(null);
   /* Which prices are being updated, and the row to start on when a card asked for it. */
   const [pricing, setPricing] = useState<{ type: PricedType; focus?: string } | null>(null);
   const [chartTypeId, setChartTypeId] = useState<string>("all");
@@ -9119,6 +8939,16 @@ function InvestmentsPage({
         }
       }
     });
+  }
+
+  async function resumeSip(investment: Investment) {
+    try {
+      await Api.updateInvestment(investment.id, { pause: null });
+      await refresh();
+      showNotice(`SIP in ${investment.name} resumed.`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not resume the SIP.");
+    }
   }
 
   /* Disti runs each time the page opens. */
@@ -9167,6 +8997,8 @@ function InvestmentsPage({
                   grouping={grouping}
                   goldPrices={goldPrices}
                   onEdit={setEditing}
+                  onPauseSip={setPausing}
+                  onResumeSip={resumeSip}
                   onDelete={remove}
                   onUpdatePrices={setPricing}
                 />
@@ -9206,6 +9038,21 @@ function InvestmentsPage({
         </Panel>
         </aside>
       </div>
+
+      {pausing && (
+        <FormDialog title={`Pause SIP in ${pausing.name}`} onClose={() => setPausing(null)}>
+          <PauseForm
+            stopAt="your fund app or bank"
+            onCancel={() => setPausing(null)}
+            onPause={async (until) => {
+              await Api.updateInvestment(pausing.id, { pause: { until } });
+              setPausing(null);
+              await refresh();
+              showNotice(`SIP in ${pausing.name} paused.`);
+            }}
+          />
+        </FormDialog>
+      )}
 
       {adding && (
         <FormDialog title="Add investment" onClose={() => setAdding(false)}>
@@ -9269,8 +9116,8 @@ function InvestmentsPage({
 }
 
 /*
- * The prices gold and stocks are valued at. Gold has two for the household, a gram of 24K and of
- * 22K; each stock has its own. Every row shows what the holdings it values come to at the price
+ * The prices gold and stocks are valued at. Gold has three for the household, a gram of 24K, 22K
+ * and 18K; each stock has its own. Every row shows what the holdings it values come to at the price
  * typed, so the owner sees the change before saving it.
  */
 function UpdatePricesForm({
@@ -9499,11 +9346,15 @@ function PriceStrip({
 function InvestmentCard({
   investment,
   onEdit,
+  onPauseSip,
+  onResumeSip,
   onDelete,
   onUpdatePrice
 }: {
   investment: Investment;
   onEdit: (investment: Investment) => void;
+  onPauseSip: (investment: Investment) => void;
+  onResumeSip: (investment: Investment) => void;
   onDelete: (investment: Investment) => void;
   onUpdatePrice: (pricing: { type: PricedType; focus?: string }) => void;
 }) {
@@ -9512,12 +9363,13 @@ function InvestmentCard({
   const pays = isPayoutInvestmentType(investment.type);
   const unitType: PricedType | null =
     investment.type === "gold" || investment.type === "stocks" ? investment.type : null;
+  const sipPaused = pausedOn(todayISO(), { pausedFrom: investment.sipPausedFrom, pausedUntil: investment.sipPausedUntil });
   return (
     <article className="loan-card investment-card">
       <div className="loan-card-header">
         <div className="loan-title">
           <span className="loan-icon">
-            <IconGlyph name={investment.icon} size={18} />
+            <CategoryLogo icon={investment.icon} color={investment.color} size={32} />
           </span>
           <div>
             <strong>{investment.name}</strong>
@@ -9618,7 +9470,11 @@ function InvestmentCard({
         <p className="investment-note">
           SIP of {formatINR(investment.sipAmountPaise)} from {investment.sipAccountName ?? "your bank"}
           {investment.sipDay ? ` · ${ordinalDay(investment.sipDay)} of the month` : ""}
-          {investment.nextSipDate ? ` · next ${formatDateWithYear(investment.nextSipDate)}` : ""}
+          {sipPaused
+            ? ` · ${pausedUntilLabel(investment.sipPausedUntil).replace("Paused", "paused")}`
+            : investment.nextSipDate
+              ? ` · next ${formatDateWithYear(investment.nextSipDate)}`
+              : ""}
         </p>
       )}
 
@@ -9651,6 +9507,12 @@ function InvestmentCard({
           <Pencil size={16} />
           Edit
         </button>
+        {investment.sipAmountPaise != null && (
+          <button type="button" className="secondary-action" onClick={() => (sipPaused ? onResumeSip : onPauseSip)(investment)}>
+            {sipPaused ? <Play size={16} /> : <Pause size={16} />}
+            {sipPaused ? "Resume SIP" : "Pause SIP"}
+          </button>
+        )}
         <button type="button" className="secondary-action danger-action" onClick={() => onDelete(investment)}>
           <Trash2 size={16} />
           Remove
@@ -9668,6 +9530,8 @@ function InvestmentGroup({
   grouping,
   goldPrices,
   onEdit,
+  onPauseSip,
+  onResumeSip,
   onDelete,
   onUpdatePrices
 }: {
@@ -9676,6 +9540,8 @@ function InvestmentGroup({
   grouping: HoldingGrouping;
   goldPrices: GoldPrices;
   onEdit: (investment: Investment) => void;
+  onPauseSip: (investment: Investment) => void;
+  onResumeSip: (investment: Investment) => void;
   onDelete: (investment: Investment) => void;
   onUpdatePrices: (pricing: { type: PricedType; focus?: string }) => void;
 }) {
@@ -9699,8 +9565,8 @@ function InvestmentGroup({
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
       >
-        <span className="investment-group-name" style={{ "--cat-color": type.color } as React.CSSProperties}>
-          <IconGlyph name={type.icon} size={16} />
+        <span className="investment-group-name">
+          <CategoryLogo icon={type.icon} color={type.color} size={28} />
           {type.label}
           <span className="investment-group-count">{items.length}</span>
         </span>
@@ -9744,6 +9610,8 @@ function InvestmentGroup({
                   key={investment.id}
                   investment={investment}
                   onEdit={onEdit}
+                  onPauseSip={onPauseSip}
+                  onResumeSip={onResumeSip}
                   onDelete={onDelete}
                   onUpdatePrice={onUpdatePrices}
                 />
@@ -9905,8 +9773,7 @@ function InvestmentForm({
           const created = await Api.createSubcategory({
             typeId: kindParent.id,
             name: typed,
-            icon: (ICON_OPTIONS as readonly string[]).includes(kindParent.icon) ? kindParent.icon : ICON_OPTIONS[0],
-            color: (COLOR_OPTIONS as readonly string[]).includes(kindParent.color) ? kindParent.color : COLOR_OPTIONS[0]
+            ...startingLogo(typed, kindParent)
           });
           subcategoryId = created.id;
           madeKind = true;
@@ -9920,7 +9787,7 @@ function InvestmentForm({
       let shares: number | undefined;
       if (priced) {
         const what = type === "gold" ? "grams" : "shares";
-        if (type === "gold" && !purity) throw new Error("Choose whether this gold is 24K or 22K.");
+        if (type === "gold" && !purity) throw new Error("Choose whether this gold is 24K, 22K or 18K.");
         if (!sharesInput.trim() || !Number.isFinite(units) || units <= 0) {
           throw new Error(`Enter how many ${what} this holding has.`);
         }
@@ -10023,20 +9890,22 @@ function InvestmentForm({
     <form className="stack-form loan-form" onSubmit={submit}>
       <label>
         Type
-        <select value={kind} onChange={(event) => setKind(event.target.value)}>
-          {INVESTMENT_TYPES.filter((option) => option.id !== "other").map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-          {ownKinds.map((option) => (
-            <option key={option.id} value={`${OWN_KIND}${option.id}`}>
-              {option.name}
-            </option>
-          ))}
-          {kind === "other" && <option value="other">Other</option>}
-          <option value={NEW_KIND}>+ Add new…</option>
-        </select>
+        <LogoSelect logo={INVESTMENT_TYPES.find((option) => option.id === kind) ?? ownKinds.find((option) => `${OWN_KIND}${option.id}` === kind)}>
+          <select value={kind} onChange={(event) => setKind(event.target.value)}>
+            {INVESTMENT_TYPES.filter((option) => option.id !== "other").map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+            {ownKinds.map((option) => (
+              <option key={option.id} value={`${OWN_KIND}${option.id}`}>
+                {option.name}
+              </option>
+            ))}
+            {kind === "other" && <option value="other">Other</option>}
+            <option value={NEW_KIND}>+ Add new…</option>
+          </select>
+        </LogoSelect>
       </label>
       {kind === NEW_KIND && (
         <label>
@@ -10369,7 +10238,8 @@ function readUnits(text: string, type: PricedType) {
 
 const GOLD_PURITY_OPTIONS: { id: GoldPurity; label: string }[] = [
   { id: "24k", label: "24K" },
-  { id: "22k", label: "22K" }
+  { id: "22k", label: "22K" },
+  { id: "18k", label: "18K" }
 ];
 
 /** A price for a field: whole rupees without a trailing .00, paise when there are any. */
@@ -10600,8 +10470,8 @@ function VacationCard({
             return (
               <div className="vacation-breakdown-row" key={item.subcategoryId}>
                 <span className="vacation-breakdown-name">
-                  <IconGlyph name={item.icon} size={14} />
-                  {item.name}
+                  <CategoryLogo icon={item.icon} color={item.color} size={24} />
+                  <span>{item.name}</span>
                 </span>
                 <div className="vacation-breakdown-bar">
                   <span style={{ width: `${share}%` }} />
@@ -10899,7 +10769,7 @@ function GoalsPage({
 
       {adding && (
         <FormDialog title="Add goal" onClose={() => setAdding(false)}>
-          <GoalForm goal={null} accounts={accounts} investments={investments} onCancel={() => setAdding(false)} onSaved={saved} />
+          <GoalForm goal={null} places={open.length + 1} accounts={accounts} investments={investments} onCancel={() => setAdding(false)} onSaved={saved} />
         </FormDialog>
       )}
       {editing && (
@@ -10907,6 +10777,7 @@ function GoalsPage({
           <GoalForm
             key={editing.id}
             goal={editing}
+            places={open.length}
             accounts={accounts}
             investments={investments}
             onCancel={() => setEditing(null)}
@@ -10946,8 +10817,8 @@ function GoalCard({
     <article className="loan-card goal-card">
       <div className="loan-card-header">
         <div className="loan-title">
-          <span className="loan-icon">
-            <PiggyBank size={18} />
+          <span className="loan-icon goal-rank">
+            {goal.priority === null ? <PiggyBank size={18} /> : <b aria-label={`Priority ${goal.priority}`}>{goal.priority}</b>}
           </span>
           <div>
             <strong>{goal.name}</strong>
@@ -10978,12 +10849,15 @@ function GoalCard({
 
 function GoalForm({
   goal,
+  places,
   accounts,
   investments,
   onSaved,
   onCancel
 }: {
   goal: SavingsGoal | null;
+  /** How many places there are to choose from, this goal's own included. */
+  places: number;
   accounts: Account[];
   investments: Investment[];
   onSaved: (message: string) => Promise<void>;
@@ -10994,6 +10868,7 @@ function GoalForm({
   const [name, setName] = useState(goal?.name ?? "");
   const [target, setTarget] = useState(goal ? amountInputFromPaise(goal.targetPaise) : "");
   const [targetDate, setTargetDate] = useState(goal?.targetDate ?? "");
+  const [priority, setPriority] = useState(goal ? goal.priority : places);
   /* "account:<id>", "investment:<id>" or "manual". */
   const [source, setSource] = useState(
     goal?.accountId ? `account:${goal.accountId}` : goal?.investmentId ? `investment:${goal.investmentId}` : "manual"
@@ -11034,6 +10909,7 @@ function GoalForm({
           name: name.trim(),
           targetPaise,
           targetDate: targetDate || null,
+          ...(priority === null ? {} : { priority }),
           ...links,
           ...(kind === "manual" ? { savedPaise } : {})
         });
@@ -11043,6 +10919,7 @@ function GoalForm({
           name: name.trim(),
           targetPaise,
           targetDate: targetDate || null,
+          ...(priority === null ? {} : { priority }),
           ...links,
           ...(kind === "manual" ? { savedPaise } : {})
         });
@@ -11071,6 +10948,20 @@ function GoalForm({
           <input type="date" min={todayISO()} max={LATEST_DATE} value={targetDate} onChange={(event) => setTargetDate(event.target.value)} />
         </label>
       </div>
+      {/* A goal already reached has no place to choose, and the only goal is first whatever is picked. */}
+      {priority !== null && places > 1 && (
+        <label>
+          Priority
+          <select value={priority} onChange={(event) => setPriority(Number(event.target.value))}>
+            {Array.from({ length: places }, (_, index) => index + 1).map((place) => (
+              <option key={place} value={place}>
+                {place === 1 ? "1, matters most" : place}
+              </option>
+            ))}
+          </select>
+          <small className="field-hint">The other goals keep their order and move to make room.</small>
+        </label>
+      )}
       <label>
         What fills it
         <select value={source} onChange={(event) => setSource(event.target.value)}>
@@ -11284,7 +11175,7 @@ function InsuranceCard({
         <div className="loan-title">
           <span className="loan-icon brand-slot">
             {/* The insurer, read from the policy's name: "Star Health family floater" is Star Health. */}
-            <BrandMark brand={guessBrand(policy.name)} size={32} fallback={<IconGlyph name={insuranceKindIcon(policy.kind)} size={18} />} />
+            <BrandMark brand={guessBrand(policy.name)} size={32} fallback={<CategoryLogo {...insuranceKindLogo(policy.kind)} size={32} />} />
           </span>
           <div>
             <strong>{policy.name}</strong>
@@ -11528,8 +11419,12 @@ function SubscriptionsPage({
   const debitAccounts = accounts.filter(
     (account) => !account.isArchived && (account.type === "bank" || account.type === "credit_card")
   );
+  const [pausing, setPausing] = useState<AutopaySubscription | null>(null);
   const active = subscriptions.filter((subscription) => !subscription.isArchived);
-  const activeCount = active.filter((subscription) => subscription.status === "active").length;
+  /* A paused one costs nothing this month, so it is in neither tile. */
+  const isPaused = (subscription: AutopaySubscription) =>
+    subscription.status === "active" && pausedOn(todayISO(), subscription);
+  const running = active.filter((subscription) => subscription.status === "active" && !isPaused(subscription));
   /*
    * What it costs a month, which is no longer the same as adding the amounts up.
    *
@@ -11538,21 +11433,24 @@ function SubscriptionsPage({
    * as twelve thousand a month. Each amount is therefore spread over the months its cadence
    * covers, which is what the tile has always claimed to show.
    */
-  const monthlyTotal = active
-    .filter((subscription) => subscription.status === "active")
-    .reduce((sum, subscription) => {
-      const months = cadenceMonths(subscription.cadence);
-      return sum + (months > 0 ? Math.round(subscription.amountPaise / months) : 0);
-    }, 0);
+  const monthlyTotal = running.reduce((sum, subscription) => {
+    const months = cadenceMonths(subscription.cadence);
+    return sum + (months > 0 ? Math.round(subscription.amountPaise / months) : 0);
+  }, 0);
 
-  /* Running and finished, the way the accounts page groups banks and cards: a heading only
+  /* Running, paused and finished, the way the accounts page groups banks and cards: a heading only
      where something sits under it. "Expired" is the subscription's own word for a term that has
      run its course -- it is not archived, and it is not gone. */
   const subscriptionGroups = [
     {
       key: "running",
       title: "Running",
-      subscriptions: active.filter((subscription) => subscription.status === "active")
+      subscriptions: running
+    },
+    {
+      key: "paused",
+      title: "Paused",
+      subscriptions: active.filter(isPaused)
     },
     {
       key: "finished",
@@ -11560,6 +11458,16 @@ function SubscriptionsPage({
       subscriptions: active.filter((subscription) => subscription.status !== "active")
     }
   ].filter((group) => group.subscriptions.length > 0);
+
+  async function resume(subscription: AutopaySubscription) {
+    try {
+      await Api.updateSubscription(subscription.id, { pause: null });
+      await refresh();
+      showNotice(`${subscription.name} resumed.`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not resume the subscription.");
+    }
+  }
 
   function remove(subscription: AutopaySubscription) {
     requestConfirm({
@@ -11595,7 +11503,7 @@ function SubscriptionsPage({
         }
       />
       <section className="summary-grid mini loan-summary-grid">
-        <SummaryCard label="Active subscriptions" value={String(activeCount)} icon={<CalendarClock />} />
+        <SummaryCard label="Active subscriptions" value={String(running.length)} icon={<CalendarClock />} />
         <SummaryCard label="Monthly total" value={formatINRWhole(monthlyTotal)} countPaise={monthlyTotal} icon={<ArrowDownUp />} />
       </section>
 
@@ -11645,6 +11553,8 @@ function SubscriptionsPage({
                 key={subscription.id}
                 subscription={subscription}
                 onEdit={setEditing}
+                onPause={setPausing}
+                onResume={resume}
                 onDelete={remove}
               />
             ))}
@@ -11654,6 +11564,21 @@ function SubscriptionsPage({
 
       {subscriptionGroups.length === 0 && (
         <EmptyState text="No subscriptions yet. Add one to start tracking." art={autopayArt} />
+      )}
+
+      {pausing && (
+        <FormDialog title={`Pause ${pausing.name}`} onClose={() => setPausing(null)}>
+          <PauseForm
+            stopAt="your UPI app or bank"
+            onCancel={() => setPausing(null)}
+            onPause={async (until) => {
+              await Api.updateSubscription(pausing.id, { pause: { until } });
+              setPausing(null);
+              await refresh();
+              showNotice(`${pausing.name} paused.`);
+            }}
+          />
+        </FormDialog>
       )}
 
       {tracking && (
@@ -11711,19 +11636,81 @@ function SubscriptionsPage({
   );
 }
 
+/** When a paused AutoPay or SIP starts again. */
+function pausedUntilLabel(until: string | null) {
+  return until ? `Paused until ${formatDateWithYear(until)}` : "Paused until you resume it";
+}
+
+/** Pauses an AutoPay or a fund's SIP from today, until a day or until it is resumed. */
+function PauseForm({
+  stopAt,
+  onPause,
+  onCancel
+}: {
+  /** Where the real payment is paused, since this only stops it being recorded. */
+  stopAt: string;
+  onPause: (until: string | null) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [until, setUntil] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await onPause(until || null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not pause it.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="stack-form loan-form" onSubmit={submit}>
+      <label>
+        Start again on (optional)
+        <input type="date" min={addDays(todayISO(), 1)} max={LATEST_DATE} value={until} onChange={(event) => setUntil(event.target.value)} />
+      </label>
+      <p className="helper-text">
+        Payments due from today are skipped while it is paused, and not made up later. One that was already due is still
+        recorded once the bank can cover it. Leave the date empty to wait until you resume it. To stop the money itself,
+        pause it in {stopAt} too.
+      </p>
+      {error && <p className="form-error">{error}</p>}
+      <div className="loan-form-actions">
+        <button type="button" className="secondary-action" onClick={onCancel} disabled={saving}>
+          Cancel
+        </button>
+        <button className="primary-action" disabled={saving}>
+          <Pause size={18} />
+          {saving ? "Pausing..." : "Pause"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function SubscriptionCard({
   subscription,
   onEdit,
+  onPause,
+  onResume,
   onDelete
 }: {
   subscription: AutopaySubscription;
   onEdit: (subscription: AutopaySubscription) => void;
+  onPause: (subscription: AutopaySubscription) => void;
+  onResume: (subscription: AutopaySubscription) => void;
   /* Archive and Restore were a pair; the owner asked for delete instead, and there is nothing
      to restore from. The payments a deleted subscription made stay on the transactions. */
   onDelete?: (subscription: AutopaySubscription) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const expired = subscription.status === "expired";
+  const paused = !expired && pausedOn(todayISO(), subscription);
   return (
     <article className="loan-card">
       <div className="loan-card-header">
@@ -11732,7 +11719,7 @@ function SubscriptionCard({
             <BrandMark
               brand={resolveBrand(subscription.logo, subscription.name)}
               size={32}
-              fallback={<IconGlyph name="calendar-clock" size={18} />}
+              fallback={<CategoryLogo icon="calendar-clock" color="#4f46e5" size={32} />}
             />
           </span>
           <div>
@@ -11746,7 +11733,7 @@ function SubscriptionCard({
               One with no bank set only reminds, and wears no chip. */}
           {subscription.accountName && <span className="loan-bank">{subscription.accountName}</span>}
           <span className={`subscription-status ${expired ? "expired" : "active"}`}>
-            {expired ? "Expired" : "Active"}
+            {expired ? "Expired" : paused ? "Paused" : "Active"}
           </span>
           <button
             type="button"
@@ -11763,7 +11750,11 @@ function SubscriptionCard({
       <div className="loan-card-quick">
         <span>Payments made</span>
         <strong>{subscription.paymentCount}</strong>
-        <small>{cadenceLabel(subscription.cadence)} until {formatDateWithYear(subscription.endDate)}</small>
+        <small>
+          {paused
+            ? pausedUntilLabel(subscription.pausedUntil)
+            : `${cadenceLabel(subscription.cadence)} until ${formatDateWithYear(subscription.endDate)}`}
+        </small>
       </div>
 
       {expanded && <>
@@ -11794,6 +11785,12 @@ function SubscriptionCard({
           <Pencil size={16} />
           Edit
         </button>
+        {!expired && (
+          <button type="button" className="secondary-action" onClick={() => (paused ? onResume : onPause)(subscription)}>
+            {paused ? <Play size={16} /> : <Pause size={16} />}
+            {paused ? "Resume" : "Pause"}
+          </button>
+        )}
         {onDelete && (
           <button type="button" className="secondary-action danger-action" onClick={() => onDelete(subscription)}>
             <Trash2 size={16} />
@@ -11952,14 +11949,17 @@ function CategoriesPage({
   const [name, setName] = useState("");
   const [typeId, setTypeId] = useState(categoryTypes.find((type) => type.behavior !== "card_payment")?.id ?? "");
   const [behavior, setBehavior] = useState<TaxonomyBehavior>("expense");
-  const [icon, setIcon] = useState(iconOptions[0]);
-  const [color, setColor] = useState(colorOptions[0]);
+  /* Null until somebody picks: until then the logo follows the name as it is typed. */
+  const [picked, setPicked] = useState<{ icon: string; color: string } | null>(null);
+  const [editing, setEditing] = useState<LogoEdit | null>(null);
   const [openTypeIds, setOpenTypeIds] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   const parentTypes = useMemo(
     () => categoryTypes.filter((type) => type.behavior !== "card_payment"),
     [categoryTypes]
   );
+
+  const logo = picked ?? startingLogo(name, mode === "subtype" ? parentTypes.find((type) => type.id === typeId) : undefined);
 
   useEffect(() => {
     if (typeId && parentTypes.some((type) => type.id === typeId)) return;
@@ -11984,11 +11984,12 @@ function CategoriesPage({
     event.preventDefault();
     try {
       if (mode === "type") {
-        await Api.createCategoryType({ name, behavior, icon, color });
+        await Api.createCategoryType({ name, behavior, ...logo });
       } else {
-        await Api.createSubcategory({ typeId, name, icon, color });
+        await Api.createSubcategory({ typeId, name, ...logo });
       }
       setName("");
+      setPicked(null);
       setAdding(false);
       await refresh();
       showNotice(mode === "type" ? "Type created." : "SubType created.");
@@ -12058,15 +12059,24 @@ function CategoriesPage({
                   onClick={() => toggleTypeOpen(categoryType.id)}
                 >
                   <ChevronDown size={16} />
-                  <CategoryBadge category={typeToCategory(categoryType)} />
+                  <CategoryBadge category={typeToCategory(categoryType)} size={40} />
                 </button>
                 <span className="category-flags">
                   {categoryType.isLocked ? "Locked" : categoryType.isSystem ? "Default" : "Custom"}
                 </span>
                 <button
+                  className="icon-button"
+                  onClick={() => setEditing({ kind: "type", item: categoryType })}
+                  aria-label={`Change the logo of ${categoryType.name}`}
+                  title="Change logo"
+                >
+                  <Pencil size={16} />
+                </button>
+                <button
                   className="icon-button danger"
                   onClick={() => removeType(categoryType)}
                   disabled={categoryType.isLocked}
+                  aria-label={`Delete ${categoryType.name}`}
                   title={categoryType.isLocked ? "This Type is locked" : "Delete Type"}
                 >
                   <Trash2 size={16} />
@@ -12078,11 +12088,20 @@ function CategoriesPage({
                 <div className="taxonomy-subtypes">
                   {categoryType.subcategories.map((subcategory) => (
                     <div className="taxonomy-subtype-row" key={subcategory.id}>
-                      <CategoryBadge category={subcategoryToCategory(subcategory)} compact />
+                      <CategoryBadge category={subcategoryToCategory(subcategory)} size={36} />
+                      <button
+                        className="icon-button"
+                        onClick={() => setEditing({ kind: "subtype", item: subcategory })}
+                        aria-label={`Change the logo of ${subcategory.name}`}
+                        title="Change logo"
+                      >
+                        <Pencil size={16} />
+                      </button>
                       <button
                         className="icon-button danger"
                         onClick={() => removeSubcategory(subcategory)}
                         disabled={subcategory.isLocked}
+                        aria-label={`Delete ${subcategory.name}`}
                         title={subcategory.isLocked ? "This SubType is locked" : "Delete SubType"}
                       >
                         <Trash2 size={16} />
@@ -12141,37 +12160,7 @@ function CategoriesPage({
               required
             />
           </label>
-          <div>
-            <span className="field-label">Icon</span>
-            <div className="icon-grid">
-              {iconOptions.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={icon === option ? "selected" : ""}
-                  onClick={() => setIcon(option)}
-                  title={option}
-                >
-                  <IconGlyph name={option} size={18} />
-                </button>
-              ))}
-            </div>
-          </div>
-          <div>
-            <span className="field-label">Color</span>
-            <div className="color-grid">
-              {colorOptions.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={color === option ? "selected" : ""}
-                  style={{ background: option }}
-                  onClick={() => setColor(option)}
-                  title={option}
-                />
-              ))}
-            </div>
-          </div>
+          <LogoPicker {...logo} onChange={setPicked} />
           <div className="dialog-form-actions">
             <button type="button" className="secondary-action" onClick={() => setAdding(false)}>
               Cancel
@@ -12184,7 +12173,60 @@ function CategoriesPage({
         </form>
       </FormDialog>
       )}
+
+      {editing && (
+        <LogoDialog
+          edit={editing}
+          onClose={() => setEditing(null)}
+          onSaved={async () => {
+            setEditing(null);
+            await refresh();
+            showNotice("Logo changed.");
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+type LogoEdit = { kind: "type"; item: CategoryType } | { kind: "subtype"; item: Subcategory };
+
+function LogoDialog({ edit, onClose, onSaved }: { edit: LogoEdit; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [logo, setLogo] = useState({ icon: edit.item.icon, color: edit.item.color });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await (edit.kind === "type"
+        ? Api.updateCategoryTypeLogo(edit.item.id, logo)
+        : Api.updateSubcategoryLogo(edit.item.id, logo));
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change the logo.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <FormDialog title="Change logo" onClose={onClose}>
+      <form className="stack-form" onSubmit={submit}>
+        <CategoryBadge category={{ ...(edit.kind === "type" ? typeToCategory(edit.item) : subcategoryToCategory(edit.item)), ...logo }} size={56} />
+        <LogoPicker {...logo} onChange={setLogo} />
+        {error && <p className="form-error">{error}</p>}
+        <div className="dialog-form-actions">
+          <button type="button" className="secondary-action" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          <button className="primary-action" disabled={saving}>
+            {saving ? "Saving..." : "Save logo"}
+          </button>
+        </div>
+      </form>
+    </FormDialog>
   );
 }
 
@@ -12407,18 +12449,9 @@ function OutflowMixChart({
   types: MonthlyReport["types"];
   onTypeClick?: (typeId: string) => void;
 }) {
-  const outflowTypes = [...types.filter((type) => !INFLOW_BEHAVIORS.has(type.behavior))].sort(
-    (a, b) => b.amountPaise - a.amountPaise
-  );
+  const outflowTypes = cashflowPartsFromTypes(types, "out");
   const outflowPaise = outflowTypes.reduce((sum, type) => sum + type.amountPaise, 0);
-  const outflowSegments = consolidateDonutSegments(
-    outflowTypes.map((type) => ({
-      id: type.typeId,
-      name: type.name,
-      color: type.color,
-      amountPaise: type.amountPaise
-    }))
-  );
+  const outflowSegments = consolidateDonutSegments(outflowTypes);
 
   return (
     <div className="report-analytics outflow-mix-analytics">
@@ -12498,7 +12531,7 @@ function ReportTypeAnalytics({
               type="button"
               aria-pressed={selected.typeId === type.typeId}
             >
-              <CategoryBadge category={typeToCategory(type)} compact />
+              <CategoryBadge category={typeToCategory(type)} />
             </button>
           ))}
         </div>
@@ -12821,13 +12854,10 @@ function consolidateDonutSegments(segments: DonutSegment[], maxSegments = 8): Do
   ];
 }
 
-function CategoryBadge({ category, compact = false }: { category: Category; compact?: boolean }) {
+function CategoryBadge({ category, size = 24 }: { category: Category; size?: number }) {
   return (
-    <span
-      className={`category-badge ${compact ? "compact" : ""}`}
-      style={{ "--cat-color": category.color } as React.CSSProperties}
-    >
-      <IconGlyph name={category.icon} size={14} />
+    <span className="category-badge">
+      <CategoryLogo icon={category.icon} color={category.color} size={size} />
       <span className="category-badge-label">{category.name}</span>
     </span>
   );
@@ -12837,39 +12867,29 @@ function TransactionTag({
   icon,
   label,
   tone = "neutral",
-  color,
   title
 }: {
   icon?: React.ReactNode;
   label: string;
   title?: string;
   tone?: "neutral" | "account" | "method" | "type" | "subtype";
-  color?: string;
 }) {
-  const colorStyle = color ? ({ "--cat-color": color } as React.CSSProperties) : undefined;
-
   return (
-    <span className={`transaction-tag ${tone}`} style={colorStyle} title={title}>
+    <span className={`transaction-tag ${tone}`} title={title}>
       {icon}
       <span>{label}</span>
     </span>
   );
 }
 
-function TransactionTaxonomyBadge({
-  transaction,
-  compact = false
-}: {
-  transaction: Transaction;
-  compact?: boolean;
-}) {
+function TransactionTaxonomyBadge({ transaction }: { transaction: Transaction }) {
   const typeCategory = typeCategoryFromTransaction(transaction);
   const category = categoryFromTransaction(transaction);
   const emiNote = cardEmiNote(transaction);
   return (
-    <span className={`taxonomy-badges ${compact ? "compact" : ""}`}>
-      <CategoryBadge category={typeCategory} compact={compact} />
-      <CategoryBadge category={category} compact={compact} />
+    <span className="taxonomy-badges">
+      <CategoryBadge category={typeCategory} />
+      <CategoryBadge category={category} />
       {/* The same note the ledger row carries, so a bill that settled an EMI says so wherever
           it is listed rather than only in one of the two views. */}
       {emiNote && (
@@ -12877,13 +12897,12 @@ function TransactionTaxonomyBadge({
           category={{
             id: "card-emi-note",
             name: emiNote,
-            icon: "receipt",
+            icon: "emi",
             color: "#7c3aed",
             isSystem: true,
             isLocked: false,
             sortOrder: 0
           }}
-          compact={compact}
         />
       )}
     </span>
@@ -12982,9 +13001,14 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
       "Tap Speak and say one payment in a sentence: the amount, the bank or card, and what it was for, such as 300 rupees from HDFC on groceries. Say yesterday, or the date, if it was not today. It stops listening shortly after you stop talking, or when you tap Done. The card that comes back shows what was heard and what was made of it. If more than one of your accounts fits, it asks which. Correct anything that is wrong and tap Save; nothing is added until you do. A transfer, a card bill or an investment opens the full form instead, with what you said already in it. The recording goes to OpenAI to be read, and this app does not keep it. With it go the names of your accounts, Types and SubTypes, and anything you have put in Merchant / note more than once, so a shop you use often is spelled right. Your balances and past transactions are not sent. You can add up to 40 a day this way, unless everyone here together has reached the most this site takes in a day. If you see no Speak button, this copy has not been set up for it."
   },
   {
+    question: "How do I split a bill with other people?",
+    answer:
+      "When you add an expense, tick Split with people?, say how many it is between and whether you are one of them, and name the rest. Everyone gets an equal share; type an amount beside anybody who owes more or less and the others adjust. The whole bill leaves your account, but only your share counts as spending, in Reports, budgets and trips alike. What each person owes goes on a card with their name under Lent out on Loans, with the bills it comes from, and the next bill with the same name is added to the same card. When they pay, use Repayment on that card: it comes off their oldest bill first and is not counted as income. Ask writes them a message with what is left, for you to send. To change a split, edit the bill in Transactions, where searching a name finds every bill they are on."
+  },
+  {
     question: "How is 'Available cash' calculated?",
     answer:
-      "It's the money across your bank accounts only: each account's starting balance, plus every income you recorded into it, minus every expense, transfer and card payment made from it. A food card's balance is not in this figure, because it cannot pay rent, a card bill or an EMI; it is shown beside the figure instead, and it still counts toward your net worth."
+      "It's the money across your bank accounts only: each account's starting balance, plus every income you recorded into it, minus every expense, transfer and card payment made from it. A food card's balance is not in this figure, because it cannot pay rent, a card bill or an EMI; it is on Accounts, under the card itself, and it still counts toward your net worth."
   },
   {
     question: "How is a credit card's 'Outstanding' and 'Available limit' calculated?",
@@ -12994,7 +13018,7 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
   {
     question: "How is 'This month spending' calculated?",
     answer:
-      "It adds up every expense dated in the current calendar month. Income, transfers between your own accounts, and credit-card payments are not counted as spending."
+      "It adds up every expense dated in the current calendar month, and only your own share of a bill you split with people. Income, transfers between your own accounts, and credit-card payments are not counted as spending."
   },
   {
     question: "What do the budget labels mean: On track, Watch, Likely to exceed, Over budget?",
@@ -13024,7 +13048,12 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
   {
     question: "How are Inflow, Outflow and Savings in Reports calculated?",
     answer:
-      "Inflow adds up everything that brought money in for the period (income, plus any refund that isn't tied to a purchase). A refund recorded with the Refund button on a purchase isn't inflow: it reduces that purchase's SubType instead, so it never makes a month look like you earned more. Outflow adds up everything that took money out (expense, loan, investment, transfer, credit-card payment and any other outflow categories). Savings is simply Inflow minus Outflow. Positive means you kept money, negative means you spent more than came in. Self transfers are left out of both sides, because moving money between your own accounts is not income or spending. The Outflow figure on the Overview uses this exact same calculation."
+      "Inflow adds up everything that brought money in for the period (income, plus any refund that isn't tied to a purchase). A refund recorded with the Refund button on a purchase isn't inflow: it reduces that purchase's SubType instead, so it never makes a month look like you earned more. Outflow adds up what you spent, loan EMIs and what you invested. Paying a credit card bill isn't outflow, because what you bought on the card already counted on the day you bought it; only the EMI instalments in a bill count. Money you lend or get back, balance corrections and other people's shares of a split bill are left out too. Savings is simply Inflow minus Outflow. Positive means you kept money, negative means you spent more than came in. Self transfers are left out of both sides, because moving money between your own accounts is not income or spending. The Outflow figure on the Overview uses this exact same calculation, and so do Money out and Money in on Transactions, except that a refund shows there as Money in. To add up the card bills themselves, choose Credit Card Payment as the Type on Transactions."
+  },
+  {
+    question: "How do I see last year month by month?",
+    answer:
+      "Open Reports and go to Trends. Leave Compare on Months and choose the year beside it: all twelve months are drawn, and the table under the chart has every month's figure. Under Show, choose a Type such as Expense to see each of its SubTypes. Budget vs actual has the same choice of year. For one total for the whole year, press Last year at the top of Reports."
   },
   {
     question: "How do I move money between my own bank accounts?",
@@ -13055,6 +13084,11 @@ const FAQ_ITEMS: Array<{ question: string; answer: string }> = [
     question: "Can AutoPay and SIPs pay themselves?",
     answer:
       "Yes, once you tell them which bank to use. An AutoPay with a bank attached takes its payment on its own day: if the balance covers it, the payment is written and the balance drops; if it doesn't, nothing happens at all and the payment stays listed under Upcoming payments against the bank that fell short. A mutual fund bought as a SIP works the same way — you give the monthly amount, the day and the bank, and each instalment is taken when the bank can cover it and added to the fund. Neither ever pays twice for the same month, and neither back-dates: nothing is written for a day before you set it up."
+  },
+  {
+    question: "How do I pause an AutoPay or a SIP?",
+    answer:
+      "Open the AutoPay, or the fund in Investments, and press Pause. Give the day it should start again, or leave the date empty and press Resume when you are ready. Nothing that falls due while it is paused is recorded, it is left out of the monthly total and Upcoming payments, and the bell stays quiet about it. What it skips is never made up later: the first payment after the pause is the next one due. A payment that was already due before you paused, and that the bank could not cover, is still owed: it stays listed and is recorded once the money is there. What a fund already holds does not change. This app only records the payment, so pause it in your UPI app, fund app or bank too, or the money will still leave your account."
   },
   {
     question: "My credit card EMIs are part of the card bill. How do I record that?",
@@ -13341,7 +13375,7 @@ function DeleteAccountRow({ onDeleted }: { onDeleted: () => void }) {
       <span className="settings-row-label">Delete account</span>
       <p className="delete-account-warning">
         This deletes your account and every account, transaction, budget, AutoPay, loan and plan in it, straight away.
-        It cannot be undone. If you want a copy, download the report under Your data first.
+        It cannot be undone. To keep a record of your transactions, press Export CSV on Transactions first.
       </p>
       <label>
         Your password, to confirm
@@ -13391,10 +13425,10 @@ export function profileFieldProblems(profile: UserProfile) {
           : "That is not an email address.",
     age:
       age.length === 0
-        ? "Add your age."
+        ? null
         : /^\d+$/.test(age) && Number.isInteger(ageNumber) && ageNumber >= 1 && ageNumber <= 120
           ? null
-          : "Age is a whole number between 1 and 120."
+          : "Age is a whole number between 1 and 120, or blank."
   };
 }
 
@@ -13612,7 +13646,7 @@ export function ProfilePage({
                   setTouched((was) => ({ ...was, age: true }));
                   onProfileChange({ ...profile, age: event.target.value });
                 }}
-                placeholder="Add age"
+                placeholder="Optional"
               />
               {shownProblem("age") ? <small className="field-problem">{shownProblem("age")}</small> : null}
             </label>
@@ -14587,7 +14621,8 @@ function ChangeVsLastMonth({
   if (previous <= 0) return null;
   const [year, month] = comparison.month.split("-").map(Number);
   const shortMonth = new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "short" });
-  const period = comparison.partial ? `1-${comparison.throughDay} ${shortMonth}` : shortMonth;
+  const days = comparison.throughDay === 1 ? "1" : `1-${comparison.throughDay}`;
+  const period = comparison.partial ? `${days} ${shortMonth}` : shortMonth;
   const change = Math.round(((current - previous) / previous) * 100);
   if (change === 0) {
     return <small className="summary-change">Same as {period}</small>;
@@ -14828,17 +14863,6 @@ function monthEndForInput(month: string) {
   ].join("-");
 }
 
-function recentMonthOptions(fromMonth: string, count: number) {
-  const [year, monthNumber] = fromMonth.split("-").map(Number);
-  const options: Array<{ value: string; label: string }> = [];
-  for (let back = 0; back < count; back += 1) {
-    const date = new Date(year, monthNumber - 1 - back, 1);
-    const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-    options.push({ value, label: formatMonth(value) });
-  }
-  return options;
-}
-
 // Splits and refunds depend on other records (split lines, the original purchase), so a
 // one-tap copy can't reproduce them faithfully, so those are left to the normal form.
 // Money back only makes sense for something that was paid out: not transfers or card bills.
@@ -14862,40 +14886,50 @@ function ReportPeriodBar({
   const thisMonth = todayISO().slice(0, 7);
   const anchorMonth = (from || `${thisMonth}-01`).slice(0, 7);
   const isWholeMonth = from === `${anchorMonth}-01` && to === monthEndForInput(anchorMonth);
-  const setMonth = (month: string) => onChange(`${month}-01`, monthEndForInput(month));
+  const thisYear = Number(thisMonth.slice(0, 4));
+  /* This year so far is a whole year as far as stepping goes: back from it is all of the one before. */
+  const yearRange = (year: number) => [`${year}-01-01`, year === thisYear ? monthEndForInput(thisMonth) : `${year}-12-31`] as const;
+  const anchorYear = Number(anchorMonth.slice(0, 4));
+  const isWholeYear = !isWholeMonth && from === yearRange(anchorYear)[0] && to === yearRange(anchorYear)[1];
+  const step = (by: number) => {
+    if (isWholeYear) return onChange(...yearRange(anchorYear + by));
+    const month = shiftMonth(anchorMonth, by);
+    onChange(`${month}-01`, monthEndForInput(month));
+  };
   const presets = [
     { label: "This month", from: `${thisMonth}-01`, to: monthEndForInput(thisMonth) },
     { label: "Last month", from: `${shiftMonth(thisMonth, -1)}-01`, to: monthEndForInput(shiftMonth(thisMonth, -1)) },
     { label: "Last 3 months", from: `${shiftMonth(thisMonth, -2)}-01`, to: monthEndForInput(thisMonth) },
-    { label: "This year", from: `${thisMonth.slice(0, 4)}-01-01`, to: monthEndForInput(thisMonth) }
+    { label: "This year", from: yearRange(thisYear)[0], to: yearRange(thisYear)[1] },
+    { label: "Last year", from: yearRange(thisYear - 1)[0], to: yearRange(thisYear - 1)[1] }
   ];
+  // The first that fits: in January, this month and this year are the same days.
+  const activePreset = presets.find((preset) => preset.from === from && preset.to === to);
 
-  const matchesAPreset = presets.some((preset) => preset.from === from && preset.to === to) || isWholeMonth;
+  const matchesAPreset = Boolean(activePreset) || isWholeMonth || isWholeYear;
 
   return (
     <div className="report-period-bar">
       <div className="report-month-stepper">
-        <button type="button" className="icon-button" aria-label="Previous month" onClick={() => setMonth(shiftMonth(anchorMonth, -1))}>
+        <button type="button" className="icon-button" aria-label={isWholeYear ? "Previous year" : "Previous month"} onClick={() => step(-1)}>
           <ChevronLeft size={18} />
         </button>
         <strong>
-          {isWholeMonth
-            ? formatMonth(anchorMonth)
-            : presets.find((preset) => preset.from === from && preset.to === to)?.label ?? "Custom range"}
+          {isWholeMonth ? formatMonth(anchorMonth) : isWholeYear ? anchorYear : activePreset?.label ?? "Custom range"}
         </strong>
         <button
           type="button"
           className="icon-button"
-          aria-label="Next month"
-          disabled={anchorMonth >= thisMonth && isWholeMonth}
-          onClick={() => setMonth(shiftMonth(anchorMonth, 1))}
+          aria-label={isWholeYear ? "Next year" : "Next month"}
+          disabled={isWholeYear ? anchorYear >= thisYear : anchorMonth >= thisMonth && isWholeMonth}
+          onClick={() => step(1)}
         >
           <ChevronRight size={18} />
         </button>
       </div>
       <div className="report-presets" role="group" aria-label="Report period">
         {presets.map((preset) => {
-          const active = preset.from === from && preset.to === to;
+          const active = preset === activePreset;
           return (
             <button
               key={preset.label}
@@ -14963,6 +14997,7 @@ function canRefund(transaction: Transaction) {
   return (
     transaction.direction === "outflow" &&
     transaction.status !== "split" &&
+    transaction.sharedWith.length === 0 &&
     transaction.refundedPaise < transaction.amountPaise &&
     (transaction.kind === "expense" || transaction.kind === "investment" || transaction.kind === "emi")
   );
@@ -15001,6 +15036,7 @@ function draftFromTransaction(
     units: transaction.investmentQuantity == null ? "" : String(transaction.investmentQuantity),
     vacationId: transaction.vacationId ?? "",
     lentLoanId: transaction.lentLoanId ?? "",
+    split: splitFromBill(transaction),
     cardEmiPaise: transaction.cardEmiPaise
   };
 }

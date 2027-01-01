@@ -8,6 +8,7 @@ import {
   WEEK_START,
   CURRENCY,
 } from "../shared/finance.ts";
+import { logoForName } from "../shared/category-icons.ts";
 
 /**
  * Where the database is.
@@ -621,9 +622,10 @@ const PER_PERSON_SETTINGS = new Set<string>([
   "seeded_default_taxonomy_ids",
   // Which account Add transaction opens on. An account is one person's, so this is too.
   "default_account_id",
-  // The price of a gram of 24K and of 22K gold, as this person last set it. Their gold, their price.
+  // The price of a gram of 24K, 22K and 18K gold, as this person last set it. Their gold, their price.
   "gold_price_24k",
   "gold_price_22k",
+  "gold_price_18k",
   // "1" while a new sign-up has the welcome tour still to see. Only sign-up writes it, so accounts
   // that existed before the tour never have it and are never shown it unasked.
   "tour_pending",
@@ -886,6 +888,58 @@ export async function setOwnerEmail(email: string) {
 
 const SEEDED_DEFAULTS_SETTING = "seeded_default_taxonomy_ids";
 
+/** In the same ledger as the defaults: this person's Types and SubTypes have had their new logos. */
+const LOGOS_GIVEN = "logos-2027-01";
+
+/** What the form for a new Type or SubType started with before logos, so what one nobody had picked for still has. */
+const UNPICKED_ICON = "shopping-basket";
+const UNPICKED_COLOR = "#16a34a";
+
+/**
+ * Gives the Types and SubTypes somebody already has the logos a new account starts with.
+ *
+ * Once per person, which is what the ledger is for: from now on a logo can be changed, and the
+ * next start must not change it back. Until now one could not, so every default here still wears
+ * what it shipped with. One the person made keeps whatever they picked; only where it was left
+ * with its Type's picture, or the form's first one, does its name choose.
+ */
+async function giveLogos(owner: string) {
+  type Row = { id: string; type_id?: string; name: string; icon: string; color: string; is_system: number };
+  const types = (await db
+    .prepare("SELECT id, name, icon, color, is_system FROM category_types WHERE user_id = ?")
+    .all(owner)) as Row[];
+  const subcategories = (await db
+    .prepare("SELECT id, type_id, name, icon, color, is_system FROM subcategories WHERE user_id = ?")
+    .all(owner)) as Row[];
+
+  const shipped = new Map<string, { icon: string; color: string }>(
+    DEFAULT_CATEGORY_TYPES.flatMap((type) => [type, ...type.subcategories]).map((item) => [item.id, item])
+  );
+  const parents = new Map(types.map((type) => [type.id, type]));
+  const logoFor = (row: Row) => {
+    if (row.is_system) return shipped.get(row.id);
+    const parent = row.type_id ? parents.get(row.type_id) : undefined;
+    const suits = row.icon === UNPICKED_ICON || row.icon === parent?.icon ? logoForName(row.name) : null;
+    return suits && { icon: suits.icon, color: [UNPICKED_COLOR, parent?.color].includes(row.color) ? suits.color : row.color };
+  };
+
+  // SubTypes first: their Types' old pictures say which were never picked, should this stop half way.
+  for (const [table, rows] of [["subcategories", subcategories], ["category_types", types]] as const) {
+    const changes = rows.flatMap((row) => {
+      const logo = logoFor(row);
+      return logo && (logo.icon !== row.icon || logo.color !== row.color) ? [[row.id, logo.icon, logo.color]] : [];
+    });
+    if (changes.length === 0) continue;
+    await db
+      .prepare(
+        `UPDATE ${table} SET icon = given.icon, color = given.color
+         FROM (VALUES ${changes.map(() => "(?, ?, ?)").join(", ")}) AS given (id, icon, color)
+         WHERE ${table}.id = given.id AND ${table}.user_id = ?`
+      )
+      .run(...changes.flat(), owner);
+  }
+}
+
 /**
  * Inserts each shipped default Type/SubType exactly once per person. The ids already delivered
  * are recorded against that person, so a default they delete stays deleted after a restart, while
@@ -933,6 +987,11 @@ async function seedTaxonomy() {
           ]).filter((id) => !DEFAULTS_ADDED_AFTER_LEDGER.has(id))
         : [],
     );
+  }
+
+  if (!seeded.has(LOGOS_GIVEN)) {
+    await giveLogos(owner);
+    seeded.add(LOGOS_GIVEN);
   }
 
   // for…of, not forEach: forEach discards the promise each callback returns, so every insert below

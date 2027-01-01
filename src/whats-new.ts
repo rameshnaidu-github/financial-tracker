@@ -21,6 +21,39 @@ export type NewsEntry = {
 
 export const WHATS_NEW: NewsEntry[] = [
   {
+    date: "2027-01-01",
+    added: [
+      "Split a bill with people. When you add an expense, tick Split with people?, say how many it is between and whether you are one of them, and name the rest: shares are equal until you type a different amount. Only your share counts as your spending. What each person owes goes on a card with their name on Loans, listing the bills it came from, and the next bill with the same person is added to it.",
+      "On that card, Repayment records money they gave you back, and Ask writes them a message with what is left and what it was for.",
+      "Trends in Reports draws a line for every Type, or for every SubType of one Type, on the same chart. Slide along it to read any month, tap a name to see that line alone, and open the transactions behind it. Every month's figures are in a table underneath.",
+      "Budget vs actual draws a line for every budget against one budget line, so you can see at a glance which went over and when. Choose one budget to see it in rupees, or Weeks to see how quickly a month's budget was used up.",
+      "Inflow, outflow and saved can be seen together in Trends, with the share of your income you kept.",
+      "Goals are ranked 1, 2, 3 and so on, with 1 the one that matters most. They come in that order on Goals and on Overview, and moving one makes room among the others. Goals you already had are ranked in the order you added them.",
+      "Pause an AutoPay, or the SIP in a mutual fund, until a day you choose or until you resume it. What falls due while it is paused is skipped and never made up later, and it leaves your monthly total, upcoming payments, the bell and the calendar. A payment you already owed before pausing stays owed. The money itself stops only when you pause it in your UPI app, fund app or bank too.",
+      "The top of every page stays in place as you scroll, so Add investment, Add loan and the rest are always in reach. On a phone the page's name may scroll away to leave room, but its buttons stay.",
+      "Gold can be 18K as well as 24K and 22K, valued at an 18K price you set.",
+      "Closed loans, closed EMIs and money you have lent are folded away on their pages. The heading says how many there are, and what is owed to you; tap it to see them.",
+      "Every Type and SubType has a logo of its own: a coloured picture on a round badge, wherever it is listed and beside the field as you choose it. Tap the pencil next to any of them on Categories to choose another picture or colour. A new one gets a logo from its name as you type, so Petrol arrives with a pump. Ones you had already made got theirs the same way, unless you had picked an icon yourself."
+    ],
+    fixed: [
+      "Once a new year began, Reports could show the year before only as one total. Choose the year in Trends or Budget vs actual to see all twelve of its months, or press Last year at the top.",
+      "When your net worth had been below zero in an earlier month, its line on Overview ran out of its box and across the page. Those months now sit under a marked ₹0 line, inside the chart.",
+      "The Interest SubType under Income showed a question mark instead of its icon.",
+      "Importing transactions ended on a page saying it could not be shown, even though they had been saved. It now tells you how many were added. A row with a date that is not on the calendar is named along with what is wrong with it, nothing is saved until every row is right, and the corrected file can be chosen again under the same name.",
+      "After you opened the form from Record (+), it could open again by itself each time you went back to Transactions.",
+      "Reports counted balance corrections as outflow, so its figure could be higher than Overview's for the same month.",
+      "Money out on Transactions counted card spending twice: when you bought something, and again when you paid the card's bill. It now counts once, and only the EMI instalments in a bill are added. Money you lend or get back, balance corrections and other people's shares of a bill are left out too, as in Reports. Choose Credit Card Payment as the Type to add up the bills themselves.",
+      "The total beside each day in Transactions, the calendar and the line in your monthly story count the same way.",
+      "In the AutoPay and Loan calendars, a day already paid shows what was paid on it. It used to change whenever the price or EMI changed later.",
+      "The monthly report compared each month with an average over three months even when you had started recording more recently, which made steady spending look like a rise. It now averages the months you have. If you own more investments than it has room for, it says how many more and what they are worth.",
+      "The bell's transactions that need a category opens just those, instead of the whole list. Its budget lines change as soon as you change a budget, and one that is nearly used up early in the month says so, instead of saying it is on course to go over.",
+      "With a food card chosen at the top of Overview, the first figure was ₹0. It is now the card's balance.",
+      "You can change your name or email on Profile without giving your age.",
+      "On a tablet, long amounts in the calendars were cut off. On a phone, so was Export CSV.",
+      "When something in a form is missing or not allowed, the message now says what in plain words."
+    ]
+  },
+  {
     date: "2026-12-30",
     added: [
       "Say a transaction instead of filling one in. Tap Speak, beside Record at the bottom of a phone or beside Add transaction on the Transactions page on a larger screen, and say something like \"I paid 300 rupees from HDFC on groceries\". It stops listening when you do, and a card comes back with the amount, account, SubType, date and shop filled in. Correct anything that is wrong and tap Save; nothing is added until you do. If two of your accounts fit, it asks which one, and a shop you have used before brings back its last SubType. OpenAI reads the recording, along with the names of your accounts, Types and SubTypes, and anything you have put in Merchant / note more than once, but no balances. Speak appears once this site is set up for it."

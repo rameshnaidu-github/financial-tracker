@@ -12,7 +12,7 @@
  */
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import type { MonthlyStatement, StatementDue } from "../shared/statement.ts";
+import { averageName, type MonthlyStatement, type StatementDue } from "../shared/statement.ts";
 import { formatINRWhole } from "./format";
 
 /** The month the picker opens on: last month during the first week, else this one. Matches the server. */
@@ -247,13 +247,13 @@ function PageOne({ statement, pages }: { statement: MonthlyStatement; pages: num
             {outflowAgainst === null ? (
               `${money(glance.previous.outflowPaise)} in ${previousName}${glance.previous.throughDay ? " by the same day" : ""}`
             ) : Math.abs(outflowAgainst) < 3 ? (
-              "In line with your 3-month average"
+              `In line with ${averageName(glance.averageMonths)}`
             ) : (
               <>
                 <span className={outflowAgainst > 0 ? "st-bad" : "st-good"}>
                   {Math.abs(outflowAgainst)}% {outflowAgainst > 0 ? "above" : "below"}
                 </span>{" "}
-                your 3-month average
+                {averageName(glance.averageMonths)}
               </>
             )}
           </div>
@@ -432,7 +432,7 @@ function PageTwo({ statement, pages }: { statement: MonthlyStatement; pages: num
                 <th className="st-bar-col" aria-hidden="true" />
                 <th className="st-num">Amount</th>
                 <th className="st-num">Share</th>
-                <th className="st-num">Against 3-month average</th>
+                <th className="st-num">Against {averageName(statement.glance.averageMonths || 3)}</th>
               </tr>
             </thead>
             <tbody>
@@ -698,6 +698,16 @@ function PageThree({ statement, pages }: { statement: MonthlyStatement; pages: n
                     <td className="st-num">{money(holding.valuePaise)}</td>
                   </tr>
                 ))}
+                {own.holdingCount > own.holdings.length && (
+                  <tr>
+                    <td colSpan={2} className="st-muted">
+                      {own.holdingCount - own.holdings.length} more on the Investments page
+                    </td>
+                    <td className="st-num">
+                      {money(own.investmentsPaise - own.holdings.reduce((sum, holding) => sum + holding.valuePaise, 0))}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           )}
@@ -767,8 +777,11 @@ function Appendix({ statement }: { statement: MonthlyStatement }) {
       <header className="st-page-head">
         <h1>Appendix · Every transaction</h1>
         <p>
-          {rows.length} transactions in {monthOnly(statement.month)}: {money(inflow)} in and {money(outflow)} out, transfers and
-          card payments included, so these totals are larger than page 1's.
+          {rows.length} transactions in {monthOnly(statement.month)}: {money(inflow)} in and {money(outflow)} out,{" "}
+          {rows.some((row) => row.ownSharePaise !== null)
+            ? "transfers, card payments and other people's shares of a bill"
+            : "transfers and card payments"}{" "}
+          included, so these totals are larger than page 1's.
         </p>
       </header>
       <table className="st-table st-ledger">
@@ -785,7 +798,10 @@ function Appendix({ statement }: { statement: MonthlyStatement }) {
           {rows.map((row, index) => (
             <tr key={index}>
               <td className="st-date">{dayLabel(row.date)}</td>
-              <td>{row.label}</td>
+              <td>
+                {row.label}
+                {row.ownSharePaise !== null && <span className="st-muted"> (your share {money(row.ownSharePaise)})</span>}
+              </td>
               <td className="st-muted">{row.typeName}</td>
               <td className="st-muted">{row.accountName}</td>
               <td className={`st-num${row.direction === "inflow" ? " st-good" : ""}`}>

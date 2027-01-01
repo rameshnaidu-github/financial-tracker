@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { isBrandChoice } from "./brands.ts";
+import { ICON_OPTIONS } from "./category-icons.ts";
+import { MOST_PEOPLE_ON_A_BILL, personKey } from "./split-bill.ts";
 
 export const CURRENCY = "INR";
 export const CURRENCY_SYMBOL = "₹";
@@ -79,16 +81,16 @@ export function lendingMovement(subcategoryId: string | undefined | null) {
 export const AUTOPAY_DURATION_MONTH_OPTIONS = [1, 3, 6, 12, 24, 36] as const;
 
 export const INVESTMENT_TYPES = [
-  { id: "stocks", label: "Stocks", icon: "trending-up", color: "#4f46e5" },
-  { id: "mutual_funds", label: "Mutual Funds", icon: "trending-up", color: "#0284c7" },
-  { id: "gold", label: "Gold", icon: "landmark", color: "#d97706" },
-  { id: "land", label: "Land", icon: "home", color: "#0f766e" },
-  { id: "property", label: "Property", icon: "home", color: "#7c3aed" },
-  { id: "pf", label: "PF", icon: "landmark", color: "#059669" },
-  { id: "fd", label: "Fixed Deposit", icon: "banknote", color: "#0891b2" },
-  { id: "bonds", label: "Bonds", icon: "landmark", color: "#6d5bd0" },
-  { id: "post_office", label: "Post Office", icon: "piggy-bank", color: "#b45309" },
-  { id: "other", label: "Other", icon: "wallet", color: "#64748b" }
+  { id: "stocks", label: "Stocks", icon: "chart-bar", color: "#4f46e5" },
+  { id: "mutual_funds", label: "Mutual Funds", icon: "chart-pie", color: "#0284c7" },
+  { id: "gold", label: "Gold", icon: "gold", color: "#d97706" },
+  { id: "land", label: "Land", icon: "map-pin", color: "#0f766e" },
+  { id: "property", label: "Property", icon: "buildings", color: "#7c3aed" },
+  { id: "pf", label: "PF", icon: "piggy-bank", color: "#059669" },
+  { id: "fd", label: "Fixed Deposit", icon: "vault", color: "#0891b2" },
+  { id: "bonds", label: "Bonds", icon: "certificate", color: "#6d5bd0" },
+  { id: "post_office", label: "Post Office", icon: "mailbox", color: "#b45309" },
+  { id: "other", label: "Other", icon: "dots", color: "#64748b" }
 ] as const;
 
 /**
@@ -213,6 +215,20 @@ export function debitsInMonth(startDate: string, month: string, cadence: string)
   return elapsed >= 0 && elapsed % step === 0;
 }
 
+/** An AutoPay's or a SIP's pause: from a day, up to and not including another, or until resumed. */
+export type Pause = {
+  pausedFrom: string | null;
+  pausedUntil: string | null;
+  /** The pauses before this one, all over. The days they skipped stay skipped. */
+  earlierPauses?: Pause[];
+};
+
+/** Whether a payment due on `date` is skipped by a pause. */
+export function pausedOn(date: string, { pausedFrom, pausedUntil, earlierPauses = [] }: Pause): boolean {
+  if (pausedFrom && date >= pausedFrom && (!pausedUntil || date < pausedUntil)) return true;
+  return earlierPauses.some((earlier) => pausedOn(date, earlier));
+}
+
 export function cadenceLabel(cadence: string) {
   return PAYMENT_CADENCES.find((item) => item.id === cadence)?.label ?? "Monthly";
 }
@@ -225,10 +241,10 @@ export function cadenceLabel(cadence: string) {
  * a name stops the list growing every time one of those turns up.
  */
 export const INSURANCE_KINDS = [
-  { id: "health", label: "Health", icon: "heart-pulse" },
-  { id: "term", label: "Term", icon: "shield" },
-  { id: "vehicle", label: "Vehicle", icon: "car" },
-  { id: "other", label: "Other", icon: "receipt" }
+  { id: "health", label: "Health", icon: "heart-pulse", color: "#10b981" },
+  { id: "term", label: "Term", icon: "umbrella", color: "#4f46e5" },
+  { id: "vehicle", label: "Vehicle", icon: "car", color: "#2563eb" },
+  { id: "other", label: "Other", icon: "shield", color: "#0284c7" }
 ] as const;
 
 export const INSURANCE_KIND_IDS = INSURANCE_KINDS.map((item) => item.id) as [string, ...string[]];
@@ -301,41 +317,12 @@ export function policyExpiryLabel(expiry: PolicyExpiry) {
   return `${expiry.daysLeft} days of cover left`;
 }
 
-export function insuranceKindIcon(kind: string) {
-  return INSURANCE_KINDS.find((item) => item.id === kind)?.icon ?? "receipt";
+/** The logo a policy of this kind wears where its insurer has none of its own. */
+export function insuranceKindLogo(kind: string): { icon: string; color: string } {
+  return INSURANCE_KINDS.find((item) => item.id === kind) ?? INSURANCE_KINDS[3];
 }
 
 export const INVESTMENT_TYPE_IDS = INVESTMENT_TYPES.map((type) => type.id) as [string, ...string[]];
-
-export const ICON_OPTIONS = [
-  "shopping-basket",
-  "utensils",
-  "ticket",
-  "film",
-  "car",
-  "receipt",
-  "shopping-bag",
-  "heart-pulse",
-  "plane",
-  "wallet",
-  "credit-card",
-  "arrow-down-circle",
-  "arrow-left-right",
-  "rotate-ccw",
-  "circle-question",
-  "home",
-  "book-open",
-  "coffee",
-  "gift",
-  "briefcase",
-  "landmark",
-  "trending-up",
-  "calendar-clock",
-  "zap",
-  "shield",
-  "graduation-cap",
-  "sparkles"
-] as const;
 
 export const COLOR_OPTIONS = [
   "#16a34a",
@@ -353,7 +340,11 @@ export const COLOR_OPTIONS = [
   "#ea580c",
   "#64748b",
   "#0284c7",
-  "#be123c"
+  "#be123c",
+  "#a21caf",
+  "#65a30d",
+  "#ca8a04",
+  "#92400e"
 ] as const;
 
 // Behaviors that bring money in. Everything else is outflow — this single rule backs
@@ -387,29 +378,29 @@ export const DEFAULT_CATEGORY_TYPES = [
     id: "type_expense",
     name: "Expense",
     behavior: "expense",
-    icon: "shopping-basket",
+    icon: "receipt",
     color: "#16a34a",
     subcategories: [
-      { id: "sub_groceries", name: "Groceries", icon: "shopping-basket", color: "#16a34a" },
+      { id: "sub_groceries", name: "Groceries", icon: "carrot", color: "#16a34a" },
       { id: "sub_dining_food", name: "Dining/Food", icon: "utensils", color: "#f97316" },
-      { id: "sub_entertainment", name: "Entertainment", icon: "ticket", color: "#7c3aed" },
+      { id: "sub_entertainment", name: "Entertainment", icon: "masks", color: "#7c3aed" },
       { id: "sub_movies", name: "Movies", icon: "film", color: "#dc2626" },
-      { id: "sub_transport", name: "Transport", icon: "car", color: "#2563eb" },
+      { id: "sub_transport", name: "Transport", icon: "bus", color: "#2563eb" },
       { id: "sub_shopping", name: "Shopping", icon: "shopping-bag", color: "#db2777" },
       { id: "sub_health", name: "Health", icon: "heart-pulse", color: "#10b981" },
       { id: "sub_travel", name: "Travel", icon: "plane", color: "#0891b2" },
       { id: "sub_autopay", name: "AutoPay", icon: "calendar-clock", color: "#4f46e5" },
-      { id: "sub_rent", name: "Rent", icon: "home", color: "#0f766e" },
+      { id: "sub_rent", name: "Rent", icon: "key", color: "#0f766e" },
       { id: "sub_bills_utilities", name: "Bills & Utilities", icon: "zap", color: "#d97706" },
       { id: "sub_insurance", name: "Insurance", icon: "shield", color: "#0284c7" },
-      { id: "sub_education", name: "Education", icon: "graduation-cap", color: "#4f46e5" },
-      { id: "sub_personal_care", name: "Personal care", icon: "sparkles", color: "#db2777" },
+      { id: "sub_education", name: "Education", icon: "graduation-cap", color: "#65a30d" },
+      { id: "sub_personal_care", name: "Personal care", icon: "flower", color: "#a21caf" },
       /*
        * Paying an instalment, filed as an expense. The same SubType exists under Loan; this one
        * is for people who think of an EMI leaving their account as money spent rather than as a
        * loan being serviced. Choosing it offers the card EMIs still running.
        */
-      { id: "sub_expense_emi", name: "EMI", icon: "calendar-clock", color: "#be123c" }
+      { id: "sub_expense_emi", name: "EMI", icon: "emi", color: "#be123c" }
     ]
   },
   {
@@ -421,65 +412,65 @@ export const DEFAULT_CATEGORY_TYPES = [
     subcategories: [
       { id: "sub_salary", name: "Salary", icon: "briefcase", color: "#059669" },
       { id: "sub_income_loan", name: "Loan", icon: "landmark", color: "#2563eb" },
-      { id: "sub_income_mutual_funds", name: "Mutual Funds", icon: "trending-up", color: "#0284c7" },
-      { id: "sub_income_stocks", name: "Stocks", icon: "trending-up", color: "#4f46e5" },
-      { id: "sub_income_interest", name: "Interest", icon: "percent", color: "#b45309" },
-      { id: "sub_other_income", name: "Other income", icon: "wallet", color: "#0f766e" }
+      { id: "sub_income_mutual_funds", name: "Mutual Funds", icon: "chart-pie", color: "#0284c7" },
+      { id: "sub_income_stocks", name: "Stocks", icon: "chart-bar", color: "#4f46e5" },
+      { id: "sub_income_interest", name: "Interest", icon: "percent", color: "#ca8a04" },
+      { id: "sub_other_income", name: "Other income", icon: "coins", color: "#0f766e" }
     ]
   },
   {
     id: "type_loan",
     name: "Loan",
     behavior: "loan",
-    icon: "calendar-clock",
+    icon: "hand-coins",
     color: "#be123c",
     subcategories: [
-      { id: "sub_personal_loan", name: "Personal", icon: "wallet", color: "#be123c" },
-      { id: "sub_home_loan", name: "Home", icon: "home", color: "#d97706" },
+      { id: "sub_personal_loan", name: "Personal", icon: "user", color: "#7c3aed" },
+      { id: "sub_home_loan", name: "Home", icon: "home", color: "#92400e" },
       { id: "sub_vehicle_loan", name: "Vehicle", icon: "car", color: "#2563eb" },
-      { id: "sub_gold_loan", name: "Gold", icon: "landmark", color: "#d97706" },
-      { id: "sub_other_loan", name: "Other", icon: "calendar-clock", color: "#64748b" },
+      { id: "sub_gold_loan", name: "Gold", icon: "gold", color: "#d97706" },
+      { id: "sub_other_loan", name: "Other", icon: "dots", color: "#64748b" },
       /*
        * The one the owner asked for, and the one that works like AutoPay: choosing it offers
        * every EMI that is still running -- a card's and a loan's alike -- and the payment is
        * linked to the one chosen. The five above are kinds of loan; this is the act of paying
        * one, which is why it is a SubType beside them rather than one more kind.
        */
-      { id: "sub_loan_emi", name: "EMI", icon: "calendar-clock", color: "#be123c" },
+      { id: "sub_loan_emi", name: "EMI", icon: "emi", color: "#be123c" },
       /* Money lent out, and money coming back. Not kinds of loan the owner has, and not EMIs. */
-      { id: "sub_loan_lent", name: "Lent", icon: "arrow-left-right", color: "#64748b" },
-      { id: "sub_loan_repaid", name: "Loan repaid", icon: "arrow-left-right", color: "#64748b" }
+      { id: "sub_loan_lent", name: "Lent", icon: "lent", color: "#ea580c" },
+      { id: "sub_loan_repaid", name: "Loan repaid", icon: "repaid", color: "#059669" }
     ]
   },
   {
     id: "type_investment",
     name: "Investment",
     behavior: "investment",
-    icon: "trending-up",
+    icon: "chart-line",
     color: "#0284c7",
     subcategories: [
-      { id: "sub_invest_mutual_funds", name: "Mutual Funds", icon: "trending-up", color: "#0284c7" },
-      { id: "sub_invest_stocks", name: "Stocks", icon: "trending-up", color: "#4f46e5" },
-      { id: "sub_invest_gold", name: "Gold", icon: "landmark", color: "#d97706" },
-      { id: "sub_invest_land", name: "Land", icon: "home", color: "#0f766e" },
+      { id: "sub_invest_mutual_funds", name: "Mutual Funds", icon: "chart-pie", color: "#0284c7" },
+      { id: "sub_invest_stocks", name: "Stocks", icon: "chart-bar", color: "#4f46e5" },
+      { id: "sub_invest_gold", name: "Gold", icon: "gold", color: "#d97706" },
+      { id: "sub_invest_land", name: "Land", icon: "map-pin", color: "#0f766e" },
       /* The rest of the Investments page's kinds, so every kind of holding has a SubType that
          money paid into it can be filed under and linked from. */
-      { id: "sub_invest_property", name: "Property", icon: "home", color: "#7c3aed" },
-      { id: "sub_invest_pf", name: "PF", icon: "landmark", color: "#059669" },
-      { id: "sub_invest_fd", name: "Fixed Deposit", icon: "landmark", color: "#0891b2" },
-      { id: "sub_invest_bonds", name: "Bonds", icon: "landmark", color: "#2563eb" },
-      { id: "sub_invest_post_office", name: "Post Office", icon: "wallet", color: "#ea580c" }
+      { id: "sub_invest_property", name: "Property", icon: "buildings", color: "#7c3aed" },
+      { id: "sub_invest_pf", name: "PF", icon: "piggy-bank", color: "#059669" },
+      { id: "sub_invest_fd", name: "Fixed Deposit", icon: "vault", color: "#0891b2" },
+      { id: "sub_invest_bonds", name: "Bonds", icon: "certificate", color: "#2563eb" },
+      { id: "sub_invest_post_office", name: "Post Office", icon: "mailbox", color: "#ea580c" }
     ]
   },
   {
     id: "type_transfer",
     name: "Transfer",
     behavior: "transfer",
-    icon: "arrow-left-right",
+    icon: "paper-plane",
     color: "#4f46e5",
     subcategories: [
-      { id: "sub_transfer_parents", name: "Parents", icon: "home", color: "#4f46e5" },
-      { id: "sub_transfer_friend", name: "Friend", icon: "gift", color: "#7c3aed" },
+      { id: "sub_transfer_parents", name: "Parents", icon: "users", color: "#4f46e5" },
+      { id: "sub_transfer_friend", name: "Friend", icon: "handshake", color: "#7c3aed" },
       { id: "sub_transfer_self", name: "Self transfer", icon: "arrow-left-right", color: "#0891b2" }
     ]
   },
@@ -505,10 +496,10 @@ export const DEFAULT_CATEGORY_TYPES = [
     id: "type_adjustment",
     name: "Adjustment",
     behavior: "adjustment",
-    icon: "rotate-ccw",
+    icon: "scales",
     color: "#64748b",
     subcategories: [
-      { id: "sub_adjustment_balance", name: "Balance adjustment", icon: "rotate-ccw", color: "#64748b" }
+      { id: "sub_adjustment_balance", name: "Balance adjustment", icon: "scales", color: "#64748b" }
     ]
   },
 ] as const;
@@ -584,10 +575,29 @@ export const transactionKindSchema = z.enum([
 export const taxonomyBehaviorSchema = z.enum(TAXONOMY_BEHAVIORS);
 export const budgetScopeTypeSchema = z.enum(["type", "subcategory"]);
 
+/**
+ * What a check says when it has no words of its own. zod's are for whoever wrote the check
+ * ("Too small: expected number to be >0"), and these reach the person filling in the form, after
+ * the field's name. An amount travels as paise, so its limit is never quoted.
+ */
+z.config({
+  customError: (issue) => {
+    const empty = issue.input === undefined || issue.input === null || issue.input === "";
+    const limit = Number(issue.code === "too_small" ? issue.minimum : issue.code === "too_big" ? issue.maximum : 0);
+    if (issue.code === "too_small" && issue.origin === "string") return empty ? "Fill this in." : `Use at least ${limit} characters.`;
+    if (issue.code === "too_big" && issue.origin === "string") return `Keep this to ${limit} characters or fewer.`;
+    if (issue.code === "too_small") return limit ? `This cannot be below ${limit}.` : issue.inclusive ? "This cannot be below zero." : "Enter a figure above zero.";
+    if (issue.code === "too_big") return limit > 1000 ? "That figure is too large." : `This cannot be above ${limit}.`;
+    if (issue.code === "invalid_type") return empty ? "Fill this in." : "This is not filled in the right way.";
+    if (issue.code === "invalid_value") return "Choose one from the list.";
+    return undefined;
+  }
+});
+
 const idSchema = z.string().min(1);
 export const dateSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .regex(/^\d{4}-\d{2}-\d{2}$/, { error: "Enter a valid calendar date.", abort: true })
   .refine((value) => {
     const parsed = new Date(`${value}T00:00:00Z`);
     return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
@@ -780,6 +790,12 @@ export const createSubcategorySchema = z.object({
   color: z.enum(COLOR_OPTIONS)
 });
 
+/** A new logo for a Type or SubType that already exists. Its name and its money stay as they are. */
+export const categoryLogoSchema = z.object({
+  icon: z.enum(ICON_OPTIONS),
+  color: z.enum(COLOR_OPTIONS)
+});
+
 export const createLoanSchema = z
   .object({
     name: z.string().trim().min(2).max(90),
@@ -827,6 +843,12 @@ export const updateLoanSchema = z
 export const paymentCadenceSchema = z.enum(PAYMENT_CADENCE_IDS);
 
 /**
+ * Pausing an AutoPay or a SIP from today: `until` is the day it starts again, or null to wait until
+ * it is resumed by hand. A null pause resumes it now.
+ */
+const pauseChangeSchema = z.object({ until: dateSchema.nullable() }).nullable().optional();
+
+/**
  * An end date, where there used to be a count of months.
  *
  * The count was fine while everything was monthly: twelve months and twelve payments were the
@@ -863,6 +885,7 @@ export const updateAutopaySubscriptionSchema = z
     cadence: paymentCadenceSchema.optional(),
     accountId: clearable(idSchema),
     isArchived: z.boolean().optional(),
+    pause: pauseChangeSchema,
     logo: logoSchema
   })
   .refine((value) => Object.keys(value).length > 0, "No subscription changes provided.")
@@ -959,10 +982,11 @@ export function isPricedInvestmentType(type: string | null | undefined): type is
 }
 export const GOLD_PURITIES = [
   { id: "24k", label: "24K" },
-  { id: "22k", label: "22K" }
+  { id: "22k", label: "22K" },
+  { id: "18k", label: "18K" }
 ] as const;
 export type GoldPurity = (typeof GOLD_PURITIES)[number]["id"];
-export const goldPuritySchema = z.enum(["24k", "22k"]);
+export const goldPuritySchema = z.enum(["24k", "22k", "18k"]);
 /** Grams or shares: positive, and no finer than a milligram. */
 const quantitySchema = z
   .number()
@@ -979,7 +1003,7 @@ const investmentObjectSchema = z.object({
   currentValuePaise: paiseSchema.optional(),
   /** How many units: grams for gold, shares for stocks. */
   shares: z.number().nonnegative().optional(),
-  /** Gold only: which of the household's two gold prices values it. */
+  /** Gold only: which of the household's gold prices values it. */
   purity: goldPuritySchema.optional(),
   /**
    * The price of one unit, as of today: a stock's own price per share, or for gold the household's
@@ -1115,7 +1139,7 @@ export const createInvestmentSchema = investmentObjectSchema.superRefine((value,
 });
 
 /**
- * Gold is counted in grams and is 24K or 22K; a stock is counted in shares. A holding of any other
+ * Gold is counted in grams and is 24K, 22K or 18K; a stock is counted in shares. A holding of any other
  * kind has neither a purity nor a price per unit. On an edit only what was sent is checked: the
  * merged holding is checked again by the server.
  */
@@ -1135,7 +1159,7 @@ function checkUnitFields(
       ctx.addIssue({ code: "custom", path: ["shares"], message: `Enter the ${unit} with at most three decimals.` });
     }
     if (value.type === "gold" && creating && !value.purity) {
-      ctx.addIssue({ code: "custom", path: ["purity"], message: "Choose whether this gold is 24K or 22K." });
+      ctx.addIssue({ code: "custom", path: ["purity"], message: "Choose whether this gold is 24K, 22K or 18K." });
     }
     if (value.type === "stocks" && value.purity) {
       ctx.addIssue({ code: "custom", path: ["purity"], message: "Only gold has a purity." });
@@ -1169,7 +1193,8 @@ export const updateInvestmentSchema = investmentObjectSchema
     payoutFrom: clearable(dateSchema),
     sipAmountPaise: clearable(positivePaiseSchema),
     sipDay: clearable(z.number().int().min(1).max(31)),
-    sipAccountId: clearable(idSchema)
+    sipAccountId: clearable(idSchema),
+    pause: pauseChangeSchema
   })
   .superRefine((value, ctx) => {
     checkSipFields(value, ctx);
@@ -1178,18 +1203,22 @@ export const updateInvestmentSchema = investmentObjectSchema
   .refine((value) => Object.keys(value).length > 0, "No investment changes provided.");
 
 /**
- * New prices from the Investments page: either gold price per gram, and any stock's price per
+ * New prices from the Investments page: any gold price per gram, and any stock's price per
  * share. Each one revalues every holding it applies to.
  */
 export const updateInvestmentPricesSchema = z
   .object({
     gold: z
-      .object({ "24k": positivePaiseSchema.optional(), "22k": positivePaiseSchema.optional() })
+      .object({
+        "24k": positivePaiseSchema.optional(),
+        "22k": positivePaiseSchema.optional(),
+        "18k": positivePaiseSchema.optional()
+      })
       .optional(),
     stocks: z.array(z.object({ investmentId: idSchema, pricePaise: positivePaiseSchema })).max(500).optional()
   })
   .refine(
-    (value) => Boolean(value.gold?.["24k"] || value.gold?.["22k"] || value.stocks?.length),
+    (value) => Object.values(value.gold ?? {}).some(Boolean) || Boolean(value.stocks?.length),
     "No prices were given."
   );
 export type UpdateInvestmentPricesInput = z.input<typeof updateInvestmentPricesSchema>;
@@ -1307,6 +1336,16 @@ export const cardEmiPaymentSchema = z.object({
   amountPaise: positivePaiseSchema
 });
 
+/** Somebody else's part of a bill, by the name their running total in Loans goes under. */
+export const billShareSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .transform((name) => name.replace(/\s+/g, " "))
+    .pipe(z.string().min(2, "Write each name with at least two letters.").max(90)),
+  amountPaise: positivePaiseSchema
+});
+
 const transactionObjectSchema = z.object({
     batchId: idSchema.optional(),
     date: dateSchema,
@@ -1335,10 +1374,24 @@ const transactionObjectSchema = z.object({
     /** The lent loan a repayment comes off, or the one a lending was written for. */
     lentLoanId: optionalIdSchema.optional(),
     cardEmiPayments: z.array(cardEmiPaymentSchema).optional(),
-    splits: z.array(transactionSplitSchema).optional()
+    splits: z.array(transactionSplitSchema).optional(),
+    /** What other people owe of this bill. Whatever it leaves is the owner's own share. */
+    sharedWith: z.array(billShareSchema).max(MOST_PEOPLE_ON_A_BILL, `A bill can be split between ${MOST_PEOPLE_ON_A_BILL} people at most.`).optional()
   });
 
 export const createTransactionSchema = transactionObjectSchema.superRefine((value, ctx) => {
+    if (value.sharedWith?.length) {
+      const refuse = (message: string) => ctx.addIssue({ code: "custom", path: ["sharedWith"], message });
+      if (value.kind !== "expense") refuse("Only an expense can be split with people.");
+      if (value.splits?.length) refuse("A payment already split between SubTypes can't be split with people too.");
+      if (new Set(value.sharedWith.map((share) => personKey(share.name))).size !== value.sharedWith.length) {
+        refuse("The same name is there twice. Give each person one share.");
+      }
+      if (value.sharedWith.reduce((sum, share) => sum + share.amountPaise, 0) > value.amountPaise) {
+        refuse("The shares come to more than the bill.");
+      }
+    }
+
     if (value.splits?.length) {
       const splitTotal = value.splits.reduce((sum, split) => sum + split.amountPaise, 0);
       if (splitTotal !== value.amountPaise) {
@@ -1545,6 +1598,7 @@ export type BudgetScopeType = z.infer<typeof budgetScopeTypeSchema>;
 export type CreateAccountInput = z.infer<typeof createAccountSchema>;
 export type UpdateAccountInput = z.infer<typeof updateAccountSchema>;
 export type CreateCategoryTypeInput = z.infer<typeof createCategoryTypeSchema>;
+export type CategoryLogoInput = z.infer<typeof categoryLogoSchema>;
 export type CreateSubcategoryInput = z.infer<typeof createSubcategorySchema>;
 export type CreateLoanInput = z.infer<typeof createLoanSchema>;
 export type UpdateLoanInput = z.infer<typeof updateLoanSchema>;

@@ -45,7 +45,8 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Transactions**: a ruled ledger grouped by day, with search (shop, SubType or amount), Type, SubType and
   date filters (a sheet from the bottom on a phone), an uncategorised-only view, CSV export of what the
   filters show, undo after delete, add again, and multi-select delete. Money out, Money in and Net above the
-  list cover this month, or the dates you set. **Calendar** shows the same filters as a month: what each day
+  list cover this month, or the dates you set, and count what Reports counts: a card purchase once, when it is bought,
+  and not again when the bill is paid. **Calendar** shows the same filters as a month: what each day
   came to, money in less money out, green when ahead and red when behind, and a day's transactions beside it, each with the list's
   Edit and Refund.
 - **Refunds** tied to the purchase they came from, so money back reduces that purchase's category instead of
@@ -62,10 +63,12 @@ is decided by a single environment variable, `DATABASE_URL`.
 
 - **Budget Planner**: monthly budgets per SubType with usage, a month-end projection and early warnings. A new
   month can copy last month's plan in one press; the offer shows only while some of last month's lines are missing.
-- **Goals**: a target, an optional date, and what fills it: a bank account's balance, an investment's value, or
-  an amount you update. Each says what a month gets you there; Overview shows the three closest to done.
-- **Reports**: inflow, outflow and savings, an outflow mix, per-Type breakdowns, week-, month- and year-on-year
-  trends, and budget against actual for each SubType.
+- **Goals**: a target, a rank (1 matters most), an optional date, and what fills it: a bank account's balance, an
+  investment's value, or an amount you update. Each says what a month gets you there. They are listed by rank, and
+  Overview shows the first three.
+- **Reports**: inflow, outflow and savings, an outflow mix and per-Type breakdowns for any month, year or range.
+  Trends draws a line for every Type, or every SubType of one, by week, month or year, and Budget vs actual a line
+  for every budget against one budget line. Any year on record can be seen month by month, as lines and as a table.
 - **Monthly report**: one month on three A4 pages, to print or save as a PDF from Profile. The four figures
   that matter, up to three plain sentences on what stood out, six months of money in and out, and a health check
   (savings rate, EMIs against income, months of spending in the bank); then spending by SubType against the
@@ -73,8 +76,9 @@ is decided by a single environment variable, `DATABASE_URL`.
   insurance, and what falls due next month. Every transaction can follow as an appendix.
 - **AutoPay**: subscriptions that come out monthly, quarterly or yearly until an end date, paid from the
   account you choose, only when it can cover them, and never back-dated. A month calendar shows the day each
-  one leaves the bank: taken, still to come, or not taken. A payment recorded by hand to the same place for three
-  months running is offered at the top of the page, ready to track.
+  one leaves the bank: taken, still to come, or not taken. Pause one until a day you choose or until you resume
+  it; what it skips is never made up. A payment recorded by hand to the same place for three months running is
+  offered at the top of the page, ready to track.
 - **Insurance**: each policy's kind, number, dates, cadence and premium, paid by the same rules as AutoPay,
   with a warning on the card and in the bell before cover ends (30 days by default, set in Profile).
 - **Vacations**: tag a spend to a trip and it counts as normal spending while also adding up under the trip,
@@ -89,21 +93,26 @@ is decided by a single environment variable, `DATABASE_URL`.
 - **Loans and card EMIs**: a suggested EMI, the interest and principal of each payment on a reducing balance,
   months left and the closure month. A month calendar shows when each instalment falls and whether it has been
   paid; a missed loan EMI can be recorded from its day. Paying a card bill settles that month's instalment of the EMIs on it, in
-  one ledger entry. Loans group into Active and Closed by what is still owed, and deleting one keeps every
-  payment made towards it.
+  one ledger entry. Loans group into Active and Closed by what is still owed, with the closed ones folded away,
+  and deleting one keeps every payment made towards it.
 - **Money lent**: who, how much and from which account; repayments come off what they owe. Neither counts as
-  spending or income.
+  spending or income. Folded away on the Loans page, under a heading that says what you are owed.
+- **Split with people**: an expense shared out equally, or by the amounts you type, among up to 20 people, with
+  or without you. The whole bill leaves the account and only your share is spending, in reports, budgets and
+  trips. Each person's share is added to the one card that carries their name on Loans, which lists the bills
+  behind it, takes repayments oldest bill first, and writes the message that asks for what is left.
 - **Investments**: mutual funds, stocks, gold, land, property, PF, fixed deposits, bonds, Post Office schemes,
   and kinds of your own such as Silver, each with its own group and colour. Every investment payment goes into
   a holding, so all the money you invest shows up here.
-  - Gold is counted in grams (24K or 22K) and stocks in shares, valued at prices you set; **Update prices**
+  - Gold is counted in grams (24K, 22K or 18K) and stocks in shares, valued at prices you set; **Update prices**
     shows each new value before you save.
   - Post Office schemes, fixed deposits and bonds credit their bank on schedule and show interest earned.
     Removing one, once it has matured, leaves the interest it paid in Transactions and in the bank.
   - Any other holding can pay an income (rent, dividends, a fund's IDCW) monthly, quarterly, half-yearly or
     yearly. It is credited to the bank you choose as income from its next pay day, and the card shows what has
     come in.
-  - A mutual fund bought as a SIP takes its own monthly instalment from the bank you choose.
+  - A mutual fund bought as a SIP takes its own monthly instalment from the bank you choose, and can be paused
+    like an AutoPay.
 
 ### Around it
 
@@ -113,7 +122,10 @@ is decided by a single environment variable, `DATABASE_URL`.
 - A built-in **FAQ** explaining how each figure is worked out.
 - **Import** transactions from a spreadsheet, up to 1,000 rows a file; the template accepts new accounts,
   Types and SubTypes typed straight in.
-- Custom Types and SubTypes; a SubType a holding uses cannot be deleted.
+- Custom Types and SubTypes, each with a **logo**: a coloured picture on a round badge, chosen from its name as you
+  type it (Petrol gets a pump) and changed with the pencil beside it on Categories. A SubType a holding uses cannot
+  be deleted. To add a picture to the list, put it in `shared/category-icons.ts` and run
+  `node scripts/generate-category-glyphs.mjs`.
 - **Fields of your own** on policies, accounts, loans, EMIs, investments and vacations: suggested ones for each
   kind of record (Nominee, IFSC code, Folio number…) or your own as Text, Date, Amount, Number, Notes or
   Sensitive. A date can remind you in the bell 30 days ahead; a Sensitive value stays hidden and out of exports.

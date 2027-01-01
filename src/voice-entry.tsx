@@ -14,6 +14,7 @@ import type { VoiceDraft } from "../shared/voice";
 import { savedDirection, savedKind } from "./adjustment";
 import { Api } from "./api";
 import { EARLIEST_DATE, methodLabel, parseAmountToPaise, todayISO } from "./format";
+import { LogoSelect } from "./icons";
 import { MerchantField } from "./merchant-field";
 import type { Account, CategoryType } from "./types";
 import { recordClip } from "./voice-record";
@@ -282,28 +283,30 @@ export function VoiceReview({
 
       <label>
         SubType
-        <select
-          value={`${form.typeId}|${form.subcategoryId}`}
-          onChange={(event) => {
-            const [typeId, subcategoryId] = event.target.value.split("|");
-            change({ typeId, subcategoryId });
-          }}
-        >
-          {categoryTypes
-            .filter((item) => ON_THE_CARD.includes(item.behavior))
-            .map((item) => (
-              <optgroup key={item.id} label={item.name}>
-                <option value={`${item.id}|`}>{item.subcategories.length ? `${item.name}, decide later` : item.name}</option>
-                {item.subcategories
-                  .filter((sub) => !NEEDS_THE_FORM.includes(sub.id))
-                  .map((sub) => (
-                    <option key={sub.id} value={`${item.id}|${sub.id}`}>
-                      {sub.name}
-                    </option>
-                  ))}
-              </optgroup>
-            ))}
-        </select>
+        <LogoSelect logo={type?.subcategories.find((sub) => sub.id === form.subcategoryId) ?? type}>
+          <select
+            value={`${form.typeId}|${form.subcategoryId}`}
+            onChange={(event) => {
+              const [typeId, subcategoryId] = event.target.value.split("|");
+              change({ typeId, subcategoryId });
+            }}
+          >
+            {categoryTypes
+              .filter((item) => ON_THE_CARD.includes(item.behavior))
+              .map((item) => (
+                <optgroup key={item.id} label={item.name}>
+                  <option value={`${item.id}|`}>{item.subcategories.length ? `${item.name}, decide later` : item.name}</option>
+                  {item.subcategories
+                    .filter((sub) => !NEEDS_THE_FORM.includes(sub.id))
+                    .map((sub) => (
+                      <option key={sub.id} value={`${item.id}|${sub.id}`}>
+                        {sub.name}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+          </select>
+        </LogoSelect>
         {draft.subcategoryFromMerchant && form.subcategoryId === start.subcategoryId && (
           <small className="field-hint">As last time at {draft.merchant}</small>
         )}

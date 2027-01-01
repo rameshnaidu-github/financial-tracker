@@ -112,8 +112,10 @@ import {
   updateAutopaySubscription,
   updateBudgetLine,
   updateInvestment,
+  updateCategoryTypeLogo,
   updateLoan,
   updateProfile,
+  updateSubcategoryLogo,
   updateTransaction,
   updateVacation
 } from "./services.ts";
@@ -573,6 +575,11 @@ app.post("/api/category-types", async (request, reply) => {
   return reply.status(201).send(categoryType);
 });
 
+app.patch("/api/category-types/:id", async (request) => {
+  const params = request.params as { id: string };
+  return updateCategoryTypeLogo(params.id, request.body as never);
+});
+
 app.delete("/api/category-types/:id", async (request) => {
   const params = request.params as { id: string };
   return deleteCategoryType(params.id);
@@ -581,6 +588,11 @@ app.delete("/api/category-types/:id", async (request) => {
 app.post("/api/subcategories", async (request, reply) => {
   const subcategory = await createSubcategory(request.body as never);
   return reply.status(201).send(subcategory);
+});
+
+app.patch("/api/subcategories/:id", async (request) => {
+  const params = request.params as { id: string };
+  return updateSubcategoryLogo(params.id, request.body as never);
 });
 
 app.delete("/api/subcategories/:id", async (request) => {
@@ -862,27 +874,18 @@ app.get("/api/upcoming", async (request) => {
   return getUpcomingPayments(windowDays);
 });
 
-app.get("/api/reports/trends", async (request) => {
-  const query = request.query as { accountId?: string; typeId?: string; mode?: string; month?: string };
+/* Not the addresses these had when each answered for one Type: a page left open across an update asks
+   the old one, and is told there is nothing there rather than handed an answer it cannot draw. */
+function trendQuery(request: FastifyRequest) {
+  const query = request.query as { accountId?: string; mode?: string; month?: string; year?: string };
   const mode = query.mode === "year" ? "year" : query.mode === "week" ? "week" : "month";
-  return getTrendReport(
-    blankToUndefined(query.accountId),
-    query.typeId ?? "",
-    mode,
-    blankToUndefined(query.month)
-  );
-});
+  const window = { month: blankToUndefined(query.month), year: Number(query.year) || undefined };
+  return [blankToUndefined(query.accountId), mode, window] as const;
+}
 
-app.get("/api/reports/budget-trend", async (request) => {
-  const query = request.query as { accountId?: string; subcategoryId?: string; mode?: string; month?: string };
-  const mode = query.mode === "year" ? "year" : query.mode === "week" ? "week" : "month";
-  return getBudgetTrendReport(
-    blankToUndefined(query.accountId),
-    query.subcategoryId ?? "",
-    mode,
-    blankToUndefined(query.month)
-  );
-});
+app.get("/api/reports/trend-lines", async (request) => getTrendReport(...trendQuery(request)));
+
+app.get("/api/reports/budget-lines", async (request) => getBudgetTrendReport(...trendQuery(request)));
 
 app.get("/api/payment-history", async (request) => {
   const query = request.query as { source?: string; id?: string; year?: string };

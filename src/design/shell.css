@@ -213,11 +213,65 @@
 }
 
 .topbar {
+  --topbar-gap: 24px;
+  --topbar-pad: 0px;
+  --topbar-side: 0px;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  margin-bottom: 24px;
+  margin-bottom: var(--topbar-gap);
+}
+
+/*
+ * It stays at the top while the page scrolls, so a page's title and its Add button are never a
+ * long scroll away. The padding is taken back out of the margins: at rest nothing has moved.
+ * A screen too short to spare the height, a phone on its side or a page zoomed right in, lets it
+ * scroll away as before.
+ */
+@media (min-height: 560px) {
+  html {
+    --frozen: var(--topbar-h, 0px);
+    scroll-padding-top: var(--frozen);
+  }
+
+  /* Opened from a phone's home screen the page runs under the clock, where nothing should show
+     through once the bar's first rows have scrolled away. */
+  .app-shell::before {
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 11;
+    height: env(safe-area-inset-top);
+    background-color: var(--page);
+    content: "";
+  }
+
+  .topbar {
+    --topbar-pad: 12px;
+    --topbar-pad-top: var(--topbar-pad);
+    --topbar-side: var(--gutter);
+    position: sticky;
+    top: var(--topbar-top, 0px);
+    z-index: 10;
+    margin: calc(-1 * var(--topbar-pad-top)) calc(-1 * var(--topbar-side)) calc(var(--topbar-gap) - var(--topbar-pad));
+    background-color: var(--page);
+    padding: var(--topbar-pad-top) var(--topbar-side) var(--topbar-pad);
+  }
+
+  /* What scrolls under it fades out instead of being cut across. */
+  .topbar::after {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    left: 0;
+    height: var(--topbar-pad);
+    background: linear-gradient(var(--page), transparent);
+    content: "";
+    pointer-events: none;
+  }
 }
 
 .topbar-title {
@@ -682,11 +736,6 @@
   padding: 0 0 40px;
 }
 
-.setup-brand span {
-  color: var(--text-3);
-  font-size: 13px;
-}
-
 .setup-copy h1 {
   max-width: 14ch;
   font-size: 52px;
@@ -997,7 +1046,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin: 16px 0 8px;
+  margin: 16px 24px 8px;
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
@@ -1024,6 +1073,7 @@
   .faq-tour {
     flex-direction: column;
     align-items: stretch;
+    margin-inline: 16px;
   }
 }
 

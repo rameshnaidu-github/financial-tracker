@@ -1,7 +1,6 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { BRANDS, brandLogoUrl, guessBrand, NO_BRAND, resolveBrand, type Brand, type BrandKind } from "../shared/brands";
 import type { Account, AccountType, AutopaySubscription } from "./types";
-import { IconGlyph } from "./icons";
 import { CalendarClock, CreditCard, Landmark, Utensils } from "./ui-icons";
 
 /**
@@ -278,11 +277,5 @@ export function AccountTypeTile({ type, size = 28 }: { type: AccountType; size?:
 export const autopayTile = (size = 28) => (
   <MarkTile size={size}>
     <CalendarClock size={Math.round(size * 0.57)} />
-  </MarkTile>
-);
-
-export const glyphTile = (name: string, size = 28) => (
-  <MarkTile size={size}>
-    <IconGlyph name={name} size={Math.round(size * 0.57)} />
   </MarkTile>
 );

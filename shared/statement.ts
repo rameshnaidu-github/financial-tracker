@@ -6,6 +6,11 @@
  * page it came from. Every amount is paise; every date is YYYY-MM-DD; every month is YYYY-MM.
  */
 
+/** What a figure is set against, in words: three months' average, or fewer for someone who began since. */
+export function averageName(months: number) {
+  return months === 1 ? "the month before" : `your ${months}-month average`;
+}
+
 export type StatementStandout = {
   /** The sentence's opening, set in bold: what happened. */
   lead: string;
@@ -20,7 +25,7 @@ export type StatementTypeRow = {
   amountPaise: number;
   /** Share of the month's money out, 0-100. */
   share: number;
-  /** The three months before, averaged, zeros included. Null when there is no earlier month. */
+  /** Averaged over the same months as `glance.averageMonths`, zeros included. Null without any. */
   averagePaise: number | null;
   /** Its biggest SubTypes, at most three. */
   subcategories: Array<{ name: string; amountPaise: number }>;
@@ -91,6 +96,8 @@ export type StatementTransaction = {
   accountName: string;
   direction: "inflow" | "outflow";
   amountPaise: number;
+  /** What of it was the reader's own, when the bill was split with people. */
+  ownSharePaise: number | null;
 };
 
 export type MonthlyStatement = {
@@ -110,8 +117,10 @@ export type MonthlyStatement = {
     savingsRatePercent: number | null;
     /** The month before, cut to the same number of days when this month is still running. */
     previous: { month: string; inflowPaise: number; outflowPaise: number; throughDay: number | null };
-    /** Money out in the three months before, averaged. Null without an earlier month. */
+    /** Money out averaged over `averageMonths`. Null without an earlier month. */
     averageOutflowPaise: number | null;
+    /** How many months before this one the averages cover: three, or fewer for someone who began since. */
+    averageMonths: number;
     netWorth: {
       paise: number;
       /** Against the month before's recorded figure. Null when there is none to compare with. */
@@ -159,7 +168,9 @@ export type MonthlyStatement = {
     foodCardPaise: number;
     investedPaise: number;
     investmentsPaise: number;
+    /** The six worth most; `holdingCount` says how many there are in all. */
     holdings: Array<{ name: string; typeLabel: string; valuePaise: number; gainPercent: number }>;
+    holdingCount: number;
     insurance: Array<{ name: string; kind: string; premiumPaise: number; cadence: string; endDate: string }>;
   };
 

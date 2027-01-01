@@ -16,7 +16,10 @@ import { currentUserId, db } from "./db.ts";
 export const EXCLUDED: Record<string, string> = {
   sessions:
     "credentials: the hashed tokens of browsers currently signed in. Handing them over would " +
-    "hand over the ability to be that person, and they are not financial history."
+    "hand over the ability to be that person, and they are not financial history.",
+  password_resets:
+    "credentials: the hashed tokens of password reset links, kept only to honour a link once. " +
+    "They are not financial history either."
 };
 
 /** Tables that have no `user_id` at all, with why that is correct rather than an oversight. */

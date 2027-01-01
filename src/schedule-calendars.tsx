@@ -23,7 +23,8 @@ import {
   type CalendarCell
 } from "./month-calendar";
 import type { AutopaySubscription, Loan, ScheduledPayment, Transaction } from "./types";
-import { AccountTypeTile, autopayTile, glyphTile, LoanMark, SubscriptionMark, TransactionMark } from "./brand-logo";
+import { AccountTypeTile, autopayTile, LoanMark, SubscriptionMark, TransactionMark } from "./brand-logo";
+import { CategoryLogo } from "./icons";
 
 /** The EMIs and debits recorded in a month, fetched again whenever `version` changes. */
 function useScheduledPayments(month: string, version: unknown) {
@@ -165,7 +166,7 @@ export function LoanCalendar({
           <CalendarDayItems
             items={items.map((item) => {
               const loan = loans.find((candidate) => candidate.id === item.id);
-              return { ...item, mark: loan ? <LoanMark loan={loan} fallback={glyphTile(loan.subcategoryIcon)} /> : null };
+              return { ...item, mark: loan ? <LoanMark loan={loan} fallback={<CategoryLogo icon={loan.subcategoryIcon} color={loan.subcategoryColor} size={28} />} /> : null };
             })}
             empty="No EMI on this day"
           />

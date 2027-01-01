@@ -1,8 +1,6 @@
 import { INFLOW_BEHAVIORS, NEUTRAL_BEHAVIORS } from "../shared/finance.ts";
 import type { ReportType } from "./types";
 
-export { INFLOW_BEHAVIORS };
-
 export type CashflowPart = {
   id: string;
   name: string;

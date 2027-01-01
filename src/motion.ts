@@ -224,7 +224,8 @@ function copyForExit(element: HTMLElement) {
     }
     // cloneNode copies attributes, not what has been typed or ticked since.
     if (source instanceof HTMLInputElement && copy instanceof HTMLInputElement) {
-      copy.value = source.value;
+      // A browser throws when a script names a file for a file box, and the throw would take the page down.
+      if (source.type !== "file") copy.value = source.value;
       copy.checked = source.checked;
     } else if (
       (source instanceof HTMLTextAreaElement && copy instanceof HTMLTextAreaElement) ||
